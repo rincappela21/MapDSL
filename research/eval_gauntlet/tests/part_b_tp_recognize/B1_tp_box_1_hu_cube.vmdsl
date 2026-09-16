@@ -1,0 +1,18 @@
+// GAUNTLET: B1
+// name: tp_box_1_hu_cube
+// flavor: TP-RECOGNIZE
+// expected: PASS
+// expect_helpers: box=1
+// linked_finding: CR §4.1
+// notes: A 1x1x1 HU cube — the absolute minimum-dimension box. Tests the
+//   fast-path recognize_box at the boundary of "what's still a box". A
+//   regression that adds a min_dim ≥ 8 HU check at the recognizer level
+//   (rather than only in recognize_subtract_groups) would break this.
+
+mapversion = "1"
+grid = "1"
+
+brush "tiny" {
+    box((0 0 0) (1 1 1))
+    mat = "dev/dev_measurewall01a"
+}

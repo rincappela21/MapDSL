@@ -1,0 +1,20 @@
+// GAUNTLET: A6
+// name: fp_very_thin_angled_wall
+// flavor: TP-RECOGNIZE
+// expected: PASS
+// expect_helpers: angled_wall=1
+// linked_finding: CR §4.4
+// notes: An angled_wall with width = 2 HU on the rotated short axis. This
+//   is below the proposed min_dim ≥ 8 HU heuristic but above the current
+//   min_dim ≥ 1 HU threshold in recognize_angled_wall. Tests the boundary
+//   — the recognizer should accept this as a valid angled_wall. The test
+//   is named "fp_" because it exercises the boundary of an FP-rejection
+//   heuristic, not because we expect a false positive.
+
+mapversion = "1"
+grid = "1"
+
+brush "wall" {
+    angled_wall((256 256 128), (192 2 192), 30, "z")
+    mat = "dev/dev_measurewall01a"
+}

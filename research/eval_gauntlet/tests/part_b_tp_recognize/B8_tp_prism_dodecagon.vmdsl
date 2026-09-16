@@ -1,0 +1,21 @@
+// GAUNTLET: B8
+// name: tp_prism_dodecagon
+// flavor: TP-RECOGNIZE
+// expected: PASS
+// expect_helpers: prism=1
+// linked_finding: CR §4.5
+// notes: A 12-sided prism (dodecagon profile). Forward output: 12 walls +
+//   2 caps = 14 logical faces. The current prism logical-face range is
+//   [5, 32] — 14 is well within. Tests prism recognition at the upper-end
+//   profile vertex count. The proposed [5, 16] tightening (CR §4.5 tunable
+//   threshold) would still accept 12 walls. Round-trip fidelity depends on
+//   vertex ordering (FPR documents this); this test asserts recognition
+//   only (flavor TP-RECOGNIZE, not ROUNDTRIP).
+
+mapversion = "1"
+grid = "1"
+
+brush "dodecagon" {
+    prism([(384 256) (371 305) (336 336) (287 349) (236 341) (192 314) (164 275) (159 222) (178 174) (217 142) (267 132) (317 147)] 192 "z")
+    mat = "dev/dev_measurewall01a"
+}

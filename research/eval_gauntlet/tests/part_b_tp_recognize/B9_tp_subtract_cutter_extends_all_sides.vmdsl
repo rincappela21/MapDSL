@@ -1,0 +1,27 @@
+// GAUNTLET: B9
+// name: tp_subtract_cutter_extends_all_sides
+// flavor: TP-RECOGNIZE
+// expected: UNKNOWN
+// expect_helpers: subtract=0
+// linked_finding: CR §4.11
+// notes: subtract(parent, [box_cutter]) where the cutter AABB strictly
+//   CONTAINS the parent AABB on all 6 sides. The cutter eats the entire
+//   parent → 0 fragments produced. The reverse converter should recognize
+//   this as a fully-consumed parent (degenerate, line 3336) and emit
+//   nothing. Catches a regression where the converter emits a single
+//   fragment with the parent's AABB (incorrectly).
+
+mapversion = "1"
+grid = "1"
+
+brush "parent" {
+    box((128 128 64) (384 384 192))
+    mat = "dev/dev_measurewall01a"
+}
+
+brush "cutter" {
+    box((0 0 0) (512 512 256))
+    mat = "tools/toolsnodraw"
+}
+
+subtract(ref("parent"), ref("cutter")) as eaten

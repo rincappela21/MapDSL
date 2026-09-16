@@ -1,0 +1,28 @@
+// GAUNTLET: C6
+// name: rt_subtract_prism_pentagon
+// flavor: ROUNDTRIP
+// expected: XFAIL
+// roundtrip_aabb: true
+// linked_finding: CR §4.5
+// notes: subtract(parent, [prism_cutter with 5-sided pentagon profile]).
+//   _order_polygon_ccw sorts profile vertices by atan2 from centroid,
+//   which doesn't match the forward helper's vertex order (sort by
+//   lexicographic x,y). When the forward fragmenter re-splits using the
+//   reversed-ordered profile, it produces different split boundaries →
+//   AABB mismatch. Mirrors the existing subtract_prism_pentagon.vmdsl
+//   failure.
+
+mapversion = "1"
+grid = "1"
+
+brush "parent" {
+    box((0 0 0) (512 512 256))
+    mat = "dev/dev_measurewall01a"
+}
+
+brush "cutter" {
+    prism([(256 128) (384 200) (350 350) (160 350) (130 200)], 192, "z")
+    mat = "tools/toolsnodraw"
+}
+
+subtract(ref("parent"), ref("cutter")) as pent_hole

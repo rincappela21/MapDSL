@@ -1,0 +1,55 @@
+// GAUNTLET: D3
+// name: mixed_multi_subtract_types
+// flavor: MIXED
+// expected: XFAIL
+// expect_helpers: box=1, subtract=3
+// linked_finding: C5 + C6 + C7
+// notes: A floor (1 box) with 3 separate subtract groups, each using a
+//   different cutter type: box cutter, angled_wall cutter at 30°, prism
+//   cutter (triangle). The box-cutter subtract should round-trip; the
+//   angled_wall and prism cutters fail per C5/C6/C7. Tests that multiple
+//   subtract groups in one map don't interfere via BFS material-grouping.
+//   XFAIL because the angled_wall and prism cutters diverge in the
+//   round-trip.
+
+mapversion = "1"
+grid = "1"
+
+// Floor (separate material).
+brush "floor" {
+    box((0 0 0) (1536 512 8))
+    mat = "concrete/concretefloor023a"
+}
+
+// Subtract group 1: box cutter.
+brush "parent1" {
+    box((32 32 8) (480 480 200))
+    mat = "dev/dev_measurewall01a"
+}
+brush "cut1" {
+    box((128 128 32) (384 384 176))
+    mat = "tools/toolsnodraw"
+}
+subtract(ref("parent1"), ref("cut1")) as hole1
+
+// Subtract group 2: angled_wall cutter at 30°.
+brush "parent2" {
+    box((544 32 8) (992 480 200))
+    mat = "dev/dev_measurewall01a"
+}
+brush "cut2" {
+    angled_wall((768 256 104), (192 32 192), 30, "z")
+    mat = "tools/toolsnodraw"
+}
+subtract(ref("parent2"), ref("cut2")) as hole2
+
+// Subtract group 3: prism cutter (triangle).
+brush "parent3" {
+    box((1056 32 8) (1504 480 200))
+    mat = "dev/dev_measurewall01a"
+}
+brush "cut3" {
+    prism([(1280 128) (1408 384) (1152 384)], 192, "z")
+    mat = "tools/toolsnodraw"
+}
+subtract(ref("parent3"), ref("cut3")) as hole3

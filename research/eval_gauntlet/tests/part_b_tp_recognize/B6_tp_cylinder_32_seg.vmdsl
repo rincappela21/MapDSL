@@ -1,0 +1,19 @@
+// GAUNTLET: B6
+// name: tp_cylinder_32_seg
+// flavor: TP-RECOGNIZE
+// expected: XFAIL
+// expect_helpers: cylinder=1
+// linked_finding: CR §4.2
+// notes: A 32-segment cylinder. Forward output: 32 curved + 2 caps = 34
+//   total sides. The current recognize_cylinder side range is [10, 18] —
+//   34 is above the upper bound → REJECTED. Documents a false negative
+//   for high-resolution cylinders. (Note: the helper_matrix tests cap
+//   at 16 segments, so this is also untested by existing synthetic tests.)
+
+mapversion = "1"
+grid = "1"
+
+brush "high_res_cyl" {
+    cylinder((256 256 128), 96, 192, 32, "z")
+    mat = "dev/dev_measurewall01a"
+}

@@ -1,0 +1,20 @@
+// GAUNTLET: C1
+// name: rt_angled_wall_1deg
+// flavor: ROUNDTRIP
+// expected: XFAIL
+// roundtrip_aabb: true
+// linked_finding: CR §4.4 (line 1013)
+// notes: angled_wall at 1° around Z. Above the 0.5° near-axis-aligned
+//   rejection threshold — SHOULD be recognized as angled_wall. But the
+//   existing angled_wall_n1.vmdsl round-trip in mapdsl_tests/rev/ shows
+//   it collapses to box, suggesting the threshold is actually > 1° in
+//   practice (likely float drift on the rotated wall normals puts the
+//   computed angle below 0.5°).
+
+mapversion = "1"
+grid = "1"
+
+brush "wall" {
+    angled_wall((256 256 128), (192 32 192), 1, "z")
+    mat = "dev/dev_measurewall01a"
+}

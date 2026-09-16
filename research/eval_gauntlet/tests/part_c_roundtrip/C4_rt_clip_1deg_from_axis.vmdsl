@@ -1,0 +1,23 @@
+// GAUNTLET: C4
+// name: rt_clip_1deg_from_axis
+// flavor: ROUNDTRIP
+// expected: XFAIL
+// roundtrip_aabb: true
+// linked_finding: CR Finding #7
+// notes: clip with normal 1° off the +X axis (0.9998, 0.0175, 0). nz = 0
+//   so it's NOT in the wedge-rejection band (0.1 < |nz| < 0.95). The clip
+//   SHOULD be recognized. However, the keep-side recovery (CR Finding #7)
+//   is fragile when the clip removed an axis face: the recovered box AABB
+//   is reconstructed from the clip-face vertices, which may not contain
+//   the original center → flips "keep" from negative to positive →
+//   forward-recompile produces an inverted clip → AABB mismatch.
+
+mapversion = "1"
+grid = "1"
+
+brush "src" {
+    box((64 64 0) (448 448 256))
+    mat = "dev/dev_measurewall01a"
+}
+
+clip(ref("src"), (256 256 128), (0.9998 0.0175 0), "negative") as clipped_wall

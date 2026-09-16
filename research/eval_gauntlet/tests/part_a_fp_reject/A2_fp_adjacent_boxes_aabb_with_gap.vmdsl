@@ -1,0 +1,30 @@
+// GAUNTLET: A2
+// name: fp_adjacent_boxes_aabb_with_gap
+// flavor: FP-REJECT
+// expected: XFAIL
+// expect_helpers: box=3
+// expect_reject_helpers: subtract
+// linked_finding: CR #1, FP §4.2
+// notes: 3 face-touching boxes of same material forming an L-shape; the
+//   4th quadrant (64x64x64) of the parent AABB (192x192x64) is genuinely
+//   empty — no cutter existed. The grid sweep will find the gap and the
+//   cutter classifier will emit a spurious box cutter without the
+//   missing fragment-face-on-cutter-wall check.
+
+mapversion = "1"
+grid = "1"
+
+brush "frag_a" {
+    box((0 0 0) (128 64 64))
+    mat = "dev/dev_measurewall01a"
+}
+
+brush "frag_b" {
+    box((0 64 0) (64 128 64))
+    mat = "dev/dev_measurewall01a"
+}
+
+brush "frag_c" {
+    box((0 128 0) (192 192 64))
+    mat = "dev/dev_measurewall01a"
+}

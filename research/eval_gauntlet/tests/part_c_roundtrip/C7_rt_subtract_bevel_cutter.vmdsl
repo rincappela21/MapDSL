@@ -1,0 +1,30 @@
+// GAUNTLET: C7
+// name: rt_subtract_bevel_cutter
+// flavor: ROUNDTRIP
+// expected: XFAIL
+// roundtrip_aabb: true
+// linked_finding: CR #2
+// notes: subtract(parent, [bevel_cutter, "top+north", 32]). _try_bevel_cutter
+//   picks the chamfer-face vertex FARTHEST FROM THE CUTTER'S BOUNDARY as
+//   the "shifted corner", but on real subtract output the fragment's
+//   diagonal face is NOT the chamfer face — it spans the full cutter.
+//   The recovered amount is therefore the cutter's full width, not the
+//   chamfer inset. Forward re-split with the wrong amount produces a
+//   bevel of the wrong size → AABB mismatch. Mirrors the existing
+//   subtract_bevel.vmdsl, subtract_bevel_brush.vmdsl, and
+//   subtract_mixed_box_bevel.vmdsl failures.
+
+mapversion = "1"
+grid = "1"
+
+brush "parent" {
+    box((0 0 0) (512 512 256))
+    mat = "dev/dev_measurewall01a"
+}
+
+brush "cutter" {
+    bevel((128 128 32) (384 384 224), "top+north", 32)
+    mat = "tools/toolsnodraw"
+}
+
+subtract(ref("parent"), ref("cutter")) as bevel_hole

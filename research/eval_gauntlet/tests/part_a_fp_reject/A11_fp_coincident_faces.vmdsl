@@ -1,0 +1,83 @@
+// GAUNTLET: A11
+// name: fp_coincident_faces
+// flavor: TP-RECOGNIZE
+// expected: PASS
+// expect_helpers: box=1
+// linked_finding: CR §4.4, CR §8.2
+// notes: A 256x64x128 box where the +Y face (y=64) is split into TWO
+//   sides on the same plane (one covering x=[0..128], the other x=[128..256]).
+//   _group_sides_into_faces should merge them into one logical face, then
+//   recognize_box accepts. Tests the FACE_NORMAL_TOL=1e-3 / FACE_PLANE_TOL=0.5
+//   merge tolerance. A regression that fails to merge produces a 7-face
+//   solid that falls through to recognize_clip → wrong output.
+
+mapversion = "1"
+grid = "1"
+
+brush "split_face_box" {
+    // Top (+Z, z=128)
+    side {
+        plane = (0 64 128) (256 64 128) (256 0 128)
+        material = "dev/dev_measurewall01a"
+        uaxis = [1 0 0 0] 0.25
+        vaxis = [0 1 0 0] 0.25
+        rotation = 0
+        lightmapscale = 16
+    }
+    // Bottom (-Z, z=0)
+    side {
+        plane = (0 0 0) (256 0 0) (256 64 0)
+        material = "dev/dev_measurewall01a"
+        uaxis = [1 0 0 0] 0.25
+        vaxis = [0 1 0 0] 0.25
+        rotation = 0
+        lightmapscale = 16
+    }
+    // -X (x=0)
+    side {
+        plane = (0 64 128) (0 0 128) (0 0 0)
+        material = "dev/dev_measurewall01a"
+        uaxis = [0 1 0 0] 0.25
+        vaxis = [0 0 1 0] 0.25
+        rotation = 0
+        lightmapscale = 16
+    }
+    // +X (x=256)
+    side {
+        plane = (256 0 128) (256 0 0) (256 64 0)
+        material = "dev/dev_measurewall01a"
+        uaxis = [0 1 0 0] 0.25
+        vaxis = [0 0 1 0] 0.25
+        rotation = 0
+        lightmapscale = 16
+    }
+    // -Y (y=0)
+    side {
+        plane = (256 0 128) (256 0 0) (0 0 0)
+        material = "dev/dev_measurewall01a"
+        uaxis = [1 0 0 0] 0.25
+        vaxis = [0 0 1 0] 0.25
+        rotation = 0
+        lightmapscale = 16
+    }
+    // +Y (y=64) — FIRST half: x=[0..128], on the plane y=64.
+    side {
+        plane = (0 64 128) (128 64 128) (128 64 0)
+        material = "dev/dev_measurewall01a"
+        uaxis = [1 0 0 0] 0.25
+        vaxis = [0 0 1 0] 0.25
+        rotation = 0
+        lightmapscale = 16
+    }
+    // +Y (y=64) — SECOND half: x=[128..256], same plane y=64.
+    //   These two sides have the same outward normal (0,1,0) and same
+    //   plane_d=64. _group_sides_into_faces should coalesce them.
+    side {
+        plane = (128 64 128) (256 64 128) (256 64 0)
+        material = "dev/dev_measurewall01a"
+        uaxis = [1 0 0 0] 0.25
+        vaxis = [0 0 1 0] 0.25
+        rotation = 0
+        lightmapscale = 16
+    }
+}

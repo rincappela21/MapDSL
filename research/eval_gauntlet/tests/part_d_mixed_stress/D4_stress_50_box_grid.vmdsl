@@ -1,0 +1,216 @@
+// GAUNTLET: D4
+// name: stress_50_box_grid
+// flavor: STRESS
+// expected: PASS
+// expect_helpers: box=50
+// expect_reject_helpers: subtract
+// perf_budget_sec: 10
+// linked_finding: BFS criterion
+// notes: 50 boxes in a 5x10 grid, separated by 1 HU gaps on X and Y.
+//   The boxes do NOT AABB-touch (gaps > 0), so BFS should NOT group them.
+//   Tests the AABB-touch criterion and that no spurious subtract is emitted.
+//   Performance budget: 10 s.
+
+mapversion = "1"
+grid = "1"
+
+brush "box_0_0" {
+    box((0 0 0) (32 32 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_0_1" {
+    box((0 33 0) (32 65 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_0_2" {
+    box((0 66 0) (32 98 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_0_3" {
+    box((0 99 0) (32 131 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_0_4" {
+    box((0 132 0) (32 164 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_0_5" {
+    box((0 165 0) (32 197 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_0_6" {
+    box((0 198 0) (32 230 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_0_7" {
+    box((0 231 0) (32 263 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_0_8" {
+    box((0 264 0) (32 296 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_0_9" {
+    box((0 297 0) (32 329 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_1_0" {
+    box((33 0 0) (65 32 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_1_1" {
+    box((33 33 0) (65 65 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_1_2" {
+    box((33 66 0) (65 98 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_1_3" {
+    box((33 99 0) (65 131 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_1_4" {
+    box((33 132 0) (65 164 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_1_5" {
+    box((33 165 0) (65 197 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_1_6" {
+    box((33 198 0) (65 230 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_1_7" {
+    box((33 231 0) (65 263 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_1_8" {
+    box((33 264 0) (65 296 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_1_9" {
+    box((33 297 0) (65 329 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_2_0" {
+    box((66 0 0) (98 32 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_2_1" {
+    box((66 33 0) (98 65 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_2_2" {
+    box((66 66 0) (98 98 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_2_3" {
+    box((66 99 0) (98 131 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_2_4" {
+    box((66 132 0) (98 164 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_2_5" {
+    box((66 165 0) (98 197 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_2_6" {
+    box((66 198 0) (98 230 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_2_7" {
+    box((66 231 0) (98 263 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_2_8" {
+    box((66 264 0) (98 296 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_2_9" {
+    box((66 297 0) (98 329 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_3_0" {
+    box((99 0 0) (131 32 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_3_1" {
+    box((99 33 0) (131 65 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_3_2" {
+    box((99 66 0) (131 98 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_3_3" {
+    box((99 99 0) (131 131 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_3_4" {
+    box((99 132 0) (131 164 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_3_5" {
+    box((99 165 0) (131 197 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_3_6" {
+    box((99 198 0) (131 230 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_3_7" {
+    box((99 231 0) (131 263 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_3_8" {
+    box((99 264 0) (131 296 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_3_9" {
+    box((99 297 0) (131 329 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_4_0" {
+    box((132 0 0) (164 32 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_4_1" {
+    box((132 33 0) (164 65 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_4_2" {
+    box((132 66 0) (164 98 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_4_3" {
+    box((132 99 0) (164 131 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_4_4" {
+    box((132 132 0) (164 164 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_4_5" {
+    box((132 165 0) (164 197 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_4_6" {
+    box((132 198 0) (164 230 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_4_7" {
+    box((132 231 0) (164 263 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_4_8" {
+    box((132 264 0) (164 296 64))
+    mat = "dev/dev_measurewall01a"
+}
+brush "box_4_9" {
+    box((132 297 0) (164 329 64))
+    mat = "dev/dev_measurewall01a"
+}

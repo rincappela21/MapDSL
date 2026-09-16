@@ -1,0 +1,28 @@
+// GAUNTLET: A1
+// name: fp_adjacent_boxes_clean_aabb
+// flavor: FP-REJECT
+// expected: XFAIL
+// expect_helpers: box=3
+// expect_reject_helpers: subtract
+// linked_finding: CR #1, FP §4.1
+// notes: 3 face-touching boxes of same material, filling a clean 192x64x64
+//   parent AABB. No actual CSG. Tests that the subtract BFS+gap
+//   decomposition does NOT emit a spurious subtract when there is no gap.
+
+mapversion = "1"
+grid = "1"
+
+brush "frag_a" {
+    box((0 0 0) (64 64 64))
+    mat = "dev/dev_measurewall01a"
+}
+
+brush "frag_b" {
+    box((64 0 0) (128 64 64))
+    mat = "dev/dev_measurewall01a"
+}
+
+brush "frag_c" {
+    box((128 0 0) (192 64 64))
+    mat = "dev/dev_measurewall01a"
+}

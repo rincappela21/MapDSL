@@ -1,0 +1,21 @@
+// GAUNTLET: A4
+// name: fp_tiny_triangular_prism
+// flavor: FP-REJECT
+// expected: PASS
+// expect_helpers: box=0, prism=0
+// expect_reject_helpers: prism
+// linked_finding: CR §4.5, CR §5.2
+// notes: An 8x24 HU triangular profile (area = 96 HU², < 256) extruded 200
+//   HU on Z, with material tools/toolsplayerclip. The COMBO_loose FP-fix
+//   (area ≥ 256, min_side ≥ 16, height ≥ 16) should reject this; it will
+//   fall through to raw. Material is also playerclip — the proposed
+//   NON_HELPER_MATERIALS blacklist would also reject it. Tests the area
+//   threshold boundary.
+
+mapversion = "1"
+grid = "1"
+
+brush "sliver" {
+    prism([(0 0) (8 0) (0 24)], 200, "z")
+    mat = "tools/toolsplayerclip"
+}

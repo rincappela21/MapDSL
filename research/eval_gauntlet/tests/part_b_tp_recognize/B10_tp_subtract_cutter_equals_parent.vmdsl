@@ -1,0 +1,25 @@
+// GAUNTLET: B10
+// name: tp_subtract_cutter_equals_parent
+// flavor: TP-RECOGNIZE
+// expected: PASS
+// expect_helpers: subtract=0
+// linked_finding: CR §4.11 step g
+// notes: subtract(parent, [box_cutter]) where box_cutter has the EXACT same
+//   AABB as parent. The explicit degenerate-reject check at line 3336
+//   should reject this and emit nothing (0 fragments). Catches a
+//   regression where the degenerate check is removed.
+
+mapversion = "1"
+grid = "1"
+
+brush "parent" {
+    box((0 0 0) (256 256 128))
+    mat = "dev/dev_measurewall01a"
+}
+
+brush "cutter" {
+    box((0 0 0) (256 256 128))
+    mat = "tools/toolsnodraw"
+}
+
+subtract(ref("parent"), ref("cutter")) as full_hole

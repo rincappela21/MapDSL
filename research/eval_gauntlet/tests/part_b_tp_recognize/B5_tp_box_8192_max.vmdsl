@@ -1,0 +1,17 @@
+// GAUNTLET: B5
+// name: tp_box_8192_max
+// flavor: TP-RECOGNIZE
+// expected: PASS
+// expect_helpers: box=1
+// linked_finding: CR §8.2
+// notes: A box at Source engine's max map bounds (8192 HU on each axis).
+//   Tests the box recognizer at extreme coordinates. Catches a regression
+//   where a > 4096 rejection is added.
+
+mapversion = "1"
+grid = "1"
+
+brush "max_bounds" {
+    box((0 0 0) (8192 8192 8192))
+    mat = "dev/dev_measurewall01a"
+}

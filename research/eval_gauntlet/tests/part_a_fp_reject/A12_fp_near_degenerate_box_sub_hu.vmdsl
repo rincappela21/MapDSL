@@ -1,0 +1,18 @@
+// GAUNTLET: A12
+// name: fp_near_degenerate_box_sub_hu
+// flavor: TP-RECOGNIZE
+// expected: UNKNOWN
+// expect_helpers: box=1
+// linked_finding: CR §8.2
+// notes: A 256x256x0.5 HU box — sub-1-HU on Z. The forward emitter may
+//   snap Z to 0 (producing a 0-height degenerate) or to 1 (producing a
+//   1-HU box). The reverse converter may reject as too thin. This test
+//   documents the round-trip behavior for sub-grid dimensions.
+
+mapversion = "1"
+grid = "1"
+
+brush "thin_floor" {
+    box((0 0 0) (256 256 0.5))
+    mat = "dev/dev_measurewall01a"
+}

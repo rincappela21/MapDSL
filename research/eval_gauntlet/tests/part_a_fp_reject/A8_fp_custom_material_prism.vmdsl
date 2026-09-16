@@ -1,0 +1,19 @@
+// GAUNTLET: A8
+// name: fp_custom_material_prism
+// flavor: TP-RECOGNIZE
+// expected: PASS
+// expect_helpers: prism=1
+// linked_finding: CR §5.2
+// notes: A prism with material "mymap/special_wall". The proposed material
+//   blacklist (tools/toolsplayerclip only) must not over-fire on mymap/*.
+//   Also verifies the prism recognizer doesn't have a hidden "must start
+//   with dev/ or concrete/" check. Profile is a clean triangle, well
+//   above the FP-fix area threshold.
+
+mapversion = "1"
+grid = "1"
+
+brush "wall" {
+    prism([(256 128) (384 384) (128 384)], 192, "z")
+    mat = "mymap/special_wall"
+}

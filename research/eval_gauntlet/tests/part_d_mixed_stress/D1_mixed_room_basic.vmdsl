@@ -1,0 +1,62 @@
+// GAUNTLET: D1
+// name: mixed_room_basic
+// flavor: MIXED
+// expected: PASS
+// expect_helpers: box=4, cylinder=1, angled_wall=1, raw=2
+// expect_reject_helpers: subtract
+// linked_finding: (smoke test)
+// notes: A 4-wall room (4 boxes, AABB-touching — but with a floor on a
+//   different material so the BFS shouldn't group them as subtract), a
+//   cylinder pillar in the center, an angled_wall ramp in one corner, and
+//   2 tiny prisms (8x8 HU triangle, area=32 HU² — below the COMBO_loose
+//   area threshold of 256, so they fall to raw). Tests that recognizers
+//   coexist and raw fallback works alongside helpers.
+
+mapversion = "1"
+grid = "1"
+
+// Floor (different material — won't group with walls).
+brush "floor" {
+    box((-128 -128 0) (640 640 8))
+    mat = "concrete/concretefloor023a"
+}
+
+// 4 walls (same material, AABB-touching at corners).
+brush "wall_n" {
+    box((-128 512 8) (640 576 200))
+    mat = "dev/dev_measurewall01a"
+}
+brush "wall_s" {
+    box((-128 -128 8) (640 -64 200))
+    mat = "dev/dev_measurewall01a"
+}
+brush "wall_e" {
+    box((576 -128 8) (640 576 200))
+    mat = "dev/dev_measurewall01a"
+}
+brush "wall_w" {
+    box((-128 -128 8) (-64 576 200))
+    mat = "dev/dev_measurewall01a"
+}
+
+// Cylinder pillar in the center.
+brush "pillar" {
+    cylinder((256 256 8), 48, 192, 12, "z")
+    mat = "dev/dev_measurewall01a"
+}
+
+// Angled_wall ramp in the SW corner.
+brush "ramp" {
+    angled_wall((64 64 100), (64 8 100), 30, "z")
+    mat = "dev/dev_measurewall01a"
+}
+
+// 2 tiny triangular prisms (8x8 HU profile, area=32 HU² < 256 → raw fallback).
+brush "detail_1" {
+    prism([(400 400) (408 400) (400 408)], 16, "z")
+    mat = "dev/dev_measurewall01a"
+}
+brush "detail_2" {
+    prism([(500 500) (508 500) (500 508)], 16, "z")
+    mat = "dev/dev_measurewall01a"
+}

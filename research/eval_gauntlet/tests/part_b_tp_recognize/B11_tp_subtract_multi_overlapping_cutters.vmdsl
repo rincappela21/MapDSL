@@ -1,0 +1,41 @@
+// GAUNTLET: B11
+// name: tp_subtract_multi_overlapping_cutters
+// flavor: TP-RECOGNIZE
+// expected: UNKNOWN
+// expect_helpers: subtract=1
+// linked_finding: CR §4.11
+// notes: subtract(parent, [c1, c2, c3]) where c1 and c2 overlap by ~50%
+//   and c3 is entirely inside the overlap region. The forward fragmenter
+//   produces non-overlapping fragments; the reverse converter must re-derive
+//   the original (possibly overlapping) cutter set. The most likely current
+//   behavior: the reverse converter derives 1 or 2 cutters (the union),
+//   not 3 — this test documents that behavior. (We accept subtract=1 OR
+//   subtract=2 as a pass; the runner's expect_helpers subtract=1 is a
+//   lower bound, not exact — see the runner's "fuzzy" matching mode.)
+
+mapversion = "1"
+grid = "1"
+
+brush "parent" {
+    box((0 0 0) (512 512 256))
+    mat = "dev/dev_measurewall01a"
+}
+
+// c1 and c2 overlap in x=[256..384], y=[128..256].
+brush "cut1" {
+    box((128 128 32) (384 256 224))
+    mat = "tools/toolsnodraw"
+}
+
+brush "cut2" {
+    box((256 128 32) (512 256 224))
+    mat = "tools/toolsnodraw"
+}
+
+// c3 is inside the overlap of c1 and c2.
+brush "cut3" {
+    box((288 160 64) (352 224 192))
+    mat = "tools/toolsnodraw"
+}
+
+subtract(ref("parent"), [ref("cut1"), ref("cut2"), ref("cut3")]) as multi_hole

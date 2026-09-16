@@ -1,0 +1,17 @@
+// GAUNTLET: C2
+// name: rt_angled_wall_89deg
+// flavor: ROUNDTRIP
+// expected: PASS
+// roundtrip_aabb: true
+// linked_finding: CR §4.4
+// notes: angled_wall at 89° around Z. Well away from the 0° (box) and ±45°
+//   (blocky FP) rejection bands. Tests the upper end of the angle range.
+//   The angle is canonicalized to (-90, 90], so 89° is valid.
+
+mapversion = "1"
+grid = "1"
+
+brush "wall" {
+    angled_wall((256 256 128), (192 32 192), 89, "z")
+    mat = "dev/dev_measurewall01a"
+}
