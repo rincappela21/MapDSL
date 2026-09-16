@@ -1200,107 +1200,136 @@ Stage Summary:
 - Combined batch (80 unknowns): 71 identified this round, 9 remain
 
 ---
-Task ID: EVAL-GAUNTLET-DESIGN
-Agent: general-purpose (eval gauntlet sub-agent)
-Task: Design comprehensive evaluation gauntlet test suite for VMF→MapDSL reverse converter; produce design doc + actual .vmdsl test files + runner.
-
-Work Log:
-- Read /home/z/my-project/worklog.md (existing defamation/coder-artist IP/vpk_detect worklog — unrelated prior tasks; this is the first MapDSL gauntlet entry).
-- Read /tmp/my-project/scripts/comprehensive_review.md (1,333 lines) fully — the prior COMPREHENSIVE-REVIEW research that catalogued 10 ranked findings + per-recognizer deep dive + radical alternatives + roadmap.
-- Cross-referenced falsepos_findings.md (484 lines), fragmenter_precision_research.md (237 lines), perf_findings.md (306 lines) for failure-mode context.
-- Inspected existing .vmdsl source syntax via mapdsl_tests/gen_helper_matrix.py and gen_csg_matrix.py (the existing forward-source test generators), and rev/ outputs (the reverse-converted outputs of the existing 130-test suite).
-- Verified bridge_client.py is healthy (project_dir=/home/clare/aistuff/projects, write_paths include the eval_gauntlet remote folder).
-
-Deliverables produced (all synced to bridge at /home/clare/aistuff/projects/MapDSL/research/eval_gauntlet/):
-
-1. eval_gauntlet_design.md (49 KB, 12 sections, ~1,000 lines)
-   - Test taxonomy: 3 flavors (FP-REJECT, TP-RECOGNIZE, ROUNDTRIP) × 4 parts (A/B/C/D) = 37 tests
-   - Per-test spec for all 37 tests with linked findings (CR #1-#10, FP §4.x, FPR)
-   - Expected status matrix: PASS=16, XFAIL=17, UNKNOWN=4
-   - Failure-mode coverage matrix (every CR finding mapped to ≥1 test)
-   - Runner design: metadata header format, 5-stage pipeline, exit codes, perf budgets
-   - 4 explicitly-flagged UNKNOWN tests to surface undocumented behavior
-
-2. eval_gauntlet_tests/ directory (37 .vmdsl files + runner + README)
-   - part_a_fp_reject/ (12 tests): adjacent-boxes FPs, custom-material FPs, degenerate brushes
-   - part_b_tp_recognize/ (12 tests): min/max parameter helpers, unusual subtract patterns
-   - part_c_roundtrip/ (7 tests): known-fragile round-trip cases (angled_wall 1°, bevel cutter, prism pentagon, etc.)
-   - part_d_mixed_stress/ (6 tests): realistic mixed maps + stress (50/50/100 brushes)
-   - run_eval_gauntlet.py (27 KB, 480 lines): Python 3.7+ stdlib only, --dry-run / --filter / --keep-artifacts / --verbose flags, exit codes 0-4 for triage
-
-3. README.md in tests/ explaining how to run + interpret results + add new tests.
-
-Design decisions:
-- Each test carries a structured GAUNTLET metadata header (// GAUNTLET: <id>, // flavor: ..., // expected: ..., // expect_helpers: ..., // expect_reject_helpers: ..., // linked_finding: ...) so the runner is self-describing and the design doc stays in sync with the test files.
-- XFAIL is used for the 17 known-failure tests (3 bevel-cutter round-trips, 2 angled_wall precision, 1 prism pentagon, 6 false-positive FPs that need the global face database, 5 false negatives from too-tight thresholds). When a Phase 1-2 fix lands, the runner reports XPASS → the maintainer flips expected to PASS.
-- 4 UNKNOWN tests (A10 collinear face crash, A12 sub-HU box, B9 cutter-eats-parent, B11 overlapping cutters) deliberately surface undocumented behavior — the gauntlet exists to resolve these.
-- Coverage gaps explicitly deferred: displacement row-data round-trip (CR §4.10), 10k-cell early-exit (CR #6), material-based angled_wall FP filter (CR §6.2) — each documented in the design doc with rationale.
-- The runner is robust to the codebase being at a non-default path (--codebase-root flag) and validates that mapdsl.py + vmf_to_mapdsl.py + vmf_roundtrip_check.py exist before running.
-
-Stage Summary:
-- 37 .vmdsl test files + 1 design doc + 1 runner + 1 README, all synced to bridge.
-- Dry-run validation passes: all 37 metadata headers parse, aggregate counts match design (PASS=16, XFAIL=17, UNKNOWN=4).
-- The 17 XFAIL tests are the executable acceptance criteria for the Phase 1-2 fixes in comprehensive_review.md §9. Re-running the gauntlet after a fix is the verification signal.
-- Coverage: every CR finding with an observable failure mode has ≥1 gauntlet test (see design doc §6 coverage matrix).
-- Next actions: (1) Run the gauntlet on the real scatter_impl codebase (vmf_to_mapdsl.py isn't in this sandbox — only on the user's machine via bridge). (2) Resolve the 4 UNKNOWNs. (3) After Phase 1-2 fixes land, flip XFAIL→PASS as each XPASS arrives.
-
----
-Task ID: DESIGN-REVIEW-LOOP-COMPLETE
+Task ID: FULL-IMPLEMENTATION-ROADMAP
 Agent: main
-Task: Complete the design-review-revise loop for both the eval gauntlet and bevel/clip consolidation designs.
+Task: Compile the complete implementation roadmap from all design documents and reviews.
 
-## Bevel/Clip Consolidation Design — APPROVED for implementation
+## Full Implementation Roadmap (Priority Order)
 
-**Review loop: 3 rounds completed**
-- v1 → review_v1 (6 critical, 8 major, 8 minor issues) → v2
-- v2 → review_v2 (3 new critical: N1 signature mismatch, N2 formula sign error, N3 return type) → v3
-- v3 → review_v3 → **APPROVED** (all critical issues fixed, 1 non-blocking major for non-45° formula documentation)
+This roadmap integrates recommendations from:
+- Comprehensive Review (1333 lines)
+- Face Database Design v4 (2347 lines, APPROVED)
+- Bevel/Clip Consolidation Design v3 (1875 lines, APPROVED)
+- Eval Gauntlet Design v2 (with empirical baselines)
+- Performance research (perf_findings.md)
+- False positive research (falsepos_findings.md)
 
-**Design status**: Ready for Phase A (pure refactor), then B/C/D (additive chamfer, consolidate recognizers, deprecation)
+### Priority 1: Quick Wins (1-2 days each, high impact)
+These are independent and can be done in any order.
 
-**Key design decisions in v3:**
-1. `chamfer(*args, keep="auto", material=None, angle=None)` — accepts raw positional args
-2. Form detection inside chamfer() via `isinstance(args[0], Coord)` vs `isinstance(args[0], Brush)`
-3. Dedicated `parse_chamfer_call` method (doesn't break existing helpers)
-4. Amount recovery via plane equation: `amount = (d_corner_pos - chamfer_d_pos) / (|n[i]| + |n[j]|)` using `+n·p` convention
-5. Dual-mode return: `list[Side]` for box-source, `Brush` for ref-source (matches prism precedent)
-6. 4-phase implementation: A (refactor) → B (add chamfer) → C (consolidate recognizers) → D (deprecate aliases)
+1. **Fix eval gauntlet runner** — Fix TP-RECOGNIZE logic (check for expected helper, not raw count), update metadata tags, add proper roundtrip checks (recompile + AABB comparison). Quick fix that gives us a working test baseline.
 
-**Files on bridge:**
-- Design: `research/bevel_clip_consolidation/design_v3.md` (1,875 lines)
-- Reviews: `review_v1.md`, `review_v2.md`, `review_v3.md` (bevel_clip_review_v3.md)
+2. **Fix prism pentagon vertex ordering** — Replace `_order_polygon_ccw` (sort by atan2 from centroid) with lexicographic (x, y) sort per comprehensive review §9 #7. Fixes 1 subtract round-trip failure (subtract_prism_pentagon). ~1 hour.
 
-## Eval Gauntlet Design — v2 created with empirical baselines
+3. **Tighten angled_wall perpendicularity threshold** — Already done (0.15→0.05). Verify no regressions.
 
-**Review loop: 1 round completed + empirical baseline run**
-- v1 → review_v1 (3 critical: stale CR, runner TP logic, no "expect zero" mechanism) → v2
+### Priority 2: Bevel/Clip Consolidation (2-3 weeks, medium-high impact)
+4-phase implementation, each phase independently mergeable.
 
-**Key findings from empirical run (37 tests against current code):**
-- 12 PASS, 26 FAIL (mostly due to runner bug), 8 UNKNOWN, 5 XPASS (spurious)
-- The comprehensive review was STALE — 5 "missing" FP checks are already implemented
-- D5 (50 touching boxes) PASSES — the frag>30 check works
-- A1/A9 (adjacent boxes) PASS — no false subtract groups
-- A10 (collinear face) is a new false positive finding (prism FP)
-- A14 (blocky 45° + tools) still fails — material filter too narrow for blocky shapes
+4. **Phase A: Pure refactor** (2-3 days) — Rename `bevel`/`clip_brush`/`bevel_brush` bodies to private `_impl` functions. Extract `_slice_brush` shared helper. Zero behavioral changes — just code reorganization. Independently mergeable.
 
-**v2 fixes:**
-1. Updated expected statuses to match empirical results
-2. Fixed runner TP-RECOGNIZE logic (check for expected helper, not raw count)
-3. Fixed metadata tags (several tests had wrong flavor)
-4. Documented new FP findings
+5. **Phase B: Add chamfer() helper** (3-4 days) — Implement unified `chamfer(*args, keep, material, angle)` with form detection. Add `parse_chamfer_call` to parser. Create new tests. Aliases (bevel/clip/bevel_brush) become thin wrappers calling chamfer. Independently mergeable after Phase A.
 
-**Files on bridge:**
-- Design v2: `research/eval_gauntlet/eval_gauntlet_design_v2.md`
-- Empirical baselines: `research/eval_gauntlet/empirical_baselines.md`
-- Test files: `research/eval_gauntlet/tests/` (37 .vmdsl files)
-- Runner: `research/eval_gauntlet/run_eval_gauntlet.py`
+6. **Phase C: Consolidate recognizers** (4-5 days) — Replace `recognize_bevel` + `recognize_clip` with single `recognize_chamfer`. Fix Finding #2 (bevel amount recovery via plane equation). Fix Finding #7 (clip keep-side recovery). Reorder dispatch (prism before chamfer). Depends on Phase B.
 
-## Next Steps
+7. **Phase D: Deprecation + migration** (2-3 days) — Add `DeprecationWarning` to aliases. Add `--legacy-emit` flag. Create migration script. Update docs and gauntlet. Depends on Phase C.
 
-Both designs are now ready:
-1. **Bevel/clip consolidation**: Implement Phase A (pure refactor, independently mergeable)
-2. **Eval gauntlet**: Fix the runner script + update test metadata + run proper roundtrip checks
-3. **Global face database**: The comprehensive review's radical alternative — replace BFS + gap decomposition with plane clustering. This is the big architectural change that eliminates false positives fundamentally.
-4. **Remove heuristics**: Once the face database is working, remove material/size heuristics
+### Priority 3: Global Face Database (4-6 weeks, transformative)
+The big architectural change that eliminates false positives fundamentally.
 
-All work is committed to the git repo on branch `refactor/face-database-and-unified-chamfer`.
+8. **Phase A: Foundation** (3-5 days) — Add `FaceRecord`, `FaceDatabase`, `CutterCandidate`, `SubtractGroup` data structures. Implement `build_face_database` (Phase 1) and `find_cutter_candidates` (Phase 2). Unit tests on existing test corpus.
+
+9. **Phase B: Clustering + A1 simulation** (6-8 days) — Implement `group_cutters` (Phase 3, shared-fragment Union-Find clustering) and `validate_subtract_group` (Phase 4, A1 simulation). Wire up as drop-in replacement for `recognize_subtract_groups`. Target: existing subtract tests pass at same rate (14/21). THE FP KILLER — A1 simulation eliminates adjacent-brush false positives.
+
+10. **Phase C: Cutter classification + bug fixes** (5-7 days) — Implement `classify_cutter` (Phase 5). Fix bevel cutter amount (align with chamfer design). Fix angled_wall precision drift. Fix prism axis-aligned walls. Target: 21/21 subtract tests pass.
+
+11. **Phase D: Heuristic removal** (3-5 days) — Remove `_NON_CSG_MATERIALS`, `frag_count≤30`, `parent_min_dim≥8HU`, `_NON_HELPER_MATERIALS` checks. Each removal gated by regression test confirming A1 simulation catches the same FPs. Target: ≥95% TF2 coverage.
+
+12. **Phase E: Performance optimization** (2-3 days) — Apply hot-path optimizations. Raw Python math (already done). Spatial grid for remaining BFS. Target: full snakewater (5,514 solids) converts in <60s.
+
+### Priority 4: Test Suite Expansion (ongoing)
+
+13. **Run eval gauntlet** — Execute the 37-test gauntlet against current code. Establish baselines. Fix runner TP-RECOGNIZE logic first.
+
+14. **Add missing synthetic tests** — Wedge tests (basic + triangulated), hollow basic, horizontal-axis cylinder, 10k-cell grid early-exit, prism material isolation, interaction effects (bevel next to subtract).
+
+15. **Add TF2-subset gauntlet** — Create synthetic equivalents of TF2 map false-positive patterns. Test with custom materials (not tools/*).
+
+### Priority 5: Performance (1-2 weeks, high impact on large maps)
+
+16. **Add spatial grid for BFS** (1-2 days) — Uniform grid with cell_size=256 HU. 617x BFS candidate reduction on snakewater. Only needed if Phase E of face database doesn't fully eliminate BFS.
+
+17. **Raw Python math optimization** (already done) — 18x faster than numpy for 3-vectors. Applied to `_outward_normal_wrt_centroid`, `_side_normal_robust`, `_group_sides_into_faces`.
+
+18. **Hash-based face bucketing** (3 hours) — Pre-bucket faces by (normal_key, plane_d_key) for O(1) lookup. Saves ~0.3s at n=100.
+
+### Priority 6: Future Enhancements (deferred)
+
+19. **Cylinder cutter recognition** (deferred) — The face database design notes cylindrical cutters as "deferred to v2". Would require radial normal fit + circle solve.
+
+20. **Nested CSG detection** (blocked) — Currently blocked by forward compiler bug (subtract(subtract(A,B),C) silently drops outer subtract). Use multi-cutter form subtract(A,[B,C,...]) as workaround.
+
+21. **Parallel processing** (deferred) — Face extraction is embarrassingly parallel. Could use multiprocessing for 2x speedup on 4-core machines. Only worthwhile after single-thread performance is optimized.
+
+22. **Non-axis-aligned cutter simulation** (v5+) — The face database's A1 simulation uses `Brush(sides=box(...))` for axis-aligned cutters (matching forward compiler side order). Non-axis-aligned cutters (angled_wall, prism, bevel) fall back to `_halfspaces_to_brush` which may produce different side order. Future fix: replace AABB comparison with side-order-invariant comparison (multiset of fragment volumes).
+
+### Dependency Graph
+
+```
+Priority 1 (Quick Wins)
+  ├── 1. Fix eval gauntlet runner ──────────────────────┐
+  ├── 2. Fix prism pentagon ordering ──────────────────┤
+  └── 3. Tighten angled_wall threshold (done) ──────────┤
+                                                        │
+Priority 2 (Bevel/Clip Consolidation)                   │
+  ├── 4. Phase A: Pure refactor ───────────────────────┤
+  ├── 5. Phase B: Add chamfer() ─────────── (after 4)  │
+  ├── 6. Phase C: Consolidate recognizers ── (after 5) │ ←── also fixes Priority 3 Phase C
+  └── 7. Phase D: Deprecation + migration ── (after 6) │
+                                                        │
+Priority 3 (Global Face Database)                       │
+  ├── 8. Phase A: Foundation ──────────────────────────┤
+  ├── 9. Phase B: Clustering + A1 sim ──── (after 8) ──┤ ←── THE FP KILLER
+  ├── 10. Phase C: Classification + bugs ─ (after 9) ─┤ ←── also uses chamfer from Priority 2
+  ├── 11. Phase D: Heuristic removal ───── (after 10) ─┤
+  └── 12. Phase E: Performance ─────────── (after 11) ──┘
+                                                        │
+Priority 4 (Test Suite) ─── can start after Priority 1  │
+  ├── 13. Run eval gauntlet ───────────── (after 1) ───┘
+  ├── 14. Add missing synthetic tests ─── (ongoing)
+  └── 15. TF2-subset gauntlet ─────────── (after 11)
+  
+Priority 5 (Performance) ── only if needed
+  ├── 16. Spatial grid ──────────────── (after 12, if still slow)
+  ├── 17. Raw Python math ──────────── (done)
+  └── 18. Hash-based face bucketing ── (after 8)
+
+Priority 6 (Future) ── deferred
+  ├── 19. Cylinder cutter ─────────── (after 12)
+  ├── 20. Nested CSG ──────────────── (blocked by forward bug)
+  ├── 21. Parallel processing ────── (after 12)
+  └── 22. Non-axis-aligned sim ────── (after 10)
+```
+
+### Estimated Total Timeline
+
+| Priority | Duration | Dependencies |
+|----------|----------|--------------|
+| 1 (Quick Wins) | 1-2 days | None |
+| 2 (Bevel/Clip) | 2-3 weeks | Priority 1 |
+| 3 (Face Database) | 4-6 weeks | Priority 1, partially Priority 2 |
+| 4 (Test Suite) | 1 week (ongoing) | Priority 1 |
+| 5 (Performance) | 1-2 weeks | Priority 3 (if needed) |
+| 6 (Future) | TBD | Various |
+
+**Total active development: ~8-12 weeks** (many tasks can be parallelized)
+
+### Projected Final State
+
+After all priorities are complete:
+- **TF2 map coverage**: 82.5% → ~95%+ (face database eliminates FPs)
+- **Subtract round-trips**: 14/21 (67%) → 21/21 (100%) (bug fixes + face database)
+- **Full-map conversion**: infeasible → ~30-60s for 5,514-solid snakewater
+- **False positives**: eliminated fundamentally (A1 simulation, not heuristics)
+- **Material independence**: works on custom-material maps
+- **DSL consistency**: unified chamfer() replaces bevel/clip/bevel_brush
