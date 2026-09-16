@@ -183,7 +183,7 @@ class Parser:
                                          'subtract', 'intersect', 'union', 'hull',
                                          'array',
                                          'mirror', 'translate', 'rotate', 'scale',
-                                         'clip', 'prism', 'bevel_brush')
+                                         'clip', 'prism', 'bevel_brush', 'chamfer')
                         and self.peek(1).type == TokenType.LPAREN):
                     # BUG-ME-006: support optional `as <name>` syntax so
                     # multi-brush helper output can be referenced via
@@ -398,7 +398,7 @@ class Parser:
             'displacement', 'cubemap', 'light', 'light_spot', 'light_environment',
             'player_spawn', 'prop', 'ladder', 'trigger_multiple', 'trigger_once',
             'trigger_teleport', 'trigger_push',
-            'skybox', 'let', 'stairs', 'hollow', 'arch', 'revolve', 'clip', 'prism', 'bevel_brush',
+            'skybox', 'let', 'stairs', 'hollow', 'arch', 'revolve', 'clip', 'prism', 'bevel_brush', 'chamfer',
             'subtract', 'intersect', 'union', 'hull', 'array', 'mirror', 'translate', 'rotate', 'scale',
             'include', 'prefab', 'instance', 'preset',
             'visgroup', 'preview',

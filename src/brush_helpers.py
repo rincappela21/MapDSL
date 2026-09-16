@@ -2080,6 +2080,192 @@ def bevel_brush(brush: Brush, edge: str, amount: float = 16.0,
     return _bevel_brush_impl(brush, edge, amount, material)
 
 
+# ─── Unified chamfer() helper (Phase B: additive, no removals) ─────────────
+# chamfer() subsumes bevel(), clip_brush(), and bevel_brush() into a single
+# helper that accepts both edge-selector and point+normal plane specs.
+#
+# Syntax (4 forms):
+#   chamfer((min) (max), "edge", amount)                 → create box + 45° chamfer
+#   chamfer((min) (max), "edge", amount, angle=N)        → create box + angled chamfer
+#   chamfer((min) (max), (point), (normal))              → create box + arbitrary clip
+#   chamfer(ref("src"), "edge", amount)                  → chamfer existing brush
+#   chamfer(ref("src"), (point), (normal))               → clip existing brush
+#
+# Form detection: first arg is Coord → create box; first arg is Brush → transform.
+# Second arg is str → edge selector; second arg is Coord → point+normal.
+
+def chamfer(*args, keep="negative", material=None, angle=None):
+    """Unified chamfer/clip transform.
+
+    Subsumes bevel(), clip_brush(), and bevel_brush() into a single helper.
+    Form detection is based on argument types:
+      - args[0] is Coord pair → create new box from (min, max)
+      - args[0] is Brush → transform existing brush
+      - args[1] is str → edge selector form ("top+north", amount)
+      - args[1] is Coord → point+normal form ((point), (normal))
+
+    Args (edge selector form):
+        chamfer((min) (max), "edge", amount, material="...", angle=45)
+        chamfer(ref("src"), "edge", amount, material="...", angle=45)
+
+    Args (point+normal form):
+        chamfer((min) (max), (point), (normal), keep="negative", material="...")
+        chamfer(ref("src"), (point), (normal), keep="negative", material="...")
+
+    Returns:
+        list[Side] when creating a new box (for use inside brush blocks)
+        Brush when transforming an existing brush (for use at top level)
+    """
+    if len(args) < 2:
+        raise ValueError("chamfer() needs at least 2 arguments")
+
+    source = args[0]
+
+    # Detect form: create-new-box vs transform-existing
+    if isinstance(source, Coord):
+        # Create-new-box form: args = (min, max, ...)
+        if len(args) < 3:
+            raise ValueError("chamfer((min)(max), ...) needs min and max")
+        min_coord = args[0]
+        max_coord = args[1]
+        rest = args[2:]
+        source_is_box = True
+    elif isinstance(source, Brush):
+        # Transform-existing form: args = (brush, ...)
+        brush = args[0]
+        rest = args[1:]
+        source_is_box = False
+    else:
+        raise TypeError(f"chamfer() first arg must be Coord or Brush, got {type(source).__name__}")
+
+    if not rest:
+        raise ValueError("chamfer() needs plane specification (edge selector or point+normal)")
+
+    # Detect plane form: edge selector vs point+normal
+    if isinstance(rest[0], str):
+        # Edge selector form: ("top+north", amount)
+        edge = rest[0]
+        amount = rest[1] if len(rest) > 1 else 16.0
+        # Override material/angle from kwargs
+        mat = material if material is not None else "concrete/concretewall001a"
+        ang = angle if angle is not None else 45.0
+
+        if source_is_box:
+            if abs(ang - 45.0) < 0.01:
+                # Standard 45° bevel — use direct construction
+                return _bevel_impl(min_coord, max_coord, edge, amount, mat)
+            else:
+                # Non-45° chamfer — create box then apply angled slice
+                from ast_nodes import Brush as Brush2
+                box_sides = box(min_coord, max_coord, mat)
+                box_brush = Brush2(sides=box_sides)
+                result = _bevel_brush_impl_angle(box_brush, edge, amount, ang, mat)
+                return result.sides
+        else:
+            if abs(ang - 45.0) < 0.01:
+                return _bevel_brush_impl(brush, edge, amount, mat)
+            else:
+                return _bevel_brush_impl_angle(brush, edge, amount, ang, mat)
+
+    elif isinstance(rest[0], Coord):
+        # Point+normal form: ((point), (normal))
+        point = rest[0]
+        if len(rest) < 2 or not isinstance(rest[1], Coord):
+            raise ValueError("chamfer() point+normal form needs (point) and (normal)")
+        normal_coord = rest[1]
+
+        if source_is_box:
+            # Create box then clip
+            from ast_nodes import Brush as Brush2
+            box_sides = box(min_coord, max_coord,
+                            material if material else "concrete/concretewall001a")
+            box_brush = Brush2(sides=box_sides)
+            result = _clip_brush_impl(box_brush, point, normal_coord, keep, material)
+            return result.sides
+        else:
+            return _clip_brush_impl(brush, point, normal_coord, keep, material)
+    else:
+        raise TypeError(f"chamfer() plane spec must be str (edge) or Coord (point), got {type(rest[0]).__name__}")
+
+
+def _bevel_brush_impl_angle(brush: Brush, edge: str, amount: float = 16.0,
+                            angle_deg: float = 45.0, material=None) -> Brush:
+    """Apply a chamfer at a non-45° angle to one edge of an existing brush.
+
+    Extends _bevel_brush_impl to support arbitrary chamfer angles.
+    For 45°, this is equivalent to _bevel_brush_impl.
+    """
+    import math
+
+    # Parse the edge specifier
+    FACE_MAP = {
+        'top': ('z', 1), 'bottom': ('z', -1),
+        'north': ('y', 1), 'south': ('y', -1),
+        'east': ('x', 1), 'west': ('x', -1),
+        '+z': ('z', 1), '-z': ('z', -1),
+        '+y': ('y', 1), '-y': ('y', -1),
+        '+x': ('x', 1), '-x': ('x', -1),
+    }
+    parts = edge.lower().replace(' ', '').split('+')
+    if len(parts) != 2 or parts[0] not in FACE_MAP or parts[1] not in FACE_MAP:
+        raise ValueError(f"invalid edge selector: {edge!r}")
+    f1 = FACE_MAP[parts[0]]
+    f2 = FACE_MAP[parts[1]]
+    if f1[0] == f2[0]:
+        raise ValueError(f"edge must be on two different axes")
+
+    # Compute the brush's AABB
+    xs, ys, zs = [], [], []
+    for side in brush.sides:
+        if not side.plane:
+            continue
+        for p in (side.plane.p1, side.plane.p2, side.plane.p3):
+            xs.append(p.x); ys.append(p.y); zs.append(p.z)
+    if not xs:
+        return brush
+    bx_min, by_min, bz_min = min(xs), min(ys), min(zs)
+    bx_max, by_max, bz_max = max(xs), max(ys), max(zs)
+
+    # Compute the chamfer plane normal at the given angle.
+    # The angle is measured from face 1's normal toward face 2's normal.
+    # At 45°, the normal has equal components on both axes.
+    # At angle θ, face 1 inset = amount, face 2 inset = amount * tan(θ).
+    axis_idx = {'x': 0, 'y': 1, 'z': 2}
+    rad = math.radians(angle_deg)
+    cos_a = math.cos(rad)
+    sin_a = math.sin(rad)
+
+    normal = [0.0, 0.0, 0.0]
+    normal[axis_idx[f1[0]]] = f1[1] * cos_a
+    normal[axis_idx[f2[0]]] = f2[1] * sin_a
+
+    # The chamfer plane passes through the shifted corner
+    edge_axis = {'x', 'y', 'z'} - {f1[0], f2[0]}
+    edge_axis = edge_axis.pop()
+    bounds = {'x': (bx_min, bx_max), 'y': (by_min, by_max), 'z': (bz_min, bz_max)}
+    point = [0.0, 0.0, 0.0]
+    point[axis_idx[edge_axis]] = (bounds[edge_axis][0] + bounds[edge_axis][1]) / 2
+    f1_val = bounds[f1[0]][1] if f1[1] > 0 else bounds[f1[0]][0]
+    f2_val = bounds[f2[0]][1] if f2[1] > 0 else bounds[f2[0]][0]
+    point[axis_idx[f1[0]]] = f1_val - f1[1] * amount
+    point[axis_idx[f2[0]]] = f2_val - f2[1] * amount * math.tan(rad)
+
+    # Normalize the normal
+    n_mag = math.sqrt(sum(c*c for c in normal))
+    if n_mag < 1e-9:
+        return brush
+    nx, ny, nz = normal[0]/n_mag, normal[1]/n_mag, normal[2]/n_mag
+    d = -(nx * point[0] + ny * point[1] + nz * point[2])
+
+    result = _slice_brush(brush, nx, ny, nz, d, "negative")
+
+    if material is not None and result is not brush:
+        for side in result.sides:
+            side.material = material
+
+    return result
+
+
 # ─── Helper registry ─────────────────────────────────────────────────────────
 
 HELPERS = {
@@ -2097,6 +2283,7 @@ HELPERS = {
     "angled_wall": angled_wall,
     "prism": prism,
     "bevel": bevel,
+    "chamfer": chamfer,  # Phase B: unified chamfer/clip/bevel_brush
     # Brush transforms (take Brush, return Brush or list[Brush])
     "translate": translate_brush,
     "mirror": mirror_brush,
