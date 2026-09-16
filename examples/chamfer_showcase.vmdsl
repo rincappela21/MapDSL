@@ -1,0 +1,27 @@
+// chamfer() showcase — demonstrates all forms of the unified chamfer helper
+
+brush "bevel_wall" {
+    // Form 1: create box + 45° edge chamfer (equivalent to bevel)
+    chamfer((0 0 0) (256 256 128), "top+north", 32)
+    mat = "dev/dev_measurewall01a"
+}
+
+brush "angled_chamfer" {
+    // Form 2: create box + 30° angled chamfer (NEW — can't do with bevel!)
+    chamfer((320 0 0) (576 256 128), "top+north", 32, angle=30)
+    mat = "dev/dev_measurewall01a"
+}
+
+brush "clip_src" {
+    box((0 320 0) (256 576 128))
+    mat = "dev/dev_measurewall01a"
+}
+// Form 3: clip existing brush with point+normal (equivalent to clip)
+chamfer(ref("clip_src"), (128 448 64), (0.707 0.707 0)) as clipped_wall
+
+brush "edge_transform_src" {
+    box((320 320 0) (576 576 128))
+    mat = "dev/dev_measurewall01a"
+}
+// Form 4: chamfer existing brush with edge selector (equivalent to bevel_brush)
+chamfer(ref("edge_transform_src"), "top+east", 24) as edge_chamfered

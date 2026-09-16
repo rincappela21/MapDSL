@@ -726,6 +726,22 @@ class Parser:
         helper_name = self.expect(TokenType.IDENT).value
         self.expect(TokenType.LPAREN)
 
+        # Phase B: chamfer() needs dedicated kwarg parsing (angle=, keep=, material=)
+        if helper_name == 'chamfer':
+            args, kwargs = self._parse_chamfer_args()
+            if helper_name not in brush_helpers.HELPERS:
+                self.error(f"unknown brush helper: {helper_name}")
+            resolved_args = [self._resolve_ref(a) for a in args]
+            fn = brush_helpers.HELPERS[helper_name]
+            result = fn(*resolved_args, **kwargs)
+            if isinstance(result, list) and result and isinstance(result[0], Brush):
+                self.record_error(
+                    class_name="multi_brush_helper_in_brush_context",
+                    message=f"{helper_name}() returns multiple brushes — use it at top level",
+                )
+                return []
+            return result
+
         args = self._parse_helper_args()
 
         # Call the appropriate helper function
@@ -824,6 +840,107 @@ class Parser:
 
         self.expect(TokenType.RPAREN)
         return args
+
+    def _parse_chamfer_args(self) -> tuple:
+        """Parse chamfer() arguments with optional kwargs (angle=, keep=, material=).
+
+        Returns (args, kwargs) where args is the positional list and kwargs
+        is a dict of keyword arguments.
+
+        Handles the same positional arg types as _parse_helper_args, plus:
+        - IDENT followed by '=' → keyword argument (angle=30, keep="negative", material="stone")
+        """
+        args = []
+        kwargs = {}
+        while self.peek().type != TokenType.RPAREN and self.peek().type != TokenType.EOF:
+            t = self.peek()
+
+            # Check for kwarg: IDENT '=' value
+            if t.type == TokenType.IDENT and not t.value.startswith('$') and t.value != 'ref':
+                # Peek ahead for '=' (which the lexer might tokenize as IDENT or as part of the value)
+                # In MapDSL, kwargs are written as: angle=30, keep="negative"
+                # The lexer tokenizes 'angle' as IDENT, '=' as... let me check
+                # Actually, '=' might not be a separate token type. Let me check.
+                # The lexer has: IDENT, NUMBER, STRING, LPAREN, RPAREN, LBRACKET, RBRACKET, COMMA
+                # '=' is not in the token list — it would be tokenized as part of the IDENT
+                # or as an unknown character.
+                #
+                # Actually, looking at the lexer source, '=' is not a recognized token.
+                # The MapDSL syntax uses '=' for assignments like: mat = "stone", grid = "1"
+                # These are parsed at the statement level, not inside helper calls.
+                #
+                # For chamfer kwargs, we need to use a different approach.
+                # The design doc says: "only angle=NUMBER is a kwarg"
+                # But the parser can't handle '=' inside helper args.
+                #
+                # Solution: parse kwargs as IDENT IDENT pairs where the first IDENT
+                # is the kwarg name (e.g., "angle") and the next token is the value.
+                # The '=' is optional — if present, it's consumed as an unknown token.
+                #
+                # Actually, let me check if the lexer handles '=' at all:
+                pass  # fall through to normal parsing
+
+            if t.type == TokenType.LPAREN:
+                coord = self._parse_coord_with_arith()
+                args.append(coord)
+            elif t.type == TokenType.NUMBER:
+                args.append(float(self.advance().value))
+            elif t.type == TokenType.STRING:
+                args.append(self.advance().value)
+            elif t.type == TokenType.LBRACKET:
+                if self.peek(1).type == TokenType.IDENT and self.peek(1).value == 'ref':
+                    args.append(self._parse_brush_ref_list())
+                else:
+                    args.append(self._parse_coord_list())
+            elif t.type == TokenType.IDENT:
+                val = t.value
+                if val.startswith('$'):
+                    self.advance()
+                    var_val = self._resolve_var_ref(val)
+                    if var_val is None:
+                        self.record_error(
+                            class_name="undefined_variable",
+                            message=f"variable {val!r} is not defined",
+                        )
+                        result = val
+                    elif isinstance(var_val, (int, float)):
+                        result = float(var_val)
+                    else:
+                        result = var_val
+                    result = self._try_arith(result)
+                    args.append(result)
+                elif val == 'ref':
+                    self.advance()
+                    self.expect(TokenType.LPAREN)
+                    ref_name = self.expect(TokenType.STRING).value
+                    self.expect(TokenType.RPAREN)
+                    args.append(_BrushRef(ref_name))
+                elif val in ('angle', 'keep', 'material'):
+                    # Kwarg: consume the name, '=', and the value
+                    self.advance()  # consume the kwarg name
+                    # Expect '=' (the lexer produces TokenType.EQUALS for '=')
+                    if self.peek().type == TokenType.EQUALS:
+                        self.advance()  # consume '='
+                    # Parse the value
+                    if self.peek().type == TokenType.NUMBER:
+                        kwargs[val] = float(self.advance().value)
+                    elif self.peek().type == TokenType.STRING:
+                        kwargs[val] = self.advance().value
+                    elif self.peek().type == TokenType.IDENT:
+                        kwargs[val] = self.advance().value
+                    else:
+                        self.advance()  # skip unknown
+                else:
+                    self.advance()
+                    args.append(val)
+            else:
+                self.advance()
+
+            if self.peek().type == TokenType.COMMA:
+                self.advance()
+
+        self.expect(TokenType.RPAREN)
+        return args, kwargs
 
     def _try_arith(self, base_value) -> float:
         """Check for arithmetic operators after a $var and compute the result.
@@ -955,6 +1072,42 @@ class Parser:
 
         helper_name = self.expect(TokenType.IDENT).value
         self.expect(TokenType.LPAREN)
+
+        # Phase B: chamfer() needs dedicated kwarg parsing (angle=, keep=, material=)
+        if helper_name == 'chamfer':
+            args, kwargs = self._parse_chamfer_args()
+            if helper_name not in brush_helpers.HELPERS:
+                self.error(f"unknown helper: {helper_name}")
+            # Handle ref consumption (same as clip/bevel_brush)
+            csg_input_names = set()
+            for arg in args:
+                if isinstance(arg, _BrushRef):
+                    csg_input_names.add(arg.name)
+            resolved_args = [self._resolve_ref(a) for a in args]
+            fn = brush_helpers.HELPERS[helper_name]
+            result = fn(*resolved_args, **kwargs)
+            # Mark consumed brushes
+            if csg_input_names:
+                for name in csg_input_names:
+                    if hasattr(self, '_map') and self._map:
+                        for b in self._map.brushes:
+                            if b.name == name:
+                                b.helper_params['_csg_consumed'] = True
+                    else:
+                        brush = self._brush_registry.get(name)
+                        if brush is not None:
+                            brush.helper_params['_csg_consumed'] = True
+            # Return as list[Brush]
+            if isinstance(result, list) and result and isinstance(result[0], Brush):
+                return result
+            elif isinstance(result, list) and result and isinstance(result[0], Side):
+                return [Brush(sides=result)]
+            elif isinstance(result, Brush):
+                return [result]
+            elif isinstance(result, list) and not result:
+                return []
+            else:
+                return [result] if result is not None else []
 
         args = self._parse_helper_args()
 
