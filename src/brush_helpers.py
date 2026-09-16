@@ -1704,23 +1704,97 @@ def prism(profile: list, height: float = 64.0, axis: str = "z",
     return sides
 
 
-def bevel(min_coord, max_coord, edge: str, amount: float = 16.0,
-          material="concrete/concretewall001a") -> list[Side]:
-    """Create a box with one edge chamfered at 45 degrees.
+def _slice_brush(brush: Brush, nx: float, ny: float, nz: float, d: float,
+                 keep: str = "negative") -> Brush:
+    """Slice a brush along a plane and keep one side.
 
-    Builds the 7 faces manually (6 box faces, 2 modified + 1 new chamfer).
-    Cannot use ConvexHull because the chamfer creates a face that is NOT
-    part of the original box's convex hull — the shifted corners are
-    interior to the original box.
+    Shared implementation for clip_brush and bevel_brush (Phase A refactor).
+    Takes a brush and a clip plane (nx, ny, nz, d where n·x + d ≤ 0 = interior),
+    returns a new brush with the plane applied.
 
     Args:
-        min_coord, max_coord: box bounds.
-        edge: two face selectors joined by '+', e.g. "top+north", "bottom+east".
-        amount: chamfer size in HU.
-        material: material for all sides.
+        brush: the brush to slice.
+        nx, ny, nz: clip plane normal (points away from kept side when keep="negative").
+        d: clip plane offset (n·x + d = 0 is the plane).
+        keep: 'negative' (keep n·x+d ≤ 0 side) or 'positive' (keep n·x+d ≥ 0 side).
 
-    Usage:
-        bevel((0 0 0) (128 128 128), "top+north", 32)
+    Returns a new Brush, or the original brush if the slice is degenerate.
+    """
+    import numpy as np
+    from scipy.spatial import HalfspaceIntersection, ConvexHull
+
+    halfspaces, centroid = _brush_to_halfspaces(brush)
+    if halfspaces is None:
+        return brush
+
+    if keep == "negative":
+        clip_hs = np.array([[nx, ny, nz, d]])
+    elif keep == "positive":
+        clip_hs = np.array([[-nx, -ny, -nz, -d]])
+    else:
+        raise ValueError(f"keep must be 'positive' or 'negative'")
+
+    all_halfspaces = np.vstack([halfspaces, clip_hs])
+    centroid_arr = np.array(centroid)
+
+    # Check if centroid is strictly inside all halfspaces (not on boundary).
+    # If it's on the boundary, use linprog to find a strictly interior point.
+    margin = np.all(all_halfspaces[:, :3] @ centroid_arr + all_halfspaces[:, 3] < -1e-6)
+    if not margin:
+        from scipy.optimize import linprog
+        c = np.zeros(3)
+        A_ub = all_halfspaces[:, :3]
+        b_ub = -all_halfspaces[:, 3]
+        b_ub_margin = b_ub - 0.1
+        res = linprog(c, A_ub=A_ub, b_ub=b_ub_margin, bounds=[(None, None)] * 3)
+        if res.success:
+            centroid_arr = res.x
+        else:
+            res = linprog(c, A_ub=A_ub, b_ub=b_ub, bounds=[(None, None)] * 3)
+            if res.success:
+                centroid_arr = res.x
+            else:
+                return brush
+
+    try:
+        hs_int = HalfspaceIntersection(all_halfspaces, centroid_arr)
+    except Exception:
+        return brush
+
+    verts = hs_int.intersections
+    hull = ConvexHull(verts)
+
+    # Preserve material from the original brush
+    materials = [s.material for s in brush.sides if s.material]
+    material = materials[0] if materials else "concrete/concretewall001a"
+
+    sides = []
+    for simplex in hull.simplices:
+        v0 = verts[simplex[0]]
+        v1 = verts[simplex[1]]
+        v2 = verts[simplex[2]]
+        sides.append(Side(
+            plane=Plane(
+                Coord(float(v0[0]), float(v0[1]), float(v0[2])),
+                Coord(float(v2[0]), float(v2[1]), float(v2[2])),
+                Coord(float(v1[0]), float(v1[1]), float(v1[2])),
+            ),
+            material=material,
+        ))
+    return Brush(name=brush.name, sides=sides, func=brush.func, grid=brush.grid)
+
+
+# ─── Private implementations (Phase A refactor: renamed from public) ────────
+# These contain the actual logic. The public bevel/clip_brush/bevel_brush
+# functions remain as thin wrappers for backward compatibility, and will
+# become aliases for chamfer() in Phase B.
+
+def _bevel_impl(min_coord, max_coord, edge: str, amount: float = 16.0,
+                material="concrete/concretewall001a") -> list[Side]:
+    """Create a box with one edge chamfered at 45 degrees.
+
+    This is the implementation body of the bevel() helper. Renamed to _bevel_impl
+    in Phase A so that bevel() can become a chamfer() alias in Phase B.
     """
     x1, y1, z1 = min_coord.x, min_coord.y, min_coord.z
     x2, y2, z2 = max_coord.x, max_coord.y, max_coord.z
@@ -1882,114 +1956,59 @@ def bevel(min_coord, max_coord, edge: str, amount: float = 16.0,
     return sides
 
 
+# ─── Public wrapper functions (Phase A: thin wrappers for backward compat) ──
+
+def bevel(min_coord, max_coord, edge: str, amount: float = 16.0,
+          material="concrete/concretewall001a") -> list[Side]:
+    """Create a box with one edge chamfered at 45 degrees.
+
+    Public wrapper for _bevel_impl. Will become a chamfer() alias in Phase B.
+
+    Usage:
+        bevel((0 0 0) (128 128 128), "top+north", 32)
+    """
+    return _bevel_impl(min_coord, max_coord, edge, amount, material)
+
+
+def _clip_brush_impl(brush: Brush, point, normal,
+                     keep: str = "negative", material=None) -> Brush:
+    """Slice a brush along an arbitrary plane and keep one side.
+
+    Implementation body of clip_brush(). Renamed in Phase A so clip_brush()
+    can become a chamfer() alias in Phase B.
+    """
+    nx, ny, nz = normal.x, normal.y, normal.z
+    d = -(nx * point.x + ny * point.y + nz * point.z)
+
+    result = _slice_brush(brush, nx, ny, nz, d, keep)
+
+    # Apply material override if specified
+    if material is not None and result is not brush:
+        for side in result.sides:
+            side.material = material
+
+    return result
+
+
 def clip_brush(brush: Brush, point, normal,
                keep: str = "negative", material=None) -> Brush:
     """Slice a brush along an arbitrary plane and keep one side.
 
-    Args:
-        brush: the brush to clip.
-        point: Coord on the clipping plane.
-        normal: Coord plane normal (points away from kept side when keep="negative").
-        keep: 'negative' or 'positive'.
-        material: optional material override.
+    Public wrapper for _clip_brush_impl. Will become a chamfer() alias in Phase B.
 
     Usage:
         clip(ref("my_box"), (64 64 32), (0 0 1), "negative")
     """
-    import numpy as np
-    from scipy.spatial import HalfspaceIntersection, ConvexHull
-
-    nx, ny, nz = normal.x, normal.y, normal.z
-    d = -(nx * point.x + ny * point.y + nz * point.z)
-
-    halfspaces, centroid = _brush_to_halfspaces(brush)
-    if halfspaces is None:
-        return brush
-
-    if keep == "negative":
-        clip_hs = np.array([[nx, ny, nz, d]])
-    elif keep == "positive":
-        clip_hs = np.array([[-nx, -ny, -nz, -d]])
-    else:
-        raise ValueError(f"keep must be 'positive' or 'negative'")
-
-    all_halfspaces = np.vstack([halfspaces, clip_hs])
-    centroid_arr = np.array(centroid)
-
-    # Check if centroid is strictly inside all halfspaces (not on boundary).
-    # If it's on the boundary (common when clipping at the midpoint), use
-    # linprog to find a strictly interior point.
-    margin = np.all(all_halfspaces[:, :3] @ centroid_arr + all_halfspaces[:, 3] < -1e-6)
-    if not margin:
-        from scipy.optimize import linprog
-        c = np.zeros(3)
-        A_ub = all_halfspaces[:, :3]
-        b_ub = -all_halfspaces[:, 3]
-        # Add a small margin to ensure strict interior point
-        b_ub_margin = b_ub - 0.1
-        res = linprog(c, A_ub=A_ub, b_ub=b_ub_margin, bounds=[(None, None)] * 3)
-        if res.success:
-            centroid_arr = res.x
-        else:
-            # Try without margin
-            res = linprog(c, A_ub=A_ub, b_ub=b_ub, bounds=[(None, None)] * 3)
-            if res.success:
-                centroid_arr = res.x
-            else:
-                return brush
-
-    try:
-        hs_int = HalfspaceIntersection(all_halfspaces, centroid_arr)
-    except Exception:
-        return brush
-
-    verts = hs_int.intersections
-    hull = ConvexHull(verts)
-
-    if material is None:
-        materials = [s.material for s in brush.sides if s.material]
-        material = materials[0] if materials else "concrete/concretewall001a"
-
-    sides = []
-    for simplex in hull.simplices:
-        v0 = verts[simplex[0]]
-        v1 = verts[simplex[1]]
-        v2 = verts[simplex[2]]
-        sides.append(Side(
-            plane=Plane(
-                Coord(float(v0[0]),float(v0[1]),float(v0[2])),
-                Coord(float(v2[0]),float(v2[1]),float(v2[2])),
-                Coord(float(v1[0]),float(v1[1]),float(v1[2])),
-            ),
-            material=material,
-        ))
-    return Brush(name=brush.name, sides=sides, func=brush.func, grid=brush.grid)
+    return _clip_brush_impl(brush, point, normal, keep, material)
 
 
-def bevel_brush(brush: Brush, edge: str, amount: float = 16.0,
-                material=None) -> Brush:
+def _bevel_brush_impl(brush: Brush, edge: str, amount: float = 16.0,
+                      material=None) -> Brush:
     """Apply a 45° chamfer to one edge of an existing brush.
 
-    This is a TRANSFORM (like clip_brush) — it takes a brush and returns
-    a new brush with the edge chamfered. Can be stacked:
-
-        brush "box1" { box((0 0 0) (128 128 128)) mat = "stone" }
-        bevel_brush(ref("box1"), "top+north", 32) as "step1"
-        bevel_brush(ref("step1"), "top+east", 32) as "step2"
-        bevel_brush(ref("step2"), "bottom+west", 24) as "step3"
-
-    Args:
-        brush: the brush to bevel (from ref()).
-        edge: two face selectors joined by '+', e.g. "top+north".
-        amount: chamfer size in HU (how much to cut from each face).
-        material: optional material override (defaults to brush's material).
-
-    Usage:
-        bevel_brush(ref("my_box"), "top+north", 32)
+    Implementation body of bevel_brush(). Renamed in Phase A so bevel_brush()
+    can become a chamfer() alias in Phase B.
     """
-    import numpy as np
-    from scipy.spatial import HalfspaceIntersection, ConvexHull
-
     # Parse the edge specifier
     FACE_MAP = {
         'top': ('z', 1), 'bottom': ('z', -1),
@@ -2019,88 +2038,46 @@ def bevel_brush(brush: Brush, edge: str, amount: float = 16.0,
     bx_min, by_min, bz_min = min(xs), min(ys), min(zs)
     bx_max, by_max, bz_max = max(xs), max(ys), max(zs)
 
-    # Compute the bevel plane.
-    # The bevel plane normal is the sum of the two outward face normals.
-    # For "top+north": top=+z, north=+y → normal = (0, 1, 1) (unnormalized)
+    # Compute the bevel plane normal
     axis_idx = {'x': 0, 'y': 1, 'z': 2}
     normal = [0.0, 0.0, 0.0]
-    normal[axis_idx[f1[0]]] = f1[1]  # s1 on f1's axis
-    normal[axis_idx[f2[0]]] = f2[1]  # s2 on f2's axis
+    normal[axis_idx[f1[0]]] = f1[1]
+    normal[axis_idx[f2[0]]] = f2[1]
 
-    # The bevel plane passes through the point where:
-    #   f1_axis = f1_face_val - s1 * amount  (shifted inward by amount)
-    #   f2_axis = f2_face_val - s2 * amount  (shifted inward by amount)
-    #   edge_axis = any value (center of the brush along the edge axis)
-    point = [0.0, 0.0, 0.0]
-    # Set the edge_axis to the center of the brush
+    # The bevel plane passes through the shifted corner
     edge_axis = {'x', 'y', 'z'} - {f1[0], f2[0]}
     edge_axis = edge_axis.pop()
     bounds = {'x': (bx_min, bx_max), 'y': (by_min, by_max), 'z': (bz_min, bz_max)}
+    point = [0.0, 0.0, 0.0]
     point[axis_idx[edge_axis]] = (bounds[edge_axis][0] + bounds[edge_axis][1]) / 2
-
-    # Set f1 and f2 axis values (shifted inward by amount)
     f1_val = bounds[f1[0]][1] if f1[1] > 0 else bounds[f1[0]][0]
     f2_val = bounds[f2[0]][1] if f2[1] > 0 else bounds[f2[0]][0]
     point[axis_idx[f1[0]]] = f1_val - f1[1] * amount
     point[axis_idx[f2[0]]] = f2_val - f2[1] * amount
 
-    # Now use the same HalfspaceIntersection approach as clip_brush
     nx, ny, nz = normal
     d = -(nx * point[0] + ny * point[1] + nz * point[2])
 
-    halfspaces, centroid = _brush_to_halfspaces(brush)
-    if halfspaces is None:
-        return brush
+    result = _slice_brush(brush, nx, ny, nz, d, "negative")
 
-    # Keep the "negative" side (interior, away from the bevel normal)
-    clip_hs = np.array([[nx, ny, nz, d]])
-    all_halfspaces = np.vstack([halfspaces, clip_hs])
-    centroid_arr = np.array(centroid)
+    # Apply material override if specified
+    if material is not None and result is not brush:
+        for side in result.sides:
+            side.material = material
 
-    # Find a strictly interior point
-    margin = np.all(all_halfspaces[:, :3] @ centroid_arr + all_halfspaces[:, 3] < -1e-6)
-    if not margin:
-        from scipy.optimize import linprog
-        c = np.zeros(3)
-        A_ub = all_halfspaces[:, :3]
-        b_ub = -all_halfspaces[:, 3]
-        b_ub_margin = b_ub - 0.1
-        res = linprog(c, A_ub=A_ub, b_ub=b_ub_margin, bounds=[(None, None)] * 3)
-        if res.success:
-            centroid_arr = res.x
-        else:
-            res = linprog(c, A_ub=A_ub, b_ub=b_ub, bounds=[(None, None)] * 3)
-            if res.success:
-                centroid_arr = res.x
-            else:
-                return brush
+    return result
 
-    try:
-        hs_int = HalfspaceIntersection(all_halfspaces, centroid_arr)
-    except Exception:
-        return brush
 
-    verts = hs_int.intersections
-    hull = ConvexHull(verts)
+def bevel_brush(brush: Brush, edge: str, amount: float = 16.0,
+                material=None) -> Brush:
+    """Apply a 45° chamfer to one edge of an existing brush.
 
-    if material is None:
-        materials = [s.material for s in brush.sides if s.material]
-        material = materials[0] if materials else "concrete/concretewall001a"
+    Public wrapper for _bevel_brush_impl. Will become a chamfer() alias in Phase B.
 
-    sides = []
-    for simplex in hull.simplices:
-        v0 = verts[simplex[0]]
-        v1 = verts[simplex[1]]
-        v2 = verts[simplex[2]]
-        sides.append(Side(
-            plane=Plane(
-                Coord(float(v0[0]), float(v0[1]), float(v0[2])),
-                Coord(float(v2[0]), float(v2[1]), float(v2[2])),
-                Coord(float(v1[0]), float(v1[1]), float(v1[2])),
-            ),
-            material=material,
-        ))
-    return Brush(name=brush.name, sides=sides, func=brush.func, grid=brush.grid)
+    Usage:
+        bevel_brush(ref("my_box"), "top+north", 32)
+    """
+    return _bevel_brush_impl(brush, edge, amount, material)
 
 
 # ─── Helper registry ─────────────────────────────────────────────────────────

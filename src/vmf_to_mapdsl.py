@@ -1317,8 +1317,13 @@ def recognize_prism(solid) -> Optional[PrismRec]:
         # walls don't all live on the hull boundary. Skip.
         return None
 
-    # Order the hull points CCW (for emitter to consume them consistently).
-    profile = _order_polygon_ccw(hull_pts)
+    # The convex hull already returns CCW-ordered points starting from the
+    # lexicographically smallest (x, y) point. This is deterministic and
+    # matches the forward compiler's processing order. The old _order_polygon_ccw
+    # (atan2 sort from centroid) produced a different starting point, causing
+    # the fragmenter to split differently on round-trip (pentagon vertex
+    # ordering bug). Using the hull's output directly fixes this.
+    profile = hull_pts  # already CCW from _convex_hull_2d
 
     # False-positive rejection: minimum size check.
     # On decompiled maps, tiny triangular clip brushes (e.g., 8×24×200 HU
