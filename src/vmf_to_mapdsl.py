@@ -1262,6 +1262,14 @@ def recognize_prism(solid) -> Optional[PrismRec]:
                 continue
             if len(walls) < 3:
                 continue
+            # Phase C: reject bevel-like shapes. A beveled box has 6 axis
+            # faces + 1 chamfer, which the prism recognizer might accept
+            # as a prism (2 caps + 5 "walls"). But a real prism has ≥3
+            # NON-axis-aligned walls (polygon sides). If fewer than 3 walls
+            # are non-axis-aligned, it's a chamfered box, not a prism.
+            non_axis_walls = [w for w in walls if _axis_of_normal(w.normal) is None]
+            if len(non_axis_walls) < 3:
+                continue
             cap_pair = caps
             wall_faces = walls
             cap_axis_idx = trial_axis
@@ -1738,8 +1746,231 @@ def recognize_clip(solid) -> Optional[ClipRec]:
     )
 
 
-# ============================================================================
-# Multi-brush recognizers (Phase 5) — stairs, hollow
+# ----------------------------------------------------------------------------
+# Unified chamfer recognizer (Phase C: replaces recognize_bevel + recognize_clip)
+# ----------------------------------------------------------------------------
+
+@dataclass
+class ChamferRec:
+    """Result of successful chamfer recognition.
+
+    Unified result for both 45° bevels and arbitrary-angle clips.
+    If is_bevel is True, the chamfer is at 45° and edge/amount are valid.
+    If is_bevel is False, the chamfer is at an arbitrary angle and
+    point/normal/keep are valid.
+    """
+    min: tuple
+    max: tuple
+    material: str
+    # Bevel form (45° chamfer)
+    is_bevel: bool = True
+    edge: str = ""           # e.g. "top+north"
+    amount: float = 0.0
+    # Clip form (arbitrary angle)
+    point: tuple = (0.0, 0.0, 0.0)
+    normal: tuple = (0.0, 0.0, 0.0)
+    keep: str = "negative"
+
+
+def recognize_chamfer(solid) -> Optional[ChamferRec]:
+    """Recognize a chamfered/clipped box (unified bevel + clip recognizer).
+
+    Handles both:
+    - 45° chamfer (bevel output): 7 faces, 6 axis + 1 at 45° → emit as bevel
+    - Arbitrary-angle clip (clip_brush output): 7+ faces, 5-6 axis + 1 non-45° → emit as clip
+
+    Fixes:
+    - Finding #2: bevel amount recovered via plane equation (not vertex pairing)
+    - Finding #7: clip keep-side recovered from original box center (not clipped center)
+
+    Returns ChamferRec on success, None on miss.
+    """
+    faces = _group_sides_into_faces(solid.sides)
+    if len(faces) < 5:  # 4 axis + 1 non-axis = 5 (corner clip removed 2 axis faces)
+        return None
+
+    # Split faces into axis-aligned vs non-axis-aligned.
+    axis_faces = []
+    non_axis_faces = []
+    for f in faces:
+        if _axis_of_normal(f.normal) is not None:
+            axis_faces.append(f)
+        else:
+            non_axis_faces.append(f)
+
+    # We need at least 4 axis-aligned faces (a box has 6; clip might remove 1-2
+    # adjacent faces in a corner clip). Per M7 fix: corner clips are valid.
+    if len(axis_faces) < 4:
+        return None
+    # Exactly 1 non-axis-aligned face (the chamfer/clip plane).
+    if len(non_axis_faces) != 1:
+        return None
+
+    chamfer_face = non_axis_faces[0]
+    cn = chamfer_face.normal
+
+    # Check if it's a 45° bevel or an arbitrary-angle clip.
+    nonzero = [abs(cn[i]) for i in range(3) if abs(cn[i]) > 0.05]
+    is_bevel = (len(nonzero) == 2 and
+                all(abs(abs(v) - 0.70710678) < 0.02 for v in nonzero))
+
+    # For clip (non-45°): reject wedge-like diagonals.
+    if not is_bevel and len(axis_faces) == 5:
+        if 0.1 < abs(cn[2]) < 0.95:
+            horiz = math.sqrt(cn[0]**2 + cn[1]**2)
+            if horiz > 0.1:
+                return None  # looks like a wedge diagonal
+
+    # Extract the box AABB from the axis-aligned faces.
+    axis_face_d = {0: [], 1: [], 2: []}
+    for f in axis_faces:
+        for i in range(3):
+            if abs(f.normal[i]) > 1 - AXIS_EPSILON:
+                sign = 1 if f.normal[i] > 0 else -1
+                axis_face_d[i].append((sign, f.plane_d))
+                break
+
+    mn = [None, None, None]
+    mx = [None, None, None]
+    missing_axis = None  # track which axis face was removed by clip
+    for i in range(3):
+        pos = [d for (s, d) in axis_face_d[i] if s > 0]
+        neg = [d for (s, d) in axis_face_d[i] if s < 0]
+        if pos and neg:
+            mx[i] = max(pos)
+            mn[i] = -min(neg)
+        elif pos:
+            mx[i] = max(pos)
+            coords_i = [float(p[i]) for p in chamfer_face.points]
+            if coords_i:
+                mn[i] = min(coords_i)
+            missing_axis = i
+        elif neg:
+            mn[i] = -max(neg)
+            coords_i = [float(p[i]) for p in chamfer_face.points]
+            if coords_i:
+                mx[i] = max(coords_i)
+            missing_axis = i
+        else:
+            # Both +axis and -axis faces missing (corner clip).
+            coords_i = [float(p[i]) for p in chamfer_face.points]
+            if coords_i:
+                mn[i] = min(coords_i)
+                mx[i] = max(coords_i)
+            else:
+                return None
+
+    for i in range(3):
+        if mn[i] is None or mx[i] is None or mx[i] - mn[i] < 1.0:
+            return None
+
+    mat = _dominant_material(solid.sides)
+
+    if is_bevel:
+        # --- Bevel path (45° chamfer) ---
+        # Recover edge spec from chamfer normal.
+        n = chamfer_face.normal
+        edge_axis_idx = None
+        face_axes = []
+        for i in range(3):
+            if abs(n[i]) < 0.05:
+                edge_axis_idx = i
+            elif abs(n[i]) > 0.05:
+                face_axes.append((i, n[i]))
+        if edge_axis_idx is None or len(face_axes) != 2:
+            return None
+
+        # Determine matching/opposite axes per the cyclic-order rule.
+        CYCLIC_NEXT = {0: 1, 1: 2, 2: 0}
+        matching_axis = CYCLIC_NEXT[edge_axis_idx]
+        matching_face = None
+        opposite_face = None
+        for axis_i, sign in face_axes:
+            if axis_i == matching_axis:
+                matching_face = (axis_i, sign)
+            else:
+                opposite_face = (axis_i, sign)
+        if matching_face is None or opposite_face is None:
+            return None
+
+        FACE_NAMES = {(0, 1): "east", (0, -1): "west",
+                      (1, 1): "north", (1, -1): "south",
+                      (2, 1): "top", (2, -1): "bottom"}
+        m_axis, m_sign = matching_face
+        m_face_sign = 1 if m_sign > 0 else -1
+        m_name = FACE_NAMES.get((m_axis, m_face_sign))
+        o_axis, o_sign = opposite_face
+        o_face_sign = -1 if o_sign > 0 else 1
+        o_name = FACE_NAMES.get((o_axis, o_face_sign))
+        if m_name is None or o_name is None:
+            return None
+        edge = f"{m_name}+{o_name}"
+
+        # Finding #2 fix: recover amount via plane equation.
+        # amount = (d_corner_pos - chamfer_face.plane_d) / (|n[i]| + |n[j]|)
+        # where d_corner_pos = n · corner (the un-chamfered corner coord)
+        n0_axis, n0_sign = face_axes[0]
+        n1_axis, n1_sign = face_axes[1]
+        coord_0 = mx[n0_axis] if n0_sign > 0 else mn[n0_axis]
+        coord_1 = mx[n1_axis] if n1_sign > 0 else mn[n1_axis]
+        d_corner = n[n0_axis] * coord_0 + n[n1_axis] * coord_1
+        divisor = abs(n[n0_axis]) + abs(n[n1_axis])
+        if divisor < 1e-9:
+            return None
+        amount = (d_corner - chamfer_face.plane_d) / divisor
+        if amount < 0.5:
+            return None
+        min_dim = min(mx[i] - mn[i] for i in range(3))
+        if amount > min_dim / 2 + 1.0:
+            # Amount too large for a bevel — this is actually a 45° clip
+            # that cuts through the full face. Treat as clip, not bevel.
+            is_bevel = False  # Fall through to clip path
+        else:
+            return ChamferRec(
+                min=tuple(float(c) for c in mn),
+                max=tuple(float(c) for c in mx),
+                material=mat,
+                is_bevel=True,
+                edge=edge,
+                amount=float(amount),
+            )
+
+    if not is_bevel:
+        # --- Clip path (arbitrary angle or 45° corner clip) ---
+        # Finding #7 fix: compute keep from the ORIGINAL box center,
+        # not the clipped center. The original box center is the midpoint
+        # of (mn, mx) — this is the center BEFORE the clip was applied.
+        # If the clip removed an axis face, mn[i] or mx[i] was recovered
+        # from the chamfer face points, which gives the correct original bounds.
+        clip_pts = chamfer_face.points
+        if len(clip_pts) < 3:
+            return None
+        # Compute clip point as centroid of clip face points
+        cx = sum(float(p[0]) for p in clip_pts) / len(clip_pts)
+        cy = sum(float(p[1]) for p in clip_pts) / len(clip_pts)
+        cz = sum(float(p[2]) for p in clip_pts) / len(clip_pts)
+        clip_point = (cx, cy, cz)
+
+        clip_normal = tuple(float(c) for c in cn)
+
+        # Determine keep side using the ORIGINAL box center
+        box_center = ((mn[0] + mx[0]) / 2.0,
+                      (mn[1] + mx[1]) / 2.0,
+                      (mn[2] + mx[2]) / 2.0)
+        n_dot_center = (clip_normal[0] * box_center[0] +
+                        clip_normal[1] * box_center[1] +
+                        clip_normal[2] * box_center[2])
+        keep = "negative" if n_dot_center < chamfer_face.plane_d else "positive"
+
+        return ChamferRec(
+            min=tuple(float(c) for c in mn),
+            max=tuple(float(c) for c in mx),
+            material=mat,
+            is_bevel=False,
+            point=clip_point,
+            normal=clip_normal,
+            keep=keep,
+        )
 # ============================================================================
 
 @dataclass
@@ -3549,34 +3780,41 @@ class MapDSLEmitter:
                                                 is_detail=is_detail),
                         True, 'angled_wall')
 
-            # Phase 6: bevel (7-face chamfered box). Distinctive: 6 axis
-            # faces + 1 face at exactly 45°.
-            bv = recognize_bevel(solid)
-            if bv is not None:
-                self.stats['bevel'] += 1
-                return (self._emit_bevel(solid, bv, name, indent,
-                                          is_detail=is_detail),
-                        True, 'bevel')
-
-            # Phase 6: clip (sliced box). 7+ faces with exactly 1
-            # non-axis-aligned face. Best-effort — high false-positive risk
-            # on weird shapes, so we keep the recognition strict.
-            cl = recognize_clip(solid)
-            if cl is not None:
-                self.stats['clip'] += 1
-                return (self._emit_clip(solid, cl, name, indent,
-                                          is_detail=is_detail),
-                        True, 'clip')
-
-            # Phase 6: prism (extruded convex polygon). Must come AFTER
-            # cylinder (regular polygon prism would otherwise be matched
-            # as a cylinder).
+            # Phase 6: prism (extruded convex polygon). Must come BEFORE
+            # chamfer (a prism with axis-aligned sides could match chamfer
+            # if it has 5-6 axis faces + non-axis walls).
             pr = recognize_prism(solid)
             if pr is not None:
                 self.stats['prism'] += 1
                 return (self._emit_prism(solid, pr, name, indent,
                                           is_detail=is_detail),
                         True, 'prism')
+
+            # Phase C: unified chamfer recognizer (replaces bevel + clip).
+            # Handles both 45° chamfers (bevel output) and arbitrary-angle
+            # clips (clip_brush output) in a single pass.
+            # Fixes Finding #2 (bevel amount via plane equation) and
+            # Finding #7 (clip keep-side via original box center).
+            ch = recognize_chamfer(solid)
+            if ch is not None:
+                if ch.is_bevel:
+                    self.stats['bevel'] += 1
+                    # Emit as bevel (backward compat until Phase D adds chamfer emit)
+                    bevel_rec = BevelRec(
+                        min=ch.min, max=ch.max, edge=ch.edge,
+                        amount=ch.amount, material=ch.material)
+                    return (self._emit_bevel(solid, bevel_rec, name, indent,
+                                              is_detail=is_detail),
+                            True, 'bevel')
+                else:
+                    self.stats['clip'] += 1
+                    # Emit as clip (backward compat until Phase D adds chamfer emit)
+                    clip_rec = ClipRec(
+                        min=ch.min, max=ch.max, point=ch.point,
+                        normal=ch.normal, keep=ch.keep, material=ch.material)
+                    return (self._emit_clip(solid, clip_rec, name, indent,
+                                            is_detail=is_detail),
+                            True, 'clip')
 
         # Phase 2: try box
         if self.use_box:
