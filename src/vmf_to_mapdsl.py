@@ -3574,12 +3574,22 @@ class FaceDatabase:
 
 
 def _solid_aabb_fast(solid):
-    """Compute a solid's AABB from its sides. Returns (xmin,ymin,zmin,xmax,ymax,zmax)."""
+    """Compute a solid's AABB from its sides. Returns (xmin,ymin,zmin,xmax,ymax,zmax).
+    Handles both vmf_mesh Side (has .p1) and ast_nodes Side (has .plane.p1)."""
     if not solid.sides:
         return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-    xs = [c for s in solid.sides for c in (float(s.p1[0]), float(s.p2[0]), float(s.p3[0]))]
-    ys = [c for s in solid.sides for c in (float(s.p1[1]), float(s.p2[1]), float(s.p3[1]))]
-    zs = [c for s in solid.sides for c in (float(s.p1[2]), float(s.p2[2]), float(s.p3[2]))]
+    xs, ys, zs = [], [], []
+    for s in solid.sides:
+        if hasattr(s, 'p1'):
+            xs.extend([float(s.p1[0]), float(s.p2[0]), float(s.p3[0])])
+            ys.extend([float(s.p1[1]), float(s.p2[1]), float(s.p3[1])])
+            zs.extend([float(s.p1[2]), float(s.p2[2]), float(s.p3[2])])
+        elif hasattr(s, 'plane') and s.plane:
+            xs.extend([float(s.plane.p1.x), float(s.plane.p2.x), float(s.plane.p3.x)])
+            ys.extend([float(s.plane.p1.y), float(s.plane.p2.y), float(s.plane.p3.y)])
+            zs.extend([float(s.plane.p1.z), float(s.plane.p2.z), float(s.plane.p3.z)])
+    if not xs:
+        return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     return (min(xs), min(ys), min(zs), max(xs), max(ys), max(zs))
 
 
@@ -3637,11 +3647,17 @@ def find_cutter_candidates(db):
     """Phase 2: scan the plane index for clusters with 2+ same-material solids."""
     candidates = []
     for plane_key, recs in db.by_plane.items():
-        if plane_key is None or len(recs) < 2:
+        if plane_key is None or len(recs) < 1:
             continue
         solid_ids = {r.solid_index for r in recs}
-        if len(solid_ids) < 2:
-            continue  # all faces from one solid — not a candidate
+        # Note: cutter wall planes may appear on only 1 fragment (the one
+        # that was split by that wall). The cutter itself was consumed by
+        # the forward compiler and isn't in the VMF. So we accept planes
+        # with 1+ solids — the A1 simulation will validate whether it's
+        # a real cutter wall.
+        # Original design required 2+ solids, but that misses walls that
+        # only border 1 fragment (e.g., the y=128 wall of a box cutter
+        # only appears on the fragment below y=128).
 
         materials = {r.material for r in recs}
         shared_mat = next(iter(materials)) if len(materials) == 1 else None
@@ -3730,6 +3746,438 @@ def group_cutters(candidates):
         clusters_dict[find(i)].append(candidates[i])
 
     return list(clusters_dict.values())
+
+
+# --- Phase 4: A1 simulation validation (THE FP KILLER) ---
+
+def _is_axis_aligned_normal(n):
+    """True iff a normal n is axis-aligned (one nonzero component = ±1)."""
+    nonzero = [c for c in n if abs(c) > 1e-9]
+    return len(nonzero) == 1 and abs(abs(nonzero[0]) - 1.0) < 1e-9
+
+
+def _forms_closed_volume(oriented_walls, parent_min, parent_max):
+    """A5 pre-filter: do ORIENTED cutter wall planes + parent AABB form a closed
+    cutter INTERIOR volume? Uses scipy HalfspaceIntersection."""
+    from scipy.spatial import HalfspaceIntersection
+    from scipy.optimize import linprog
+    import numpy as np
+
+    halfspaces = []
+    for (nx, ny, nz), d in oriented_walls:
+        halfspaces.append([nx, ny, nz, -d])  # n·x ≤ d → A·x+D ≤ 0
+    # Parent AABB boundary planes
+    halfspaces.append([-1.0, 0.0, 0.0, parent_min[0]])
+    halfspaces.append([1.0, 0.0, 0.0, -parent_max[0]])
+    halfspaces.append([0.0, -1.0, 0.0, parent_min[1]])
+    halfspaces.append([0.0, 1.0, 0.0, -parent_max[1]])
+    halfspaces.append([0.0, 0.0, -1.0, parent_min[2]])
+    halfspaces.append([0.0, 0.0, 1.0, -parent_max[2]])
+
+    halfspaces = np.array(halfspaces, dtype=np.float64)
+    n_h = len(halfspaces)
+    A_ub = np.hstack([halfspaces[:, :3], np.ones((n_h, 1))])
+    b_ub = -halfspaces[:, 3]
+    c = np.zeros(4)
+    c[3] = -1.0
+    try:
+        res = linprog(c, A_ub=A_ub, b_ub=b_ub,
+                      bounds=[(None, None)] * 3 + [(0, None)],
+                      method="highs")
+        if not res.success:
+            return False
+        interior = res.x[:3]
+    except Exception:
+        return False
+
+    slacks = halfspaces[:, :3] @ interior + halfspaces[:, 3]
+    if np.any(slacks >= 0):
+        return False
+
+    try:
+        hs = HalfspaceIntersection(halfspaces, interior)
+    except Exception:
+        return False
+
+    verts = hs.intersections
+    if len(verts) < 4:
+        return False
+    return bool(np.all(np.isfinite(verts)))
+
+
+def _simulate_and_verify(parent_min, parent_max,
+                         oriented_walls, cutter_min, cutter_max,
+                         fragment_indices, frag_aabbs):
+    """A1 core: simulate subtract_brushes(parent, cutter) and verify fragment
+    AABBs match observed. Returns 'match' or mismatch reason."""
+    import numpy as np
+    from ast_nodes import Coord, Brush
+    import brush_helpers
+
+    # 1. Construct parent box brush
+    parent_brush = Brush(sides=brush_helpers.box(
+        Coord(*parent_min), Coord(*parent_max),
+        material="tools/toolsnodraw",
+    ))
+
+    # 2. Construct cutter brush
+    # NEW-1 fix: axis-aligned cutters use box() directly (matches forward compiler side order)
+    halfspaces_list = []
+    for (nx, ny, nz), d in oriented_walls:
+        halfspaces_list.append([nx, ny, nz, -d])
+    halfspaces_list.append([-1.0, 0.0, 0.0, parent_min[0]])
+    halfspaces_list.append([1.0, 0.0, 0.0, -parent_max[0]])
+    halfspaces_list.append([0.0, -1.0, 0.0, parent_min[1]])
+    halfspaces_list.append([0.0, 1.0, 0.0, -parent_max[1]])
+    halfspaces_list.append([0.0, 0.0, -1.0, parent_min[2]])
+    halfspaces_list.append([0.0, 0.0, 1.0, -parent_max[2]])
+
+    halfspaces_arr = np.array(halfspaces_list, dtype=np.float64)
+
+    # Find interior point (Chebyshev center)
+    from scipy.optimize import linprog
+    n_h = len(halfspaces_arr)
+    A_ub = np.hstack([halfspaces_arr[:, :3], np.ones((n_h, 1))])
+    b_ub = -halfspaces_arr[:, 3]
+    c = np.zeros(4)
+    c[3] = -1.0
+    try:
+        res = linprog(c, A_ub=A_ub, b_ub=b_ub,
+                      bounds=[(None, None)] * 3 + [(0, None)],
+                      method="highs")
+        if not res.success:
+            return 'no_closed_volume'
+        cutter_interior = res.x[:3]
+    except Exception:
+        return 'no_closed_volume'
+
+    try:
+        if all(_is_axis_aligned_normal(n) for n, _ in oriented_walls):
+            cutter_brush = Brush(sides=brush_helpers.box(
+                Coord(*cutter_min), Coord(*cutter_max),
+                material="tools/toolsnodraw",
+            ))
+        else:
+            from brush_helpers import _halfspaces_to_brush
+            cutter_brush = _halfspaces_to_brush(halfspaces_arr, cutter_interior, parent_brush)
+        if cutter_brush is None:
+            return 'no_closed_volume'
+    except Exception:
+        return 'simulation_error'
+
+    # 3. Simulate subtract
+    try:
+        simulated_fragments = brush_helpers.subtract_brushes(parent_brush, cutter_brush)
+    except Exception:
+        return 'simulation_error'
+
+    # 4. Compare fragment AABBs
+    if len(simulated_fragments) != len(frag_aabbs):
+        return 'mismatch_fragment_count'
+
+    sim_aabbs = sorted([tuple(round(c, 4) for c in _solid_aabb_fast(f))
+                        for f in simulated_fragments])
+    obs_aabbs = sorted(tuple(round(c, 4) for c in a) for a in frag_aabbs)
+    tol = 1.0
+    for sim, obs in zip(sim_aabbs, obs_aabbs):
+        for i in range(6):
+            if abs(sim[i] - obs[i]) > tol:
+                return 'mismatch_aabb'
+    return 'match'
+
+
+def validate_subtract_group(cluster, db, solids):
+    """Phase 4: validate that this cluster is a real CSG subtract via A1 simulation.
+
+    Returns SubtractGroup (as SubtractRec) if validated, None if rejected.
+    """
+    from collections import Counter
+
+    # 4a. Parent AABB = union of fragment AABBs
+    fragment_indices = sorted({i for c in cluster for i in c.solid_indices})
+    if len(fragment_indices) < 2:
+        return None
+
+    frag_aabbs = [db.by_solid_aabb[i] for i in fragment_indices]
+    parent_min = (
+        min(a[0] for a in frag_aabbs),
+        min(a[1] for a in frag_aabbs),
+        min(a[2] for a in frag_aabbs),
+    )
+    parent_max = (
+        max(a[3] for a in frag_aabbs),
+        max(a[4] for a in frag_aabbs),
+        max(a[5] for a in frag_aabbs),
+    )
+
+    # 4b. Filter out parent boundary planes.
+    interior_cluster = []
+    for c in cluster:
+        axis_idx = c.faces[0].axis_index
+        if axis_idx is not None:
+            if (abs(c.plane_d - parent_min[axis_idx]) < 1.0 or
+                abs(c.plane_d - parent_max[axis_idx]) < 1.0):
+                continue  # skip parent boundary planes
+        interior_cluster.append(c)
+
+    if not interior_cluster:
+        return None  # no interior walls → not a cutter
+
+    # 4c. N1 FIX: re-orient cutter wall normals to OUTWARD FIRST.
+    # The canonical normals (first nonzero > 0) are not necessarily outward.
+    # We need the cutter AABB centroid to determine outward direction, but
+    # we need the outward normals to compute the AABB. Solution: use the
+    # centroid of all wall face vertices as an approximation.
+    wall_faces_all = [f for c in interior_cluster for f in c.faces]
+    all_pts = [p for f in wall_faces_all for p in f.points]
+    if all_pts:
+        approx_centroid = (
+            sum(p[0] for p in all_pts) / len(all_pts),
+            sum(p[1] for p in all_pts) / len(all_pts),
+            sum(p[2] for p in all_pts) / len(all_pts),
+        )
+    else:
+        approx_centroid = tuple((parent_min[i] + parent_max[i]) / 2 for i in range(3))
+
+    oriented_walls = []
+    for c in interior_cluster:
+        nx, ny, nz = c.normal
+        d = c.plane_d
+        # Flip if the normal points toward the centroid (inward)
+        if nx * approx_centroid[0] + ny * approx_centroid[1] + nz * approx_centroid[2] > d:
+            nx, ny, nz, d = -nx, -ny, -nz, -d
+        oriented_walls.append(((nx, ny, nz), d))
+
+    # 4d. Cutter AABB from ORIENTED wall plane equations.
+    # Outward +X wall at d → x_max = d
+    # Outward -X wall at d → x_min = -d (d is negative for -X outward)
+    cutter_min_list = [None, None, None]
+    cutter_max_list = [None, None, None]
+    for (nx, ny, nz), d in oriented_walls:
+        normal = [nx, ny, nz]
+        for i in range(3):
+            if abs(normal[i]) > 0.5:
+                coord = d / normal[i]
+                if normal[i] > 0:
+                    if cutter_max_list[i] is None or coord < cutter_max_list[i]:
+                        cutter_max_list[i] = coord
+                else:
+                    if cutter_min_list[i] is None or coord > cutter_min_list[i]:
+                        cutter_min_list[i] = coord
+                break
+    # Fill missing bounds from parent AABB (wall-clipped cutter)
+    for i in range(3):
+        if cutter_min_list[i] is None:
+            cutter_min_list[i] = parent_min[i]
+        if cutter_max_list[i] is None:
+            cutter_max_list[i] = parent_max[i]
+    cutter_min = tuple(cutter_min_list)
+    cutter_max = tuple(cutter_max_list)
+
+    # 4e. Pre-filter: closed volume check (A5)
+    if not _forms_closed_volume(oriented_walls, parent_min, parent_max):
+        return None
+
+    # 4f. Cutter must fit inside parent
+    tol = 1.0
+    for i in range(3):
+        if cutter_min[i] < parent_min[i] - tol or cutter_max[i] > parent_max[i] + tol:
+            return None
+
+    # 4g. Cutter volume < 85% of parent
+    p_vol = (parent_max[0]-parent_min[0]) * (parent_max[1]-parent_min[1]) * (parent_max[2]-parent_min[2])
+    c_vol = (cutter_max[0]-cutter_min[0]) * (cutter_max[1]-cutter_min[1]) * (cutter_max[2]-cutter_min[2])
+    if p_vol < 1.0:
+        return None
+    if c_vol / p_vol > 0.85:
+        return None
+
+    # 4h. Cutter must be strictly smaller on at least one axis
+    strict = any(
+        (cutter_max[i] - cutter_min[i]) < (parent_max[i] - parent_min[i]) - 0.5
+        for i in range(3)
+    )
+    if not strict:
+        return None
+
+    # 4i. Material recovery (majority material from interior walls)
+    wall_materials = [f.material for c in interior_cluster for f in c.faces]
+    if not wall_materials:
+        return None
+    cutter_material = Counter(wall_materials).most_common(1)[0][0]
+
+    # 4j. A1 SIMULATION — the core validation
+    sim_result = _simulate_and_verify(
+        parent_min, parent_max,
+        oriented_walls, cutter_min, cutter_max,
+        fragment_indices, frag_aabbs,
+    )
+    if sim_result != 'match':
+        return None  # simulation mismatch → not a real CSG
+
+    # 4k. Build SubtractRec
+    rec = SubtractRec(
+        parent_min=parent_min,
+        parent_max=parent_max,
+        material=cutter_material,
+        cutters=[],  # filled by Phase 5
+    )
+    # Store cutter AABB for Phase 5 classification
+    rec._cutter_min = cutter_min
+    rec._cutter_max = cutter_max
+    return rec
+
+
+# --- Phase 5: Classify cutter type ---
+
+def classify_cutter(cluster, group, db, solids, cutter_min=None, cutter_max=None):
+    """Phase 5: classify the validated cutter cluster into a cutter type.
+
+    Returns a list of Cutter instances (BoxCutter, BevelCutter, etc.)
+    or None if classification fails.
+    """
+    non_axis = [c for c in cluster if not c.is_axis_aligned]
+    axis = [c for c in cluster if c.is_axis_aligned]
+
+    if len(non_axis) == 0:
+        # Box cutter: use the AABB from validate_subtract_group (plane equations)
+        if cutter_min and cutter_max:
+            return [BoxCutter(min=cutter_min, max=cutter_max)]
+        wall_faces = [f for c in cluster for f in c.faces]
+        cutter_aabb = _cutter_aabb_from_wall_faces(wall_faces)
+        if cutter_aabb is None:
+            return None
+        return [BoxCutter(min=cutter_aabb[:3], max=cutter_aabb[3:])]
+
+    if len(non_axis) == 1:
+        # Single non-axis face → chamfer/bevel/clip cutter
+        f = non_axis[0]
+        cutter_aabb = _cutter_aabb_from_wall_faces(f.faces)
+        if cutter_aabb is None:
+            return None
+        # Check if 45° bevel
+        abs_n = [abs(c) for c in f.normal]
+        nz = [(i, c) for i, c in enumerate(abs_n) if c > 0.1]
+        if len(nz) == 2 and abs(nz[0][1] - nz[1][1]) < 0.15:
+            # 45° bevel
+            face_names = {0: {1: 'east', -1: 'west'},
+                          1: {1: 'north', -1: 'south'},
+                          2: {1: 'top', -1: 'bottom'}}
+            i, _ = nz[0]
+            j, _ = nz[1]
+            f1 = face_names[i].get(1 if f.normal[i] > 0 else -1, 'top')
+            f2 = face_names[j].get(1 if f.normal[j] > 0 else -1, 'north')
+            parent_face_i = group.parent_max[i] if f.normal[i] > 0 else group.parent_min[i]
+            parent_face_j = group.parent_max[j] if f.normal[j] > 0 else group.parent_min[j]
+            if f.faces:
+                p = f.faces[0].points[0]
+                amount_i = abs(parent_face_i - p[i])
+                amount_j = abs(parent_face_j - p[j])
+                amount = (amount_i + amount_j) / 2
+            else:
+                amount = 16.0
+            return [BevelCutter(min=cutter_aabb[:3], max=cutter_aabb[3:],
+                                edge=f"{f1}+{f2}", amount=amount)]
+        else:
+            # Arbitrary-angle clip
+            if f.faces:
+                p = f.faces[0].points[0]
+                point = (float(p[0]), float(p[1]), float(p[2]))
+            else:
+                point = (0.0, 0.0, 0.0)
+            return [ClipCutter(min=cutter_aabb[:3], max=cutter_aabb[3:],
+                                point=point, normal=tuple(float(c) for c in f.normal))]
+
+    # ≥2 non-axis: angled_wall or prism (use existing classifiers)
+    frag_solids_list = [solids[i] for i in group._fragment_indices] if hasattr(group, '_fragment_indices') else []
+    non_axis_faces = []
+    for c in non_axis:
+        # Reconstruct LogicalFace-like objects for the existing classifiers
+        for fr in c.faces:
+            non_axis_faces.append(fr)
+
+    # Try angled_wall cutter
+    result = _try_angled_wall_cutter(
+        non_axis_faces, group.parent_min, group.parent_max,
+        fragments=frag_solids_list,
+        parent_min=group.parent_min, parent_max=group.parent_max)
+    if result is not None:
+        return [result]
+
+    # Try prism cutter
+    interior_axis_faces = []
+    for c in axis:
+        axis_idx = c.faces[0].axis_index
+        if axis_idx is not None:
+            d = c.plane_d
+            if group.parent_min[axis_idx] + 1.0 < d < group.parent_max[axis_idx] - 1.0:
+                interior_axis_faces.extend(c.faces)
+
+    result = _try_prism_cutter(
+        non_axis_faces, group.parent_min, group.parent_max,
+        fragments=frag_solids_list,
+        parent_min=group.parent_min, parent_max=group.parent_max,
+        interior_axis_faces=interior_axis_faces)
+    if result is not None:
+        return [result]
+
+    # Fall back to box cutter
+    wall_faces = [f for c in cluster for f in c.faces]
+    cutter_aabb = _cutter_aabb_from_wall_faces(wall_faces)
+    if cutter_aabb is not None:
+        return [BoxCutter(min=cutter_aabb[:3], max=cutter_aabb[3:])]
+    return None
+
+
+# --- Top-level driver ---
+
+def recognize_subtract_groups_via_face_db(solids, consumed):
+    """P3 replacement for recognize_subtract_groups.
+
+    Drop-in replacement using the global face database.
+    Returns the SAME tuple format: (indices, kind, rec) list.
+    """
+    local_consumed = list(consumed) if consumed else [False] * len(solids)
+    if len(solids) < 3:
+        return []
+
+    # Phase 1: build database
+    db = build_face_database(solids, local_consumed)
+
+    # Phase 2: find candidates
+    candidates = find_cutter_candidates(db)
+
+    # Phase 3: cluster
+    clusters = group_cutters(candidates)
+
+    # Phase 4 + 5: validate + classify
+    results = []
+    for cluster in clusters:
+        group = validate_subtract_group(cluster, db, solids)
+        if group is None:
+            continue
+        cutters = classify_cutter(cluster, group, db, solids,
+                                       cutter_min=getattr(group, '_cutter_min', None),
+                                       cutter_max=getattr(group, '_cutter_max', None))
+        if cutters is None:
+            continue
+        group.cutters = cutters
+
+        # Get fragment indices
+        fragment_indices = sorted({i for c in cluster for i in c.solid_indices})
+
+        # Mark fragments as consumed
+        for idx in fragment_indices:
+            if idx < len(local_consumed):
+                local_consumed[idx] = True
+
+        results.append((tuple(fragment_indices), 'subtract', group))
+
+    # Write back consumed list
+    if consumed:
+        consumed[:] = local_consumed
+
+    return results
 
 
 def recognize_subtract_groups(solids: list, consumed: list = None) -> list:
