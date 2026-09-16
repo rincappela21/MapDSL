@@ -1,0 +1,168 @@
+// ultimate_stress.vmdsl — push every new feature to the limit
+grid = 16
+skybox = auto
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 1. FORTIFIED GATEWAY — angled walls + multi-subtract + bevels
+//    A defensive wall with angled bastions, a carved gateway, and
+//    chamfered edges on every visible face.
+// ═══════════════════════════════════════════════════════════════════════════
+
+// Main wall
+brush "gateway_wall" {
+    box((-384 -16 0) (384 16 320))
+    mat = "stone/stonewall051a"
+}
+
+// Gateway cutters: main arch + murder holes above
+brush "gw_arch" { box((-64 -32 0) (64 32 192)) mat = "tools/toolsnodraw" }
+brush "gw_hole1" { box((-128 -32 224) (-64 32 272)) mat = "tools/toolsnodraw" }
+brush "gw_hole2" { box((64 -32 224) (128 32 272)) mat = "tools/toolsnodraw" }
+brush "gw_hole3" { box((-32 -32 224) (32 32 272)) mat = "tools/toolsnodraw" }
+
+// Multi-subtract: carve all 4 holes in one call
+subtract(ref("gateway_wall"), [ref("gw_arch"), ref("gw_hole1"), ref("gw_hole2"), ref("gw_hole3")]) as gateway_carved
+
+// Chamfer the top edges of the carved gateway wall
+bevel_brush(ref("gateway_carved"), "top+north", 24) as gw_b1
+bevel_brush(ref("gw_b1"), "top+south", 24) as gw_b2
+
+// Angled bastion walls (rotated 45° flanking the gateway)
+brush "bastion_l" {
+    angled_wall((-256 -16 0), (128 32 256), 45, "z", "stone/stonewall051a")
+}
+brush "bastion_r" {
+    angled_wall((256 -16 0), (128 32 256), -45, "z", "stone/stonewall051a")
+}
+
+// Carve arrow slits in the bastions
+brush "slit_l" { box((-128 -32 64) (-96 32 96)) mat = "tools/toolsnodraw" }
+brush "slit_r" { box((96 -32 64) (128 32 96)) mat = "tools/toolsnodraw" }
+subtract(ref("bastion_l"), ref("slit_l")) as bastion_l_carved
+subtract(ref("bastion_r"), ref("slit_r")) as bastion_r_carved
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 2. CRYSTAL TOWER — stacked bevels + clip + prism
+//    A faceted crystal shape sitting on a hexagonal prism base,
+//    with a diagonal clip cutting the top.
+// ═══════════════════════════════════════════════════════════════════════════
+
+// Hexagonal prism base
+brush "crystal_base" {
+    prism([
+        (600 0), (700 -50), (800 0), (800 100), (700 150), (600 100)
+    ], 64, "z", "concrete/concretewall001a")
+}
+
+// Crystal: box with 8 bevels (all edges) then clipped diagonally
+brush "crystal_box" {
+    box((624 -16 64) (776 136 320))
+    mat = "metal/metalwall048a"
+}
+bevel_brush(ref("crystal_box"), "top+north", 32) as cr1
+bevel_brush(ref("cr1"), "top+east", 32) as cr2
+bevel_brush(ref("cr2"), "top+south", 32) as cr3
+bevel_brush(ref("cr3"), "top+west", 32) as cr4
+bevel_brush(ref("cr4"), "bottom+north", 32) as cr5
+bevel_brush(ref("cr5"), "bottom+east", 32) as cr6
+bevel_brush(ref("cr6"), "bottom+south", 32) as cr7
+bevel_brush(ref("cr7"), "bottom+west", 32) as cr8
+// Clip the top at a 30° angle for a crystal point
+clip(ref("cr8"), (700 60 320), (0 1 2), "negative") as crystal_final
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 3. L-SHAPED PILLAR WITH WINDOWS — prism + multi-subtract
+//    An L-shaped pillar with window cutouts on both arms.
+// ═══════════════════════════════════════════════════════════════════════════
+
+// L-shaped prism (concave → auto-splits into 2 convex brushes)
+prism([
+    (0 400), (128 400), (128 464), (64 464), (64 528), (0 528)
+], 256, "z", "concrete/concretewall001a") as lpillar
+
+// Window cutters on the vertical arm
+brush "lp_win1" { box((16 464 64) (48 472 128)) mat = "tools/toolsnodraw" }
+brush "lp_win2" { box((80 464 64) (112 472 128)) mat = "tools/toolsnodraw" }
+brush "lp_win3" { box((16 400 64) (48 408 128)) mat = "tools/toolsnodraw" }
+brush "lp_win4" { box((80 400 64) (112 408 128)) mat = "tools/toolsnodraw" }
+
+// Wait — we can't ref("lpillar") because it's a multi-brush helper (2 brushes).
+// The subtract needs a single brush ref. Let me restructure:
+// Build each arm as a separate box, then subtract from each.
+
+// Actually, let's use separate named brushes instead
+brush "lp_v_arm" {
+    box((0 464 0) (128 472 256))
+    mat = "concrete/concretewall001a"
+}
+brush "lp_h_arm" {
+    box((0 400 0) (128 464 256))
+    mat = "concrete/concretewall001a"
+}
+subtract(ref("lp_v_arm"), [ref("lp_win1"), ref("lp_win2")]) as lp_v_carved
+subtract(ref("lp_h_arm"), [ref("lp_win3"), ref("lp_win4")]) as lp_h_carved
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 4. ANGLED BRIDGE — angled_wall + clip + bevel combo
+//    A ramp made by clipping an angled wall, then beveling its edges.
+// ═══════════════════════════════════════════════════════════════════════════
+
+// Start with a thick angled wall (ramp-like)
+brush "bridge_base" {
+    angled_wall((300 600 0), (256 64 192), 0, "x", "metal/metalwall045a")
+}
+// Clip at 15° to create a walking surface
+clip(ref("bridge_base"), (428 632 96), (0 1 3), "negative") as bridge_clipped
+// Bevel the front edge
+bevel_brush(ref("bridge_clipped"), "top+north", 24) as bridge_final
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 5. FACETED COLUMN — bevel chain on a tall thin box
+// ═══════════════════════════════════════════════════════════════════════════
+
+brush "col_box" {
+    box((600 600 0) (672 672 384))
+    mat = "stone/stonewall051a"
+}
+// Bevel all 4 top edges → pyramid cap
+bevel_brush(ref("col_box"), "top+north", 24) as col1
+bevel_brush(ref("col1"), "top+east", 24) as col2
+bevel_brush(ref("col2"), "top+south", 24) as col3
+bevel_brush(ref("col3"), "top+west", 24) as col4
+// Bevel all 4 bottom edges → inverted pyramid base
+bevel_brush(ref("col4"), "bottom+north", 24) as col5
+bevel_brush(ref("col5"), "bottom+east", 24) as col6
+bevel_brush(ref("col6"), "bottom+south", 24) as col7
+bevel_brush(ref("col7"), "bottom+west", 24) as col8
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 6. GRATED FLOOR — box + massive multi-subtract (9 cutters!)
+// ═══════════════════════════════════════════════════════════════════════════
+
+brush "grate_floor" {
+    box((0 700 0) (384 1084 16))
+    mat = "metal/metalgrate001a"
+}
+// 9 holes in a 3×3 grid
+brush "gh1" { box((32 732 -16) (96 796 32)) mat = "tools/toolsnodraw" }
+brush "gh2" { box((160 732 -16) (224 796 32)) mat = "tools/toolsnodraw" }
+brush "gh3" { box((288 732 -16) (352 796 32)) mat = "tools/toolsnodraw" }
+brush "gh4" { box((32 860 -16) (96 924 32)) mat = "tools/toolsnodraw" }
+brush "gh5" { box((160 860 -16) (224 924 32)) mat = "tools/toolsnodraw" }
+brush "gh6" { box((288 860 -16) (352 924 32)) mat = "tools/toolsnodraw" }
+brush "gh7" { box((32 988 -16) (96 1052 32)) mat = "tools/toolsnodraw" }
+brush "gh8" { box((160 988 -16) (224 1052 32)) mat = "tools/toolsnodraw" }
+brush "gh9" { box((288 988 -16) (352 1052 32)) mat = "tools/toolsnodraw" }
+
+subtract(ref("grate_floor"), [
+    ref("gh1"), ref("gh2"), ref("gh3"),
+    ref("gh4"), ref("gh5"), ref("gh6"),
+    ref("gh7"), ref("gh8"), ref("gh9")
+]) as grate_carved
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SPAWN + LIGHTING
+// ═══════════════════════════════════════════════════════════════════════════
+player_spawn at (-500 -200 16) angles (0 0 0)
+light_environment "sun" at (0 0 768) angles (0 200 0) pitch -35
+    color #FFE0C0 brightness 500 ambient_color #6C7A88 ambient_brightness 200

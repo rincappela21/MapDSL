@@ -1,0 +1,55 @@
+// Phase 2 test: brush helpers
+
+mapversion = 3
+skyname = "sky_day01_01"
+grid = 16
+
+let mat = "concrete/concretefloor023a"
+
+// Box: simple axis-aligned box
+brush "platform" {
+    box((-128 -128 0), (128 128 16), $mat)
+}
+
+// Cube: centered cube
+brush "pedestal" {
+    cube((0 0 32), 64, $mat)
+}
+
+// Wedge: ramp going north
+brush "ramp_n" {
+    wedge((-64 -128 0), (64 0 64), "n", $mat)
+}
+
+// Wedge: ramp going east
+brush "ramp_e" {
+    wedge((128 -64 0), (192 64 64), "e", $mat)
+}
+
+// Cylinder: 8-sided vertical cylinder
+brush "pillar" {
+    cylinder((0 0 96), 32, 128, 8, "z", $mat)
+}
+
+// Stairs: 8-step staircase going north
+stairs(128, 128, 8, "n")
+
+// Hollow: a room with 8-unit walls
+hollow((-256 -256 0), (256 256 192), 8, $mat)
+
+entity info_player_start {
+    origin = "0 0 9"
+    angles = "0 0 0"
+}
+
+entity light {
+    origin = "0 0 160"
+    _light = "255 255 255 200"
+}
+
+cameras {
+    camera {
+        at = (-512 -512 400)
+        look = (0 0 64)
+    }
+}

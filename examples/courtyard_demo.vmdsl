@@ -1,0 +1,160 @@
+// Demo map: Outdoor courtyard with buildings
+// Target: Source SDK Base 2013 MP (hl2/hl2mp assets)
+// All faces use visible materials — nodraw is opt-in, not automatic.
+
+mapversion = 10
+skyname = "sky_day01_01"
+grid = 16
+
+let ground_mat = "concrete/concretefloor023a"
+let wall_mat = "concrete/concretewall001a"
+let stone_mat = "stone/stonewall051a"
+let metal_mat = "metal/metalwall045a"
+let nodraw = "tools/toolsnodraw"
+let trigger_mat = "tools/toolstrigger"
+
+grids {
+    default = 16
+    structure = 64
+    detail = 8
+}
+
+// ─── GROUND ──────────────────────────────────────────────
+brush "ground" {
+    box((-1024 -1024 0), (1024 1024 8))
+    mat = $ground_mat
+}
+
+// ─── BUILDING 1: Hollow room (north-east) ────────────────
+// Doorway gap in south wall: x=-128 to x=-64
+
+// Building 1: Floor
+brush "b1_floor" {
+    box((-256 256 8), (0 512 16))
+    mat = $ground_mat
+}
+
+// Building 1: Ceiling
+brush "b1_ceiling" {
+    box((-256 256 192), (0 512 200))
+    mat = $ground_mat
+}
+
+// Building 1: North wall
+brush "b1_wall_n" {
+    box((-256 504 8), (0 512 200))
+    mat = $wall_mat
+}
+
+// Building 1: South wall — TWO segments with doorway gap
+brush "b1_wall_s_left" {
+    box((-256 256 8), (-128 264 200))
+    mat = $wall_mat
+}
+brush "b1_wall_s_right" {
+    box((-64 256 8), (0 264 200))
+    mat = $wall_mat
+}
+brush "b1_doorway_top" {
+    box((-128 256 72), (-64 264 200))
+    mat = $wall_mat
+}
+
+// Building 1: East wall
+brush "b1_wall_e" {
+    box((-8 256 8), (0 512 200))
+    mat = $wall_mat
+}
+
+// Building 1: West wall
+brush "b1_wall_w" {
+    box((-256 256 8), (-248 512 200))
+    mat = $wall_mat
+}
+
+// ─── BUILDING 2: Open shelter (south-west) ──────────────
+brush "b2_roof" {
+    box((-768 -512 192), (-512 -256 200))
+    mat = $metal_mat
+}
+
+brush "b2_pillar1" {
+    cylinder((-760 -504 8), 24, 192, 6, "z", $metal_mat)
+}
+brush "b2_pillar2" {
+    cylinder((-520 -504 8), 24, 192, 6, "z", $metal_mat)
+}
+brush "b2_pillar3" {
+    cylinder((-760 -264 8), 24, 192, 6, "z", $metal_mat)
+}
+brush "b2_pillar4" {
+    cylinder((-520 -264 8), 24, 192, 6, "z", $metal_mat)
+}
+
+// ─── STAIRS ──────────────────────────────────────────────
+stairs(128, 16, 4, "n")
+
+// ─── RAMP (raised above ground) ──────────────────────────
+brush "ramp_e" {
+    wedge((256 -64 8), (384 64 64), "e", $wall_mat)
+}
+
+// ─── DECORATIVE PILLAR ───────────────────────────────────
+brush "center_pillar" {
+    cylinder((0 0 8), 48, 256, 8, "z", $stone_mat)
+}
+
+// ─── ENTITIES ───────────────────────────────────────────
+
+entity "spawn" info_player_start {
+    origin = -384 0 9
+    angles = 0 90 0
+}
+
+entity "courtyard_light" light {
+    origin = 0 -100 200
+    _light = 255 220 180 300
+}
+
+entity "b1_light" light {
+    origin = -128 384 160
+    _light = 200 200 255 200
+}
+
+entity "shelter_light" light {
+    origin = -640 -384 220
+    _light = 180 200 255 150
+}
+
+// func_door in the doorway
+entity "b1_door" func_door {
+    speed = 100
+    wait = 4
+    lip = 0
+    movedir = 0 1 0
+    spawnflags = Toggle
+    
+    brush {
+        box((-128 256 8), (-64 264 72), $wall_mat)
+    }
+}
+
+// Trigger to open door
+entity "door_trigger" trigger_multiple {
+    wait = 4
+    spawnflags = Clients
+    
+    output OnStartTouch -> b1_door Open() after 0 fire -1
+    output OnEndTouch -> b1_door Close() after 0 fire -1
+    
+    brush {
+        box((-128 240 8), (-64 264 72), $trigger_mat)
+    }
+}
+
+cameras {
+    camera {
+        at = (-800 -800 400)
+        look = (0 0 64)
+    }
+}

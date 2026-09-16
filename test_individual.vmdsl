@@ -1,0 +1,42 @@
+grid = 16
+skybox = auto
+
+// Test 1: angled_wall (known working)
+brush "test_angled_wall" {
+    angled_wall((0 0 64), (256 16 128), 45, "z", "brick/brickwall053a")
+}
+
+// Test 2: prism — L-shape
+brush "test_prism_l" {
+    prism([
+        (0 0), (128 0), (128 64), (64 64), (64 128), (0 128)
+    ], 256, "z", "concrete/concretewall001a")
+}
+
+// Test 3: prism — simple rectangle (should be same as box)
+brush "test_prism_rect" {
+    prism([
+        (0 0), (128 0), (128 128), (0 128)
+    ], 64, "z", "metal/metalwall045a")
+}
+
+// Test 4: bevel
+brush "test_bevel" {
+    bevel((-64 -64 0) (64 64 128), "top+north", 32, "stone/stonewall051a")
+}
+
+// Test 5: bevel — different edge
+brush "test_bevel2" {
+    bevel((256 -64 0) (384 64 128), "bottom+east", 32, "metal/metalwall048a")
+}
+
+// Test 6: clip
+brush "clip_source" {
+    box((512 -64 0) (640 64 128))
+    mat = "concrete/concretefloor023a"
+}
+clip(ref("clip_source"), (576 0 64), (0 0 1), "negative")
+
+player_spawn at (-256 -256 16) angles (0 0 0)
+light_environment "sun" at (0 0 256) angles (0 200 0) pitch -35
+    color #FFE0C0 brightness 500 ambient_color #6C7A88 ambient_brightness 200

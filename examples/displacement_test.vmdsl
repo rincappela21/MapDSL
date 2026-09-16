@@ -1,0 +1,30 @@
+// displacement_test.vmdsl — Phase 5 §4.11 displacement test
+
+grid = 16
+sky = sky_day01_01
+
+// A simple terrain patch — 512x512 floor slab, displacement on top
+displacement "terrain" {
+    base = box((-256 -256 0), (256 256 8))
+    face = top
+    power = 3
+    mat = "nature/grassfloor001a"
+
+    // Raise a hill in the center
+    paint at (0 0 0) radius 192 height 64 falloff smooth
+
+    // Lower a depression in the back-left
+    paint at (-128 128 0) radius 96 height -32 falloff linear
+}
+
+// Player spawn to see it
+player_spawn at (0 -200 16) angles (0 90 0)
+
+light_environment "sun" at (0 0 256) angles (0 135 0) pitch -45 color #FFE0C0 brightness 800 ambient_color #7D7264 ambient_brightness 400
+
+cameras {
+    camera {
+        at = (-384 -384 200)
+        look = (0 0 64)
+    }
+}

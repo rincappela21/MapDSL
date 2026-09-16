@@ -1,0 +1,52 @@
+// shortcuts_test.vmdsl — verify §7.3 entity shortcuts compile correctly
+
+grid = 16
+sky = sky_day01_01
+
+// A simple floor + walls for the test
+brush "floor" {
+    box((-128 -128 0), (128 128 8))
+    mat = "concrete/concretefloor023a"
+}
+
+brush "wall_n" {
+    box((-128 120 0), (128 128 128))
+    mat = "concrete/concretewall001a"
+}
+
+// §7.3 shortcuts — much terser than the full `entity "name" classname { ... }` form
+
+player_spawn at (0 0 16) angles (0 90 0)
+
+light_environment "sun" at (0 0 256) angles (0 135 0) pitch -45 color #FFE0C0 brightness 800 ambient_color #7D7264 ambient_brightness 400
+
+light "main" at (0 0 200) color #FFFFFF brightness 200
+
+light_spot "spot1" at (64 0 200) angles (-45 0 0) cone 45 color #FFAA00 brightness 100
+
+prop "barrel" model "models/props_c17/oildrum001.mdl" at (0 0 16) angles (0 45 0) scale 1.0
+
+// Trigger that opens a (nonexistent) door
+trigger_multiple "door_trigger" {
+    bounds = box((-32 -32 0), (32 32 8))
+    wait = 1
+    output OnStartTouch -> fake_door Open()
+}
+
+// A ladder
+ladder {
+    brush {
+        box((-8 -8 0), (8 8 128))
+        mat = "tools/toolsinvisibleladder"
+    }
+}
+
+// Cubemap (already worked, but verify it still works alongside shortcuts)
+cubemap at (0 0 64) sides = [floor.top, wall_n.south] size = 0
+
+cameras {
+    camera {
+        at = (-256 -256 200)
+        look = (0 0 64)
+    }
+}

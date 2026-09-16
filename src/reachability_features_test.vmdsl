@@ -1,0 +1,53 @@
+// reachability_features_test.vmdsl — tests ladder, crouch, and teleport support
+grid = 16
+skybox = auto
+
+// ─── Floor ──────────────────────────────────────────────────────────────
+brush "floor" {
+  box((-256 -256 0) (256 256 8))
+  mat = "concrete/concretefloor023a"
+}
+
+// ─── Tall wall with a ladder ───────────────────────────────────────────
+// The ladder leads from floor Z=0 up to a platform at Z=128
+brush "tall_wall" {
+  box((128 -256 0) (144 256 256))
+  mat = "stone/stonewall051a"
+}
+
+// Platform at the top of the ladder
+brush "platform" {
+  box((144 -128 128) (256 128 136))
+  mat = "metal/metalgrate001a"
+}
+
+// Ladder brush (func_ladder) — player can climb this from floor to platform
+ladder {
+  brush {
+    box((120 -32 0) (128 32 256))
+    mat = "tools/toolsinvisibleladder"
+  }
+}
+
+// ─── Spawn at ground level ──────────────────────────────────────────────
+player_spawn at (-128 0 16) angles (0 0 0)
+
+// ─── Reach points ───────────────────────────────────────────────────────
+// This should be reachable via the ladder
+reach_point "platform_top" at (200 0 144)
+
+// This should be reachable by walking
+reach_point "floor_east" at (200 0 16)
+
+// ─── Trigger_teleport test ───────────────────────────────────────────────
+// A teleporter from the SW corner to the NE corner
+entity "teleport_target_sw" info_target {
+  origin = (-200 -200 16)
+}
+trigger_teleport "tp_ne" {
+  bounds = box((200 200 0) (256 256 64))
+  target = teleport_target_sw
+}
+
+// This should be reachable via the teleport
+reach_point "sw_corner_via_teleport" at (-200 -200 24)

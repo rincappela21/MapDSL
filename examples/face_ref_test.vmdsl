@@ -1,0 +1,76 @@
+// face_ref_test.vmdsl — Phase 5 §14-15 face/surface referencing system test
+
+grid = 16
+sky = sky_day01_01
+
+// A simple room with named walls so we can reference their faces.
+brush "floor" {
+    box((-256 -256 0), (256 256 8))
+    mat = "concrete/concretefloor023a"
+}
+
+brush "ceiling" {
+    box((-256 -256 192), (256 256 200))
+    mat = "concrete/concretefloor023a"
+}
+
+brush "wall_n" {
+    box((-256 248 0), (256 256 192))
+    mat = "concrete/concretewall001a"
+}
+
+brush "wall_s" {
+    box((-256 -256 0), (256 -248 192))
+    mat = "concrete/concretewall001a"
+}
+
+brush "wall_e" {
+    box((248 -256 0), (256 256 192))
+    mat = "concrete/concretewall001a"
+}
+
+brush "wall_w" {
+    box((-256 -256 0), (-248 256 192))
+    mat = "concrete/concretewall001a"
+}
+
+// Player spawn
+entity "spawn" info_player_start {
+    origin = (0 0 16)
+    angles = (0 90 0)
+}
+
+// Light environment
+entity "sun" light_environment {
+    origin = (0 0 256)
+    angles = "0 135 0"
+    pitch = "-45"
+    _light = "255 228 192 800"
+    _ambient = "125 114 100 400"
+}
+
+// §15: place-on test — a wall sconce on the north wall, centered.
+entity "sconce1" prop_static {
+    place on wall_n.south at uv(0.5 0.5)
+    align to normal
+    offset 2                       // 2 HU off the wall surface
+    model = "models/props_c17/lamp001a.mdl"
+    rendercolor = "255 220 150"
+}
+
+// §15: place-on test — a ceiling light at world coords
+entity "ceiling_light" prop_static {
+    place on ceiling.bottom at world(0 0 192)
+    align to normal
+    model = "models/props_interiors/lights_florescent01a.mdl"
+}
+
+// §14: env_cubemap with sides = [face_refs] — resolves to integer side_ids
+cubemap "room_cm" at (0 0 96) sides = [wall_n.south, wall_s.north, wall_e.west, wall_w.east, floor.top, ceiling.bottom] size = 0
+
+cameras {
+    camera {
+        at = (-384 -384 200)
+        look = (0 0 96)
+    }
+}

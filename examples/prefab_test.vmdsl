@@ -1,0 +1,44 @@
+// prefab_test.vmdsl — test prefab/include system
+
+grid = 16
+sky = sky_day01_01
+skybox = auto
+
+// Define a prefab: a simple pillar with a light on top
+prefab "pillar_with_light" {
+    params {
+        height = 128
+        radius = 16
+    }
+
+    brush "pillar" {
+        cylinder((0 0 0), 16, 128, 8, "z", "stone/stonewall051a")
+    }
+}
+
+// Instance 1: pillar in the corner
+instance "pillar_with_light" at (-200 -200 0) {
+    params { height = 192 }
+}
+
+// Instance 2: pillar in the other corner (default params)
+instance "pillar_with_light" at (200 200 0) {
+}
+
+// Floor to stand on
+brush "floor" {
+    box((-256 -256 0), (256 256 8))
+    mat = "concrete/concretefloor023a"
+}
+
+// Player spawn
+player_spawn at (0 0 16) angles (0 90 0)
+
+light_environment "sun" at (0 0 256) angles (0 135 0) pitch -45 color #FFE0C0 brightness 800 ambient_color #7D7264 ambient_brightness 400
+
+cameras {
+    camera {
+        at = (-384 -384 200)
+        look = (0 0 64)
+    }
+}

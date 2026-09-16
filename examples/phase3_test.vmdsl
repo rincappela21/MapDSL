@@ -1,0 +1,62 @@
+// Phase 3 test: entity naming, spawnflags, I/O, func_detail, editor blocks
+
+mapversion = 4
+skyname = "sky_day01_01"
+grid = 16
+
+let mat = "concrete/concretefloor023a"
+
+// Floor
+brush "floor" {
+    box((-256 -256 0), (256 256 8), $mat)
+}
+
+// func_detail — detail brushes wrapped in a single entity
+brush "detail_block" {
+    box((64 64 8), (128 128 64), $mat)
+    func = detail
+}
+
+// Entity with design doc syntax: entity "name" classname { ... }
+entity "door1" func_door {
+    speed = 100
+    wait = 4
+    lip = 0
+    spawnflags = StartsOpen | Toggle
+    movedir = 0 1 0
+    
+    brush {
+        box((64 -120 0), (128 -112 64), $mat)
+    }
+    
+    output OnOpen -> door1 Close() after 0 fire -1
+}
+
+entity "trigger1" trigger_multiple {
+    wait = 4
+    spawnflags = Clients | Pushables
+    
+    output OnStartTouch -> door1 Open() after 0 fire 1
+    output OnEndTouch -> door1 Close() after 0 fire 1
+    
+    brush {
+        box((48 -128 0), (144 -104 64), "tools/toolstrigger")
+    }
+}
+
+entity "spawn" info_player_start {
+    origin = 0 0 9
+    angles = 0 0 0
+}
+
+entity "main_light" light {
+    origin = 0 0 160
+    _light = 255 255 255 200
+}
+
+cameras {
+    camera {
+        at = (-512 -512 300)
+        look = (0 0 64)
+    }
+}

@@ -1,0 +1,1164 @@
+versioninfo
+{
+	"editorversion" "400"
+	"editorbuild" "9200"
+	"mapversion" "1"
+	"formatversion" "100"
+	"prefab" "0"
+}
+
+visgroups
+	{
+		visgroup
+		{
+			"name" "crate_field_scatter"
+			"visgroupid" "1"
+			"color" "242 197 36"
+		}
+		visgroup
+		{
+			"name" "pillars_scatter"
+			"visgroupid" "2"
+			"color" "125 242 36"
+		}
+	}
+
+viewsettings
+{
+	"bSnapToGrid" "1"
+	"bShowGrid" "1"
+	"nGridSpacing" "16"
+	"bShow3DGrid" "0"
+}
+
+	world
+	{
+		"id" "1"
+		"mapversion" "0"
+		"classname" "worldspawn"
+		solid
+		{
+			"id" "2"
+			side
+			{
+				"id" "3"
+				"plane" "(-256 256 8) (256 256 8) (256 -256 8)"
+				"material" "concrete/concretefloor023a"
+				"uaxis" "[1 0 0 0] 0.25"
+				"vaxis" "[0 1 0 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "4"
+				"plane" "(-256 -256 0) (256 -256 0) (256 256 0)"
+				"material" "concrete/concretefloor023a"
+				"uaxis" "[1 0 0 0] 0.25"
+				"vaxis" "[0 1 0 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "5"
+				"plane" "(-256 256 8) (-256 -256 8) (-256 -256 0)"
+				"material" "concrete/concretefloor023a"
+				"uaxis" "[0 1 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "6"
+				"plane" "(256 256 0) (256 -256 0) (256 -256 8)"
+				"material" "concrete/concretefloor023a"
+				"uaxis" "[0 1 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "7"
+				"plane" "(256 256 8) (-256 256 8) (-256 256 0)"
+				"material" "concrete/concretefloor023a"
+				"uaxis" "[1 0 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "8"
+				"plane" "(256 -256 0) (-256 -256 0) (-256 -256 8)"
+				"material" "concrete/concretefloor023a"
+				"uaxis" "[1 0 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			editor
+			{
+				"color" "0 160 249"
+				"visgroupshown" "1"
+				"visgroupautoshown" "1"
+			}
+		}
+		solid
+		{
+			"id" "9"
+			side
+			{
+				"id" "10"
+				"plane" "(-256 256 32) (0 256 32) (0 0 32)"
+				"material" "concrete/concretewall001a"
+				"uaxis" "[1 0 0 0] 0.25"
+				"vaxis" "[0 1 0 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "11"
+				"plane" "(-256 0 8) (0 0 8) (0 256 8)"
+				"material" "concrete/concretewall001a"
+				"uaxis" "[1 0 0 0] 0.25"
+				"vaxis" "[0 1 0 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "12"
+				"plane" "(-256 256 32) (-256 0 32) (-256 0 8)"
+				"material" "concrete/concretewall001a"
+				"uaxis" "[0 1 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "13"
+				"plane" "(0 256 8) (0 0 8) (0 0 32)"
+				"material" "concrete/concretewall001a"
+				"uaxis" "[0 1 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "14"
+				"plane" "(0 256 32) (-256 256 32) (-256 256 8)"
+				"material" "concrete/concretewall001a"
+				"uaxis" "[1 0 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "15"
+				"plane" "(0 0 8) (-256 0 8) (-256 0 32)"
+				"material" "concrete/concretewall001a"
+				"uaxis" "[1 0 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			editor
+			{
+				"color" "0 160 249"
+				"visgroupshown" "1"
+				"visgroupautoshown" "1"
+			}
+		}
+	}
+
+	entity
+	{
+		"id" "16"
+		"classname" "info_player_start"
+		"targetname" "spawn"
+		"origin" "0.0 -128.0 16.0"
+		"angles" "0.0 90.0 0.0"
+		editor
+		{
+			"color" "0 255 0"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "17"
+		"classname" "light_environment"
+		"targetname" "sun"
+		"origin" "0.0 0.0 256.0"
+		"angles" "0 135 0"
+		"pitch" "-45"
+		"_light" "255 228 192 800"
+		"_ambient" "125 114 100 400"
+		editor
+		{
+			"color" "0 255 0"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "18"
+		"classname" "prop_static"
+		"origin" "-230.4 -179.2 12"
+		"angles" "0 259.46 0"
+		"model" "models/props_c17/oildrum001.mdl"
+		"uniformscale" "1.07268"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "19"
+		"classname" "prop_static"
+		"origin" "-230.4 -128 12"
+		"angles" "0 96.0571 0"
+		"model" "models/props_junk/wood_crate001a.mdl"
+		"uniformscale" "1.02819"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "20"
+		"classname" "prop_static"
+		"origin" "-230.4 -76.8 12"
+		"angles" "0 156.515 0"
+		"model" "models/props_c17/oildrum001.mdl"
+		"uniformscale" "0.981489"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "21"
+		"classname" "prop_static"
+		"origin" "-230.4 128 12"
+		"angles" "0 33.8268 0"
+		"model" "models/props_junk/wood_pallet001a.mdl"
+		"uniformscale" "0.779017"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "22"
+		"classname" "prop_static"
+		"origin" "-230.4 230.4 12"
+		"angles" "0 64.3147 0"
+		"model" "models/props_junk/wood_crate001a.mdl"
+		"uniformscale" "1.08253"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "23"
+		"classname" "prop_static"
+		"origin" "-179.2 -230.4 12"
+		"angles" "0 -18.14 0"
+		"model" "models/props_junk/wood_pallet001a.mdl"
+		"uniformscale" "0.891685"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "24"
+		"classname" "prop_static"
+		"origin" "-179.2 -128 12"
+		"angles" "0 55.0221 0"
+		"model" "models/props_junk/wood_crate001a.mdl"
+		"uniformscale" "1.0525"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "25"
+		"classname" "prop_static"
+		"origin" "-179.2 -76.8 12"
+		"angles" "0 280.306 0"
+		"model" "models/props_junk/wood_crate001a.mdl"
+		"uniformscale" "1.00607"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "26"
+		"classname" "prop_static"
+		"origin" "-179.2 76.8 12"
+		"angles" "0 116.696 0"
+		"model" "models/props_c17/oildrum001.mdl"
+		"uniformscale" "0.807791"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "27"
+		"classname" "prop_static"
+		"origin" "-179.2 230.4 12"
+		"angles" "0 34.085 0"
+		"model" "models/props_junk/wood_pallet001a.mdl"
+		"uniformscale" "0.9495"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "28"
+		"classname" "prop_static"
+		"origin" "-128 -128 12"
+		"angles" "0 20.8531 0"
+		"model" "models/props_c17/oildrum001.mdl"
+		"uniformscale" "1.1512"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "29"
+		"classname" "prop_static"
+		"origin" "-128 -76.8 12"
+		"angles" "0 -37.2912 0"
+		"model" "models/props_junk/wood_pallet001a.mdl"
+		"uniformscale" "0.845797"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "30"
+		"classname" "prop_static"
+		"origin" "-128 25.6 12"
+		"angles" "0 273.817 0"
+		"model" "models/props_c17/oildrum001.mdl"
+		"uniformscale" "1.10633"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "31"
+		"classname" "prop_static"
+		"origin" "-128 76.8 12"
+		"angles" "0 171.102 0"
+		"model" "models/props_c17/oildrum001.mdl"
+		"uniformscale" "1.01992"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "32"
+		"classname" "prop_static"
+		"origin" "-128 128 12"
+		"angles" "0 314.076 0"
+		"model" "models/props_c17/oildrum001.mdl"
+		"uniformscale" "0.969255"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "33"
+		"classname" "prop_static"
+		"origin" "-76.8 -25.6 12"
+		"angles" "0 194.147 0"
+		"model" "models/props_c17/oildrum001.mdl"
+		"uniformscale" "1.09197"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "34"
+		"classname" "prop_static"
+		"origin" "-25.6 -179.2 12"
+		"angles" "0 112.218 0"
+		"model" "models/props_c17/oildrum001.mdl"
+		"uniformscale" "1.19806"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "35"
+		"classname" "prop_static"
+		"origin" "-25.6 -128 12"
+		"angles" "0 157.716 0"
+		"model" "models/props_junk/wood_crate001a.mdl"
+		"uniformscale" "1.00352"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "36"
+		"classname" "prop_static"
+		"origin" "-25.6 -76.8 12"
+		"angles" "0 80.891 0"
+		"model" "models/props_c17/oildrum001.mdl"
+		"uniformscale" "0.935234"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "37"
+		"classname" "prop_static"
+		"origin" "-25.6 -25.6 12"
+		"angles" "0 82.8413 0"
+		"model" "models/props_junk/wood_crate001a.mdl"
+		"uniformscale" "0.944043"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "38"
+		"classname" "prop_static"
+		"origin" "-25.6 25.6 12"
+		"angles" "0 227.197 0"
+		"model" "models/props_c17/oildrum001.mdl"
+		"uniformscale" "0.891577"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "39"
+		"classname" "prop_static"
+		"origin" "-25.6 76.8 12"
+		"angles" "0 32.3672 0"
+		"model" "models/props_junk/wood_pallet001a.mdl"
+		"uniformscale" "0.721257"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "40"
+		"classname" "prop_static"
+		"origin" "-25.6 128 12"
+		"angles" "0 240.832 0"
+		"model" "models/props_c17/oildrum001.mdl"
+		"uniformscale" "0.885695"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "41"
+		"classname" "prop_static"
+		"origin" "-25.6 230.4 12"
+		"angles" "0 336.785 0"
+		"model" "models/props_c17/oildrum001.mdl"
+		"uniformscale" "1.02842"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "42"
+		"classname" "prop_static"
+		"origin" "25.6 -230.4 12"
+		"angles" "0 282.463 0"
+		"model" "models/props_c17/oildrum001.mdl"
+		"uniformscale" "1.123"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "43"
+		"classname" "prop_static"
+		"origin" "25.6 -179.2 12"
+		"angles" "0 34.8951 0"
+		"model" "models/props_c17/oildrum001.mdl"
+		"uniformscale" "0.97242"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "44"
+		"classname" "prop_static"
+		"origin" "25.6 -128 12"
+		"angles" "0 168.129 0"
+		"model" "models/props_c17/oildrum001.mdl"
+		"uniformscale" "1.09163"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "45"
+		"classname" "prop_static"
+		"origin" "25.6 76.8 12"
+		"angles" "0 354.299 0"
+		"model" "models/props_junk/wood_crate001a.mdl"
+		"uniformscale" "0.919684"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "46"
+		"classname" "prop_static"
+		"origin" "25.6 179.2 12"
+		"angles" "0 122.149 0"
+		"model" "models/props_c17/oildrum001.mdl"
+		"uniformscale" "1.14467"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "47"
+		"classname" "prop_static"
+		"origin" "25.6 230.4 12"
+		"angles" "0 68.4752 0"
+		"model" "models/props_c17/oildrum001.mdl"
+		"uniformscale" "0.979445"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "48"
+		"classname" "prop_static"
+		"origin" "76.8 76.8 12"
+		"angles" "0 100.276 0"
+		"model" "models/props_c17/oildrum001.mdl"
+		"uniformscale" "0.899923"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "49"
+		"classname" "prop_static"
+		"origin" "76.8 128 12"
+		"angles" "0 -5.11823 0"
+		"model" "models/props_junk/wood_pallet001a.mdl"
+		"uniformscale" "0.958405"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "50"
+		"classname" "prop_static"
+		"origin" "76.8 179.2 12"
+		"angles" "0 18.2118 0"
+		"model" "models/props_junk/wood_crate001a.mdl"
+		"uniformscale" "1.09986"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "51"
+		"classname" "prop_static"
+		"origin" "76.8 230.4 12"
+		"angles" "0 42.2097 0"
+		"model" "models/props_junk/wood_pallet001a.mdl"
+		"uniformscale" "0.97791"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "52"
+		"classname" "prop_static"
+		"origin" "128 -230.4 12"
+		"angles" "0 -30.032 0"
+		"model" "models/props_junk/wood_pallet001a.mdl"
+		"uniformscale" "0.845692"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "53"
+		"classname" "prop_static"
+		"origin" "128 -76.8 12"
+		"angles" "0 144.375 0"
+		"model" "models/props_c17/oildrum001.mdl"
+		"uniformscale" "0.823454"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "54"
+		"classname" "prop_static"
+		"origin" "128 25.6 12"
+		"angles" "0 354.711 0"
+		"model" "models/props_c17/oildrum001.mdl"
+		"uniformscale" "0.906081"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "55"
+		"classname" "prop_static"
+		"origin" "128 179.2 12"
+		"angles" "0 163.803 0"
+		"model" "models/props_junk/wood_crate001a.mdl"
+		"uniformscale" "0.984601"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "56"
+		"classname" "prop_static"
+		"origin" "128 230.4 12"
+		"angles" "0 44.588 0"
+		"model" "models/props_junk/wood_pallet001a.mdl"
+		"uniformscale" "0.86673"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "57"
+		"classname" "prop_static"
+		"origin" "179.2 -179.2 12"
+		"angles" "0 55.7269 0"
+		"model" "models/props_junk/wood_crate001a.mdl"
+		"uniformscale" "0.959342"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "58"
+		"classname" "prop_static"
+		"origin" "179.2 -25.6 12"
+		"angles" "0 7.12623 0"
+		"model" "models/props_junk/wood_pallet001a.mdl"
+		"uniformscale" "0.862659"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "59"
+		"classname" "prop_static"
+		"origin" "179.2 25.6 12"
+		"angles" "0 20.5795 0"
+		"model" "models/props_junk/wood_crate001a.mdl"
+		"uniformscale" "1.01684"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "60"
+		"classname" "prop_static"
+		"origin" "179.2 179.2 12"
+		"angles" "0 306.979 0"
+		"model" "models/props_junk/wood_crate001a.mdl"
+		"uniformscale" "0.931487"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "61"
+		"classname" "prop_static"
+		"origin" "179.2 230.4 12"
+		"angles" "0 -37.79 0"
+		"model" "models/props_junk/wood_pallet001a.mdl"
+		"uniformscale" "0.755747"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "62"
+		"classname" "prop_static"
+		"origin" "230.4 -230.4 12"
+		"angles" "0 243.077 0"
+		"model" "models/props_junk/wood_crate001a.mdl"
+		"uniformscale" "0.947041"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "63"
+		"classname" "prop_static"
+		"origin" "230.4 -25.6 12"
+		"angles" "0 320.503 0"
+		"model" "models/props_c17/oildrum001.mdl"
+		"uniformscale" "0.898486"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "64"
+		"classname" "prop_static"
+		"origin" "230.4 25.6 12"
+		"angles" "0 222.977 0"
+		"model" "models/props_junk/wood_crate001a.mdl"
+		"uniformscale" "0.983845"
+		editor
+		{
+			"color" "242 197 36"
+			"visgroupid" "1"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "65"
+		"classname" "prop_static"
+		"origin" "-224 96 32"
+		"angles" "0 341.175 0"
+		"model" "models/props_c17/column01.mdl"
+		editor
+		{
+			"color" "125 242 36"
+			"visgroupid" "2"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "66"
+		"classname" "prop_static"
+		"origin" "-224 224 32"
+		"angles" "0 142.805 0"
+		"model" "models/props_c17/column01.mdl"
+		editor
+		{
+			"color" "125 242 36"
+			"visgroupid" "2"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "67"
+		"classname" "prop_static"
+		"origin" "-160 160 32"
+		"angles" "0 16.7698 0"
+		"model" "models/props_c17/column02.mdl"
+		"uniformscale" "1.14339"
+		editor
+		{
+			"color" "125 242 36"
+			"visgroupid" "2"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "68"
+		"classname" "prop_static"
+		"origin" "-96 32 32"
+		"angles" "0 51.9318 0"
+		"model" "models/props_c17/column01.mdl"
+		editor
+		{
+			"color" "125 242 36"
+			"visgroupid" "2"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "69"
+		"classname" "prop_static"
+		"origin" "-96 160 32"
+		"angles" "0 111.053 0"
+		"model" "models/props_c17/column01.mdl"
+		editor
+		{
+			"color" "125 242 36"
+			"visgroupid" "2"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "70"
+		"classname" "prop_static"
+		"origin" "-96 224 32"
+		"angles" "0 65.0615 0"
+		"model" "models/props_c17/column02.mdl"
+		"uniformscale" "1.03264"
+		editor
+		{
+			"color" "125 242 36"
+			"visgroupid" "2"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "71"
+		"classname" "prop_static"
+		"origin" "-32 160 32"
+		"angles" "0 134.063 0"
+		"model" "models/props_c17/column01.mdl"
+		editor
+		{
+			"color" "125 242 36"
+			"visgroupid" "2"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	entity
+	{
+		"id" "72"
+		"classname" "prop_static"
+		"origin" "-32 224 32"
+		"angles" "0 22.604 0"
+		"model" "models/props_c17/column01.mdl"
+		editor
+		{
+			"color" "125 242 36"
+			"visgroupid" "2"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+
+	cameras
+	{
+		"activecamera" "0"
+		"count" "1"
+		camera1
+		{
+			"position" "[-384 -384 200 1]"
+			"look" "[0 0 32 1]"
+		}
+	}

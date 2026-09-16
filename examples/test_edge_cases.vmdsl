@@ -1,0 +1,45 @@
+// Edge case tests: entity I/O, brush entities, variables
+
+mapversion = 2
+skyname = "sky_day01_01"
+grid = 16
+
+// Floor
+brush "floor" {
+    box((-128 -128 0), (128 128 8), "concrete/concretefloor023a")
+}
+
+// func_door with proper 3D brush
+entity "door1" func_door {
+    speed = 100
+    wait = 5
+    lip = 0
+    spawnflags = Toggle
+    
+    brush {
+        box((64 -128 0), (128 -120 64), "concrete/concretefloor023a")
+    }
+}
+
+// trigger_multiple with I/O
+entity "trigger1" trigger_multiple {
+    wait = 1
+    spawnflags = Clients
+    
+    output OnStartTouch -> door1 Open() after 0 fire 1
+    output OnEndTouch -> door1 Close() after 0 fire 1
+    
+    brush {
+        box((64 -128 0), (128 -120 64), "tools/toolstrigger")
+    }
+}
+
+entity "spawn" info_player_start {
+    origin = 0 0 9
+    angles = 0 0 0
+}
+
+entity "main_light" light {
+    origin = 0 0 80
+    _light = 255 255 255 200
+}

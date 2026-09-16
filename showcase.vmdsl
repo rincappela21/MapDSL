@@ -1,0 +1,438 @@
+// ============================================================================
+// showcase.vmdsl — "The Old Pumping Station"
+// A medium-large MapDSL showcase map: ruined outdoor courtyard leading into
+// a vaulted pumping hall with prefabricated pillars and a central pump
+// cylinder, plus a small raised control room.
+//
+// Iteration 2 of N — added major architectural features:
+//   prefab pillar (×4), pump cylinder, walkway + stairs, control room hollow,
+//   decorative wedge + polyhedron chunks.
+// ============================================================================
+
+// ─── Header ────────────────────────────────────────────────────────────────
+grid = 16
+sky = sky_day01_01
+skybox = auto
+skybox_margin = 384
+seed = 1337
+
+// ─── Variables ─────────────────────────────────────────────────────────────
+let wall_h = 320                  // outer wall height (above hall ceiling)
+let wall_t = 16                   // wall thickness
+let half_t = 8                    // wall_t / 2
+let hall_ceil_z = 256             // pumping hall ceiling height
+let walkway_z = 64                // elevated walkway height
+let map_min = -1024               // map min XY
+let map_max = 1024                // map max XY
+let hall_y_min = -768
+let hall_y_max = 768
+let courtyard_x_max = 0          // courtyard is the west half; hall is east
+
+// ─── Visgroups (UI grouping in Hammer) ────────────────────────────────────
+// Scatters auto-create their own visgroups; these declarations create
+// additional organizational visgroups in Hammer's filter UI.
+visgroup "Architecture" { color = #4080C0 }
+visgroup "Terrain"        { color = #60A060 }
+visgroup "Props"          { color = #C08040 }
+visgroup "Lighting"       { color = #C0C040 }
+visgroup "Details"        { color = #A060C0 }
+
+// ─── Outer perimeter walls ─────────────────────────────────────────────────
+// North wall (Y = +1024)
+brush "outer_wall_n" {
+    box(($map_min $map_max 0), ($map_max $map_max + $wall_t $wall_h))
+    mat = "stone/stonewall051a"
+    align = fit
+}
+
+// South wall (Y = -1024)
+brush "outer_wall_s" {
+    box(($map_min $map_min - $wall_t 0), ($map_max $map_min $wall_h))
+    mat = "stone/stonewall051a"
+    align = fit
+}
+
+// East wall (X = +1024)
+brush "outer_wall_e" {
+    box(($map_max $map_min 0), ($map_max + $wall_t $map_max $wall_h))
+    mat = "stone/stonewall051a"
+    align = fit
+}
+
+// West wall (X = -1024)
+brush "outer_wall_w" {
+    box(($map_min - $wall_t $map_min 0), ($map_min $map_max $wall_h))
+    mat = "stone/stonewall051a"
+    align = fit
+}
+
+// ─── Courtyard floor as displacement terrain ──────────────────────────────
+// Replaces the flat courtyard_floor with a sculpted terrain patch.
+//
+// NOTE on MapDSL displacement behavior:
+//   The displacement normals stored in the .vmf are (0, 0, -1) — pointing
+//   INWARD into the base brush (this is a quirk of the displacement.py
+//   emitter — likely a sign bug, but we work around it). The renderer
+//   applies `world_pos = base + normal * distance`, so:
+//     - POSITIVE height → vertex moves DOWN (into the brush, hidden by
+//       the flat top face which is also at the base Z)
+//     - NEGATIVE height → vertex moves UP (out of the brush, visible
+//       from above as a raised bump)
+//   To create VISIBLE raised terrain, use NEGATIVE heights. Pits would
+//   require removing the flat top face (not currently possible), so we
+//   simulate "low ground" by simply NOT raising certain areas.
+displacement "courtyard_terrain" {
+    base = box(($map_min $map_min -8), ($courtyard_x_max $map_max 0))
+    face = top
+    power = 3
+    mat = "nature/grassfloor001a"
+
+    // SW hill — main raised mound, tall, in the corner away from foot traffic
+    paint at (-768 -768 0) radius 320 height -80 falloff smooth
+
+    // Secondary smaller mound near courtyard center — overgrown rubble pile
+    paint at (-384 128 0) radius 144 height -32 falloff smooth
+}
+
+// ─── Pumping hall floor ───────────────────────────────────────────────────
+// Extends across the full east half so the skybox floor isn't visible
+// through the NE/SE corners.
+brush "hall_floor" {
+    box(($courtyard_x_max $map_min 0), ($map_max $map_max 8))
+    mat = "concrete/concretefloor023a"
+}
+
+// ─── Pumping hall ceiling ─────────────────────────────────────────────────
+brush "hall_ceiling" {
+    box(($courtyard_x_max $hall_y_min $hall_ceil_z), ($map_max $hall_y_max $hall_ceil_z + 8))
+    mat = "concrete/concretewall001a"
+}
+
+// ─── Wall between courtyard and hall (will get CSG-subtracted doorway) ─────
+brush "dividing_wall" {
+    box(($courtyard_x_max - $half_t $hall_y_min 0), ($courtyard_x_max + $half_t $hall_y_max $hall_ceil_z))
+    mat = "concrete/concretewall001a"
+}
+
+// ============================================================================
+// PUMPING HALL CONTENTS
+// ============================================================================
+
+// ─── Prefab: structural pillar (cylinder body + cap) ──────────────────────
+prefab "pillar" {
+    params {
+        height = 256
+        radius = 32
+    }
+    brush "body" {
+        cylinder((0 0 0), 32, 256, 12, "z", "stone/stonewall051a")
+    }
+    brush "cap" {
+        box((-40 -40 256), (40 40 264))
+        mat = "stone/stonewall051a"
+    }
+}
+
+// Four pillar instances in hall corners (around the central pump area)
+instance "pillar" at (192 -512 8) { }
+instance "pillar" at (192  512 8) { }
+instance "pillar" at (832 -512 8) { }
+instance "pillar" at (832  512 8) { }
+
+// ─── Central pump cylinder (the centerpiece of the hall) ───────────────────
+brush "pump_base" {
+    cylinder((512 0 8), 80, 8, 16, "z", "metal/metalwall045a")
+    mat = "metal/metalwall045a"
+}
+brush "pump_body" {
+    cylinder((512 0 16), 64, 160, 16, "z", "metal/metalwall048a")
+    mat = "metal/metalwall048a"
+}
+brush "pump_cap" {
+    cylinder((512 0 176), 72, 8, 16, "z", "metal/metalwall045a")
+    mat = "metal/metalwall045a"
+}
+
+// ============================================================================
+// COURTYARD FEATURES
+// ============================================================================
+
+// ─── Stairs leading up to the elevated walkway ─────────────────────────────
+// 8 steps, 192 wide (X), 24 deep (Y), 8 tall (Z). Climb +Y from Y=-256 to Y=-64.
+// Top step (Z=64) connects to the walkway slab at Z=56-64.
+// Entirely in the courtyard (X=-128..128, west of dividing wall at X=0).
+brush "courtyard_stairs_0" { box((-128 -256 0) (128 -232 8))  mat = "concrete/concretefloor023a" }
+brush "courtyard_stairs_1" { box((-128 -232 8) (128 -208 16)) mat = "concrete/concretefloor023a" }
+brush "courtyard_stairs_2" { box((-128 -208 16) (128 -184 24)) mat = "concrete/concretefloor023a" }
+brush "courtyard_stairs_3" { box((-128 -184 24) (128 -160 32)) mat = "concrete/concretefloor023a" }
+brush "courtyard_stairs_4" { box((-128 -160 32) (128 -136 40)) mat = "concrete/concretefloor023a" }
+brush "courtyard_stairs_5" { box((-128 -136 40) (128 -112 48)) mat = "concrete/concretefloor023a" }
+brush "courtyard_stairs_6" { box((-128 -112 48) (128 -88 56))  mat = "concrete/concretefloor023a" }
+brush "courtyard_stairs_7" { box((-128 -88 56)  (128 -64 64))  mat = "concrete/concretefloor023a" }
+
+// ─── Elevated walkway (a flat slab along the courtyard's east edge) ────────
+// Starts at Y=-64 (where stairs end) to avoid blocking headroom on the stairs.
+// Player walks up stairs to Z=64, then steps onto walkway at Z=72-80 (8 HU step up).
+brush "walkway_slab" {
+    box((-256 -64 72), (-8 640 80))
+    mat = "metal/metalgrate001a"
+}
+// Walkway railing posts (4 small posts for visual interest)
+brush "railing_post_1" {
+    box((-256 -64 80), (-248 -56 144))
+    mat = "metal/metalwall045a"
+}
+brush "railing_post_2" {
+    box((-256 632 80), (-248 640 144))
+    mat = "metal/metalwall045a"
+}
+
+// ─── Broken concrete chunk (wedge) in courtyard SW corner ──────────────────
+// Looks like a piece of collapsed wall lying on its side
+brush "rubble_wedge" {
+    wedge((-960 -960 0), (-832 -768 64), "n")
+    mat = "concrete/concretewall015a"
+}
+
+// ─── Decorative polyhedron (jagged concrete chunk) ─────────────────────────
+brush "rubble_poly" {
+    polyhedron([(-640 -832 0), (-512 -832 0), (-576 -768 0), (-576 -800 48)])
+    mat = "concrete/concretewall015a"
+}
+
+// ============================================================================
+// CONTROL ROOM (small raised room in hall's NE corner)
+// ============================================================================
+
+// ─── Control room shell (hollow box: 4 walls + floor + ceiling, 8 thick) ───
+// Placed in NE corner of the hall. The south + west walls face into the hall.
+// North and east walls coincide with outer walls (visually redundant but harmless).
+hollow((640 384 0), (1008 768 256), 8)
+
+// ─── Raised floor inside control room (Z=0 → 64, so room interior is at 64+) ─
+brush "control_floor" {
+    box((648 392 0), (1000 760 64))
+    mat = "tile/tilefloor005a"
+}
+
+// ─── Control room south wall piece with doorway (CSG will carve it) ────────
+// (The hollow helper already made a south wall, but to CSG-subtract a
+// doorway cleanly we'll create an explicit named wall and remove the hollow
+// helper's south wall. Simpler: carve straight through the hollow's wall.)
+// For now we leave the hollow intact and add a separate named cutter below.
+
+// ============================================================================
+// CSG-OPERATED DOORWAYS + WINDOWS + WALKWAY SUPPORTS
+// ============================================================================
+
+// ─── Doorway cutter: courtyard ↔ hall (through dividing_wall) ───────────────
+brush "courtyard_hall_door_cutter" {
+    box((-8 -64 0), (8 64 128))
+    mat = "tools/toolsnodraw"
+}
+
+subtract(ref("dividing_wall"), ref("courtyard_hall_door_cutter"))
+
+// ─── Doorway cutter: hall ↔ control room (through hollow's south wall) ─────
+// The hollow() helper at (640 384 0) registers its south wall as "wall_s".
+// Cutter is 64 wide (X=768-832), penetrates Y=380-396 (through the 8-thick wall),
+// elevated Z=64-192 to match the control room's raised floor.
+brush "control_door_cutter" {
+    box((768 380 64), (832 396 192))
+    mat = "tools/toolsnodraw"
+}
+
+subtract(ref("wall_s"), ref("control_door_cutter"))
+
+// ─── Stairs from hall floor up to control room doorway ─────────────────────
+// 4 steps, 96 wide (X=736..832), 20 deep (Y), 16 tall (Z). Climb +Y from Y=300 to Y=380.
+// Top step (Z=64) matches the doorway bottom (Z=64) — player walks straight through.
+brush "control_stairs_0" { box((736 300 0)  (832 320 16)) mat = "concrete/concretefloor023a" }
+brush "control_stairs_1" { box((736 320 16) (832 340 32)) mat = "concrete/concretefloor023a" }
+brush "control_stairs_2" { box((736 340 32) (832 360 48)) mat = "concrete/concretefloor023a" }
+brush "control_stairs_3" { box((736 360 48) (832 380 64)) mat = "concrete/concretefloor023a" }
+
+// ─── Window cutters: 2 tall windows in outer_wall_n for hall natural light ──
+brush "window_cut_1" {
+    box((180 1016 160), (320 1048 200))
+    mat = "tools/toolsnodraw"
+}
+brush "window_cut_2" {
+    box((620 1016 160), (760 1048 200))
+    mat = "tools/toolsnodraw"
+}
+
+subtract(ref("outer_wall_n"), ref("window_cut_1"))
+subtract(ref("outer_wall_n"), ref("window_cut_2"))
+
+// ─── Walkway support legs (so it doesn't float) ────────────────────────────
+brush "walkway_leg_sw" {
+    box((-256 -64 0), (-248 -56 72))
+    mat = "metal/metalwall045a"
+}
+brush "walkway_leg_nw" {
+    box((-256 632 0), (-248 640 72))
+    mat = "metal/metalwall045a"
+}
+brush "walkway_leg_se" {
+    box((-16 -64 0), (-8 -56 72))
+    mat = "metal/metalwall045a"
+}
+brush "walkway_leg_ne" {
+    box((-16 632 0), (-8 640 72))
+    mat = "metal/metalwall045a"
+}
+
+// ============================================================================
+// SCATTER SYSTEM + MANUAL PROPS + WALL-MOUNTED PROP (PLACE-ON)
+// ============================================================================
+
+// ─── Preset: wild foliage + rocks scattered across outdoor terrain ────────
+// Sparse density (8%) so individual props read as distinct objects, not a
+// "blob". Large cell size (96) reduces total prop count to ~30-40.
+preset "wild_foliage" {
+    density = 0.08
+    cell = 96
+    seed = 1337
+    offset = 0
+
+    item "models/props_wasteland/rockgranite03c.mdl" {
+        weight = 60
+        scale = 0.7 to 1.4
+        yaw = 0 to 360
+    }
+    item "models/props_foliage/shrub_01a.mdl" {
+        weight = 40
+        scale = 0.5 to 1.1
+        yaw = 0 to 360
+    }
+}
+
+// ─── Scatter on courtyard terrain ──────────────────────────────────────────
+// Uses the preset. Excludes steep slopes (so the SW mound keeps foliage on
+// gentler angles only) and aligns props slightly to the surface normal so
+// shrubs on the mound tilt a little with the terrain. Excludes the volume
+// under the walkway (props would be hidden under it anyway).
+scatter "courtyard_props" using "wild_foliage" on courtyard_terrain.top {
+    exclude slope > 50
+    exclude volume "walkway_slab"
+    align to normal tilt 8
+}
+
+// ─── Manual props (guaranteed-visible in the preview, not subject to RNG) ──
+// These also demonstrate the `prop` shortcut and the place-on/align-to-normal
+// pattern for a wall-mounted fixture.
+
+// Two prominent rocks flanking the courtyard entrance
+prop "entrance_rock_l" model "models/props_wasteland/rockgranite03c.mdl"
+    at (-64 -128 8) angles (0 30 0) scale 1.4
+prop "entrance_rock_r" model "models/props_wasteland/rockgranite03c.mdl"
+    at (-64 128 8) angles (0 -50 0) scale 1.2
+
+// A decorative shrub next to the stairs
+prop "stairs_shrub" model "models/props_foliage/shrub_01a.mdl"
+    at (-150 0 8) angles (0 0 0) scale 1.0
+
+// Wall-mounted lamp on the south outer wall (place-on + align-to-normal demo)
+entity "sconce_s" prop_static {
+    place on outer_wall_s.north at uv(0.5 0.5)
+    align to normal
+    offset 4
+    model = "models/props_c17/lampshade004.mdl"
+    rendercolor = "255 220 150"
+}
+
+// Wall-mounted lamp on the east outer wall (inside the hall, between windows)
+// Note: outer_wall_n was consumed by the window CSG cuts, so we mount this
+// lamp on outer_wall_e's inner (west-facing) face instead.
+entity "sconce_n" prop_static {
+    place on outer_wall_e.west at uv(0.5 0.5)
+    align to normal
+    offset 4
+    model = "models/props_c17/lampshade004.mdl"
+    rendercolor = "255 220 150"
+}
+
+// ============================================================================
+// LIGHTING, SPAWN, CAMERAS
+// ============================================================================
+
+// ============================================================================
+// LIGHTING + ENTITY SHORTCUTS (cubemap, ladder, trigger, light_spots)
+// ============================================================================
+
+// ─── Lighting ──────────────────────────────────────────────────────────────
+light_environment "sun" at (0 0 512) angles (0 200 0) pitch -35
+    color #FFD9A0 brightness 600
+    ambient_color #6F7D85 ambient_brightness 200
+    visgroup = "Lighting"
+
+// Two ceiling-mounted spotlights in the pumping hall — illuminate the
+// pump cylinder + the surrounding pillars.
+light_spot "hall_spot_1" at (384 0 240) angles (-65 90 0) cone 50
+    color #FFCC88 brightness 180
+    visgroup = "Lighting"
+light_spot "hall_spot_2" at (640 0 240) angles (-65 270 0) cone 50
+    color #FFCC88 brightness 180
+    visgroup = "Lighting"
+
+// Cool fluorescent light inside the control room
+light "control_glow" at (824 576 220) color #C0E0FF brightness 120
+    visgroup = "Lighting"
+
+// Soft fill light near the courtyard doorway — guides the player's eye
+light "courtyard_door_fill" at (-128 0 80) color #FFE0B0 brightness 60
+    visgroup = "Lighting"
+
+// ─── Cubemap for the hall (samples hall walls/floor/ceiling + pump) ─────────
+// Uses face references — the sides list resolves to integer side IDs at emit.
+cubemap "hall_cm" at (512 0 128) sides = [
+    hall_floor.top,
+    hall_ceiling.bottom,
+    pump_body.face[0]
+] size = 0
+
+// ─── Ladder removed — replaced by the control_stairs above ─────────────────
+// (The ladder was incorrectly placed inside the wall at Y=396-404, and didn't
+// reach down to the hall floor at Z=0. The control_stairs_0..3 now provide a
+// proper walkable path from Z=0 up to the doorway at Z=64.)
+
+// ─── Trigger_multiple near the doorway — plays a sound when player enters hall ─
+// Output targets an ambient_generic entity that plays a mechanical hum.
+entity "hall_hum" ambient_generic {
+    origin = (512 0 200)
+    message = "ambient/machines/engine1_loop.wav"
+    health = 10
+    spawnflags = 16   // StartSilent
+}
+
+trigger_multiple "hall_entry_trig" {
+    bounds = box((-64 -64 0), (64 64 128))
+    wait = 1
+    output OnStartTouch -> hall_hum PlaySound()
+}
+
+// ─── Player spawn in courtyard (in open area, away from walls) ────────────
+player_spawn at (-640 0 16) angles (0 90 0)
+player_spawn at (384 0 16) angles (0 270 0)    // secondary spawn inside hall
+
+// ─── Reachability test points ─────────────────────────────────────────────
+// These mark key locations the player should be able to reach from a spawn.
+// The reachability validator traces paths and warns if any are unreachable.
+// NOTE: Z must be ABOVE the floor surface (not on it) so the voxel cell isn't
+// inside the solid floor. Use floor_z + 8-16 for walkable height.
+reach_point "courtyard_center" at (-512 0 16)        // middle of courtyard (on terrain)
+reach_point "courtyard_walkway" at (-128 320 88)     // on walkway surface (Z=80 + 8 above)
+reach_point "hall_center" at (384 0 16)              // in hall, between pump and dividing wall
+reach_point "hall_ne_corner" at (700 300 16)         // NE area of hall (south of control stairs)
+reach_point "control_room_interior" at (824 576 80)  // inside control room (on raised floor Z=64)
+
+// ─── Cameras ───────────────────────────────────────────────────────────────
+// External cameras (outside the structure, for overview)
+camera at (-1536 -1536 400) look (0 0 64)        // overview from SW corner
+camera at (+1536 -1536 400) look (512 0 64)     // SE view toward hall
+// Internal cameras (positioned inside the level to see interior features)
+camera at (256 -700 128) look (512 0 100)       // inside hall, looking at pump
+camera at (-700 -700 128) look (-200 0 32)      // courtyard, sees stairs + rubble
+camera at (-300 -300 96) look (0 0 64)          // courtyard, looking east at the doorway through dividing wall
+camera at (470 300 220) look (470 1024 180)     // inside hall, far enough back to see both windows in the north wall

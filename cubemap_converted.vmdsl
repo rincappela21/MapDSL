@@ -1,0 +1,330 @@
+// ============================================================
+// Converted from VMF by vmf_to_mapdsl.py
+//   original solids (world): 6
+//   entities: 2
+//   visgroups: 0
+//   cameras: 1
+//   cordons: 0
+// ============================================================
+
+// --- Worldspawn header ---
+mapversion = "1"
+grid = "1"
+skyname = "sky_wasteland02"
+// worldspawn KV MaxRange = "4096"  (not preserved by forward emitter)
+// worldspawn KV fogcolor = "255 255 255"  (not preserved by forward emitter)
+// worldspawn KV fogcolor2 = "255 255 255"  (not preserved by forward emitter)
+// worldspawn KV fogdir = "1 0 0"  (not preserved by forward emitter)
+// worldspawn KV fogstart = "500.0"  (not preserved by forward emitter)
+// worldspawn KV fogend = "2000.0"  (not preserved by forward emitter)
+
+// --- World brushes ---
+brush "world_6" {
+    side {
+        plane = (-16 16 208) (336 16 208) (336 -336 208)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [1 0 0 58.1818] 0.275
+        vaxis = [0 -1 0 58.1818] 0.275
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (-16 16 208) (-16 -336 208) (-16 -336 -16)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [0 1 0 -58.1818] 0.275
+        vaxis = [0 0 -1 -54.8571] 0.291667
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (336 16 -16) (336 -336 -16) (336 -336 208)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [0 1 0 -58.1818] 0.275
+        vaxis = [0 0 -1 -54.8571] 0.291667
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (336 16 208) (-16 16 208) (-16 16 -16)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [1 0 0 58.1818] 0.275
+        vaxis = [0 0 -1 -54.8571] 0.291667
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (336 -336 -16) (-16 -336 -16) (-16 -336 208)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [1 0 0 58.1818] 0.275
+        vaxis = [0 0 -1 -54.8571] 0.291667
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (320 -320 192) (320 0 192) (0 0 192)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [1 0 0 0] 0.25
+        vaxis = [0 -1 0 0] 0.25
+        rotation = 0
+        lightmapscale = 16
+    }
+}
+brush "world_8" {
+    side {
+        plane = (-16 -336 -16) (336 -336 -16) (336 16 -16)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [1 0 0 58.1818] 0.275
+        vaxis = [0 -1 0 58.1818] 0.275
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (-16 16 208) (-16 -336 208) (-16 -336 -16)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [0 1 0 -58.1818] 0.275
+        vaxis = [0 0 -1 -54.8571] 0.291667
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (336 16 -16) (336 -336 -16) (336 -336 208)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [0 1 0 -58.1818] 0.275
+        vaxis = [0 0 -1 -54.8571] 0.291667
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (336 16 208) (-16 16 208) (-16 16 -16)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [1 0 0 58.1818] 0.275
+        vaxis = [0 0 -1 -54.8571] 0.291667
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (336 -336 -16) (-16 -336 -16) (-16 -336 208)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [1 0 0 58.1818] 0.275
+        vaxis = [0 0 -1 -54.8571] 0.291667
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (320 0 0) (320 -320 0) (0 -320 0)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [1 0 0 0] 0.25
+        vaxis = [0 -1 0 0] 0.25
+        rotation = 0
+        lightmapscale = 16
+    }
+}
+brush "world_10" {
+    side {
+        plane = (-16 16 208) (-16 -336 208) (-16 -336 -16)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [0 1 0 -58.1818] 0.275
+        vaxis = [0 0 -1 -54.8571] 0.291667
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (336 16 208) (-16 16 208) (-16 16 -16)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [1 0 0 58.1818] 0.275
+        vaxis = [0 0 -1 -54.8571] 0.291667
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (336 -336 -16) (-16 -336 -16) (-16 -336 208)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [1 0 0 58.1818] 0.275
+        vaxis = [0 0 -1 -54.8571] 0.291667
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (0 0 192) (320 0 192) (320 -320 192)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [1 0 0 0] 0.25
+        vaxis = [0 -1 0 0] 0.25
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (0 -320 0) (320 -320 0) (320 0 0)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [1 0 0 0] 0.25
+        vaxis = [0 -1 0 0] 0.25
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (0 -320 0) (0 -320 192) (0 0 192)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [0 1 0 0] 0.25
+        vaxis = [0 0 -1 0] 0.25
+        rotation = 0
+        lightmapscale = 16
+    }
+}
+brush "world_12" {
+    side {
+        plane = (336 16 -16) (336 -336 -16) (336 -336 208)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [0 1 0 -58.1818] 0.275
+        vaxis = [0 0 -1 -54.8571] 0.291667
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (336 16 208) (-16 16 208) (-16 16 -16)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [1 0 0 58.1818] 0.275
+        vaxis = [0 0 -1 -54.8571] 0.291667
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (336 -336 -16) (-16 -336 -16) (-16 -336 208)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [1 0 0 58.1818] 0.275
+        vaxis = [0 0 -1 -54.8571] 0.291667
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (0 0 192) (320 0 192) (320 -320 192)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [1 0 0 0] 0.25
+        vaxis = [0 -1 0 0] 0.25
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (0 -320 0) (320 -320 0) (320 0 0)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [1 0 0 0] 0.25
+        vaxis = [0 -1 0 0] 0.25
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (320 -320 192) (320 -320 0) (320 0 0)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [0 1 0 0] 0.25
+        vaxis = [0 0 -1 0] 0.25
+        rotation = 0
+        lightmapscale = 16
+    }
+}
+brush "world_14" {
+    side {
+        plane = (336 16 208) (-16 16 208) (-16 16 -16)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [1 0 0 58.1818] 0.275
+        vaxis = [0 0 -1 -54.8571] 0.291667
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (0 0 192) (320 0 192) (320 -320 192)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [1 0 0 0] 0.25
+        vaxis = [0 -1 0 0] 0.25
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (0 -320 0) (320 -320 0) (320 0 0)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [1 0 0 0] 0.25
+        vaxis = [0 -1 0 0] 0.25
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (0 0 192) (0 -320 192) (0 -320 0)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [0 1 0 0] 0.25
+        vaxis = [0 0 -1 0] 0.25
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (320 0 0) (320 -320 0) (320 -320 192)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [0 1 0 0] 0.25
+        vaxis = [0 0 -1 0] 0.25
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (0 0 0) (0 0 192) (320 0 192)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [1 0 0 0] 0.25
+        vaxis = [0 0 -1 0] 0.25
+        rotation = 0
+        lightmapscale = 16
+    }
+}
+brush "world_16" {
+    side {
+        plane = (336 -336 -16) (-16 -336 -16) (-16 -336 208)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [1 0 0 58.1818] 0.275
+        vaxis = [0 0 -1 -54.8571] 0.291667
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (0 0 192) (320 0 192) (320 -320 192)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [1 0 0 0] 0.25
+        vaxis = [0 -1 0 0] 0.25
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (0 -320 0) (320 -320 0) (320 0 0)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [1 0 0 0] 0.25
+        vaxis = [0 -1 0 0] 0.25
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (0 0 192) (0 -320 192) (0 -320 0)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [0 1 0 0] 0.25
+        vaxis = [0 0 -1 0] 0.25
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (320 0 0) (320 -320 0) (320 -320 192)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [0 1 0 0] 0.25
+        vaxis = [0 0 -1 0] 0.25
+        rotation = 0
+        lightmapscale = 16
+    }
+    side {
+        plane = (0 -320 192) (0 -320 0) (320 -320 0)
+        material = "BRICK/BRICKFLOOR001A"
+        uaxis = [1 0 0 0] 0.25
+        vaxis = [0 0 -1 0] 0.25
+        rotation = 0
+        lightmapscale = 16
+    }
+}
+
+// Recognized 0/6 world brushes (0% coverage)
+
+// --- Entities ---
+player_spawn at (191.404 -144.196 52) angles (0 176 0)
+cubemap at (175.573 -248.051 4)
+
+// --- Cameras ---
+camera at (108 -272 -324) look (148 -204 -324)

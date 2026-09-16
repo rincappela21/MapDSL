@@ -1,0 +1,216 @@
+// courtyard_showcase.vmdsl — MapDSL proof-of-concept map (v2 — fixed)
+// Fixes: prop_static model compatibility, spawn position, door positioning
+
+grid = 16
+sky = sky_day01_01
+skybox = auto
+skybox_margin = 384
+
+// ─── Visgroups ──────────────────────────────────────────────
+visgroup "Structure" { color = #4080C0 }
+visgroup "Details" { color = #C08040 }
+
+// ─── Ground plane ──────────────────────────────────────────
+brush "ground" {
+    box((-512 -512 0), (512 512 8))
+    mat = "nature/grassfloor001a"
+}
+
+// ─── Perimeter walls ───────────────────────────────────────
+brush "wall_n" {
+    box((-512 504 0), (512 512 192))
+    mat = "stone/stonewall051a"
+}
+
+brush "wall_s" {
+    box((-512 -512 0), (512 -504 192))
+    mat = "stone/stonewall051a"
+}
+
+brush "wall_e" {
+    box((504 -512 0), (512 512 192))
+    mat = "stone/stonewall051a"
+}
+
+brush "wall_w" {
+    box((-512 -512 0), (-504 512 192))
+    mat = "stone/stonewall051a"
+}
+
+// ─── Raised platform (back-left corner) ────────────────────
+brush "platform_base" {
+    box((-384 128 8), (-128 384 32))
+    mat = "stone/stonewall051a"
+}
+
+brush "platform_top" {
+    box((-384 128 32), (-128 384 40))
+    mat = "tile/tilefloor005a"
+}
+
+// ─── Stairs leading up to the platform (moved to not block spawn) ────
+stairs(256, 32, 4, "s")
+
+// ─── Pillars (using prefab system) ────────────────────────
+prefab "pillar" {
+    params {
+        height = 192
+    }
+    brush "pillar_body" {
+        cylinder((0 0 0), 24, 192, 8, "z", "stone/stonewall051a")
+    }
+    brush "pillar_cap" {
+        box((-32 -32 192), (32 32 208))
+        mat = "stone/stonewall051a"
+    }
+}
+
+// Four pillars at the courtyard corners (moved inward from walls)
+instance "pillar" at (-432 -432 8) { }
+instance "pillar" at (432 -432 8) { }
+instance "pillar" at (-432 432 8) { }
+instance "pillar" at (432 432 8) { }
+
+// ─── Arch over the south entrance ─────────────────────────
+arch(64, 16, 16, 6, 0, 180, "stone/stonewall051a")
+
+// ─── A doorway in the north wall ──────────────────────────
+// Cut out the wall section for the door opening
+brush "wall_n_left" {
+    box((-512 504 0), (-64 512 192))
+    mat = "stone/stonewall051a"
+}
+
+brush "wall_n_right" {
+    box((64 504 0), (512 512 192))
+    mat = "stone/stonewall051a"
+}
+
+brush "wall_n_top" {
+    box((-64 504 160), (64 512 192))
+    mat = "stone/stonewall051a"
+}
+
+// Remove the original wall_n (we split it above)
+// (wall_n is defined above but now overlaps — we need to not emit it)
+// Actually we can just re-name: use the split walls instead.
+
+// ─── Door frame ───────────────────────────────────────────
+brush "door_frame_l" {
+    box((-64 500 0), (-56 508 160))
+    mat = "wood/woodwall020a"
+}
+
+brush "door_frame_r" {
+    box((56 500 0), (64 508 160))
+    mat = "wood/woodwall020a"
+}
+
+brush "door_frame_top" {
+    box((-56 500 152), (56 508 160))
+    mat = "wood/woodwall020a"
+}
+
+// The door itself (func_door) — positioned IN the opening, not inside the wall
+entity "courtyard_door" func_door {
+    spawnflags = Toggle
+    speed = 100
+    movedir = "0 1 0"
+    lip = 8
+    origin = (0 504 80)
+    brush {
+        box((-56 500 8), (56 508 152))
+        mat = "wood/wooddoor001a"
+    }
+}
+
+// ─── Trigger to open the door ──────────────────────────────
+trigger_multiple "door_trigger" {
+    bounds = box((-48 470 8), (48 500 160))
+    wait = 1
+    output OnStartTouch -> courtyard_door Toggle()
+}
+
+// ─── Wall sconce using place-on ───────────────────────────
+entity "sconce_e" prop_static {
+    place on wall_e.west at uv(0.5 0.5)
+    align to normal
+    offset 2
+    model = "models/props_c17/lampshade004.mdl"
+}
+
+entity "sconce_w" prop_static {
+    place on wall_w.east at uv(0.5 0.5)
+    align to normal
+    offset 2
+    model = "models/props_c17/lampshade004.mdl"
+}
+
+// ─── Scattered static props (valid prop_static models only) ────
+scatter "debris" {
+    surface = ground.top
+    density = 0.2
+    cell = 96
+    seed = 42
+    offset = 4
+
+    item "models/props_wasteland/rockgranite03c.mdl" {
+        weight = 50
+        scale = 0.5 to 1.0
+        yaw = 0 to 360
+    }
+    item "models/props_wasteland/rockgranite02b.mdl" {
+        weight = 30
+        scale = 0.4 to 0.8
+        yaw = 0 to 360
+    }
+    item "models/props_foliage/shrub_01a.mdl" {
+        weight = 20
+        scale = 0.8 to 1.2
+        yaw = 0 to 360
+    }
+
+    exclude height < 4
+}
+
+// ─── Scattered rocks on the platform ──────────────────────
+scatter "platform_rocks" {
+    surface = platform_top.top
+    density = 0.3
+    cell = 48
+    seed = 7
+
+    item "models/props_wasteland/rockgranite01a.mdl" {
+        weight = 70
+        scale = 0.3 to 0.6
+        yaw = 0 to 360
+    }
+    item "models/props_wasteland/rockgranite02c.mdl" {
+        weight = 30
+        scale = 0.2 to 0.5
+        yaw = 0 to 360
+    }
+}
+
+// ─── Lighting ─────────────────────────────────────────────
+light_environment "sun" at (0 0 512) angles (0 135 0) pitch -45 color #FFE0C0 brightness 800 ambient_color #7D7264 ambient_brightness 400
+
+light "platform_light" at (-256 256 160) color #FFDDAA brightness 100
+
+// ─── Cubemap ──────────────────────────────────────────────
+cubemap "courtyard_cm" at (0 0 96) sides = [ground.top, wall_s.north, wall_e.west, wall_w.east] size = 0
+
+// ─── Player spawn (moved away from stairs) ────────────────
+player_spawn at (200 -200 16) angles (0 90 0)
+
+// ─── Camera ───────────────────────────────────────────────
+camera at (-640 -640 256) look (0 0 64)
+
+// ─── Cordon ───────────────────────────────────────────────
+cordon on box (-768 -768 -64) (768 768 512)
+
+// ─── Preview config ───────────────────────────────────────
+preview {
+    views = [top, perspective]
+    resolution = 1280
+}

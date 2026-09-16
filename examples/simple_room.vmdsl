@@ -1,0 +1,54 @@
+// MapDSL: a simple 4-wall room
+
+mapversion = 1
+skyname = "sky_day01_01"
+grid = 64
+
+let mat = "concrete/concretefloor023a"
+
+// Floor
+brush "floor" {
+    box((-256 -256 0), (256 256 8), $mat)
+}
+
+// Ceiling
+brush "ceiling" {
+    box((-256 -256 192), (256 256 200), $mat)
+}
+
+// North wall
+brush "wall_n" {
+    box((-256 256 0), (256 264 200), $mat)
+}
+
+// South wall
+brush "wall_s" {
+    box((-256 -264 0), (256 -256 200), $mat)
+}
+
+// East wall
+brush "wall_e" {
+    box((256 -256 0), (264 256 200), $mat)
+}
+
+// West wall
+brush "wall_w" {
+    box((-264 -256 0), (-256 256 200), $mat)
+}
+
+entity "spawn" info_player_start {
+    origin = 0 0 9
+    angles = 0 0 0
+}
+
+entity "main_light" light {
+    origin = 0 0 160
+    _light = 255 255 255 200
+}
+
+cameras {
+    camera {
+        at = (-512 -512 300)
+        look = (0 0 64)
+    }
+}

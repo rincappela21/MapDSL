@@ -1,0 +1,302 @@
+// ─────────────────────────────────────────────────────────────────────────
+//  MapDSL Proof-of-Concept: "The Courtyard Outpost"
+//  Target: Source SDK Base 2013 MP (hl2/hl2mp assets)
+//
+//  A medium (~1536 x 1536 HU) outdoor play space showcasing:
+//    - Brush helpers: box, cylinder, wedge, stairs, arch
+//    - Entity shortcuts: player_spawn, light_environment, light, light_spot,
+//      prop, cubemap
+//    - Scatter system: weighted props on two surfaces (ground + raised
+//      platform) with a seed for reproducibility
+//    - Face references + place-on: a wall lamp placed by UV on a wall face
+//    - Prefab system: a stone pillar prefab instantiated at 3 corners
+//    - Auto-skybox (skybox = auto) -> sealed map, no vbsp leaks
+//    - Spawn validation (spawn sits in open courtyard, not inside a brush)
+//    - Entity I/O: trigger_multiple -> func_door (open on touch, close on leave)
+//    - Real Source materials (concrete / stone / metal / brick / wood)
+//    - Camera statement (spec-aligned top-level form)
+// ─────────────────────────────────────────────────────────────────────────
+
+mapversion = 1
+skyname   = "sky_day01_01"
+grid      = 16
+skybox    = auto
+skybox_margin = 128
+
+// ─── Material palette (real Source paths) ────────────────────────────────
+let ground_mat = "concrete/concretefloor023a"
+let wall_mat   = "concrete/concretewall010a"
+let stone_mat  = "stone/stonewall051a"
+let metal_mat  = "metal/metalwall045a"
+let brick_mat  = "brick/brickwall053a"
+let wood_mat   = "wood/wooddoor001a"
+let nodraw     = "tools/toolsnodraw"
+let trigger_mat = "tools/toolstrigger"
+
+// ─── Grid declarations (spec §13) ────────────────────────────────────────
+grids {
+    default = 16
+    structure = 64
+    detail = 8
+}
+
+// ─── User-defined visgroups (spec §4.12) ────────────────────────────────
+visgroup "Architecture" { color = #4060A0 }
+visgroup "Details"       { color = #60A040 }
+
+// ─── Editor camera (spec §4.2 top-level form) ───────────────────────────
+// Positioned inside the auto-skybox envelope, elevated to the SW, looking
+// NE across the courtyard so the preview render shows the interior rather
+// than the skybox shell.
+camera at (-820 -820 440) look (80 -20 90)
+
+// ─────────────────────────────────────────────────────────────────────────
+//  GROUND — the courtyard floor (1536 x 1536 HU)
+// ─────────────────────────────────────────────────────────────────────────
+brush "ground" {
+    box((-768 -768 0), (768 768 8))
+    mat = $ground_mat
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  BUILDING — small bunker room in the NE corner
+//  Footprint x=[320,640] y=[320,640], walls 16 thick, ceiling at z=232
+//  South wall has a doorway (x=500..560, z=0..96) facing the courtyard.
+// ─────────────────────────────────────────────────────────────────────────
+
+// North wall (interior face = south, -Y)
+brush "bunker_wall_n" {
+    box((320 624 0), (640 640 240))
+    mat = $wall_mat
+}
+
+// South wall — left segment (west of doorway)
+brush "bunker_wall_s_left" {
+    box((320 320 0), (500 336 240))
+    mat = $wall_mat
+}
+
+// South wall — right segment (east of doorway)
+brush "bunker_wall_s_right" {
+    box((560 320 0), (640 336 240))
+    mat = $wall_mat
+}
+
+// South wall — header above the doorway (z=96..240)
+brush "bunker_door_header" {
+    box((500 320 96), (560 336 240))
+    mat = $wall_mat
+}
+
+// East wall (interior face = west, -X)
+brush "bunker_wall_e" {
+    box((624 320 0), (640 640 240))
+    mat = $wall_mat
+}
+
+// West wall (interior face = east, +X)
+brush "bunker_wall_w" {
+    box((320 320 0), (336 640 240))
+    mat = $wall_mat
+}
+
+// Ceiling
+brush "bunker_ceiling" {
+    box((320 320 232), (640 640 240))
+    mat = $ground_mat
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  CENTRAL STAIRCASE — stairs() helper at origin, descending south (-Y)
+//  8 steps, 160 wide, 128 total rise. Top step meets the raised platform.
+//  (stairs() always emits at world origin; the map is laid out around it.)
+// ─────────────────────────────────────────────────────────────────────────
+stairs(160, 128, 8, "s", $stone_mat)
+
+// ─────────────────────────────────────────────────────────────────────────
+//  RAISED PLATFORM — south of the stairs, top at z=128 (matches stair top)
+//  A solid stone block the player climbs to via the stairs.
+// ─────────────────────────────────────────────────────────────────────────
+brush "platform" {
+    box((-128 -384 8), (128 -160 128))
+    mat = $stone_mat
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  DECORATIVE ARCH — arch() helper at origin, half-ring on the +Y (north)
+//  side. A low curving stone wall that frames the central stairs area.
+//  r=192..208, z=-24..+24 (half is buried in the ground; ~24 HU visible).
+// ─────────────────────────────────────────────────────────────────────────
+arch(192, 16, 48, 12, 0, 180, $stone_mat)
+
+// ─────────────────────────────────────────────────────────────────────────
+//  WEST RAMP + LEDGE — wedge() helper ramp leading up to a small perch.
+//  Ramp rises from z=8 (east, x=-512) to z=96 (west, x=-640); ledge tops
+//  at z=96. Direction "w" => high side at max-X.
+// ─────────────────────────────────────────────────────────────────────────
+brush "west_ramp" {
+    wedge((-640 -128 8), (-512 128 96), "w", $metal_mat)
+}
+
+brush "west_ledge" {
+    box((-512 -128 88), (-384 128 96))
+    mat = $metal_mat
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  DETAIL CRATES — func_detail cover near the spawn (spec §4.3.1)
+// ─────────────────────────────────────────────────────────────────────────
+brush "crate_detail_1" {
+    box((-448 -448 8), (-384 -384 72), $wood_mat)
+    func = detail
+}
+brush "crate_detail_2" {
+    box((-384 -448 8), (-320 -384 72), $wood_mat)
+    func = detail
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  PREFAB — stone pillar (base + shaft + cap), instantiated at 3 corners
+//  Params have defaults; instances are translated copies (param override
+//  is a known MapDSL limitation — defaults are baked at parse time).
+// ─────────────────────────────────────────────────────────────────────────
+prefab "pillar" {
+    params { height = 192, radius = 32 }
+    brush "p_base"  { box((-48 -48 0), (48 48 16), $stone_mat) }
+    brush "p_shaft" { cylinder((0 0 16), $radius, $height, 8, "z", $stone_mat) }
+    brush "p_cap"   { box((-48 -48 208), (48 48 224), $stone_mat) }
+}
+
+// SW, SE, NW corners. (NE corner is occupied by the bunker building.)
+instance "pillar" at (-640 -640 8) { }
+instance "pillar" at ( 640 -640 8) { }
+instance "pillar" at (-640  640 8) { }
+
+// ─────────────────────────────────────────────────────────────────────────
+//  ENTITY I/O — a sliding wood door in the bunker's south doorway,
+//  opened by a trigger_multiple when the player approaches.
+//  movedir = 1 0 0 => slides east into the right wall segment when open.
+// ─────────────────────────────────────────────────────────────────────────
+entity "bunker_door" func_door {
+    speed    = 100
+    wait     = -1              // never auto-close; trigger handles it
+    lip      = 4
+    movedir  = 1 0 0
+    spawnflags = Toggle
+    brush {
+        box((500 320 0), (560 336 96), $wood_mat)
+    }
+}
+
+entity "door_trigger" trigger_multiple {
+    wait       = 1
+    spawnflags = Clients
+    output OnStartTouch -> bunker_door Open()  after 0 fire -1
+    output OnEndTouch   -> bunker_door Close() after 0 fire -1
+    brush {
+        box((480 280 0), (580 320 100), $trigger_mat)
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  SCATTER #1 — crates & oil drums on the raised platform top.
+//  Weighted items, reproducible via seed. align-to-normal keeps them
+//  upright; offset 2 lifts them just clear of the surface.
+// ─────────────────────────────────────────────────────────────────────────
+scatter "platform_props" {
+    surface = platform.top
+    density = 0.35
+    cell     = 64
+    seed     = 42
+    offset   = 2
+    align to normal
+
+    item "models/props_c17/oildrum001.mdl" {
+        weight = 50
+        scale  = 0.9 to 1.1
+        yaw    = 0 to 360
+    }
+    item "models/props_junk/wood_crate001a.mdl" {
+        weight = 30
+        scale  = 0.8 to 1.2
+        yaw    = 0 to 360
+    }
+    item "models/props_junk/wood_crate002a.mdl" {
+        weight = 20
+        scale  = 0.8 to 1.0
+        yaw    = 0 to 360
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  SCATTER #2 — sparse debris across the courtyard floor.
+//  Low density + large cell for sparse coverage.
+//  (The spec's `exclude slope > N` rule is parsed but the lexer cannot
+//   currently tokenize '>' / '<', so it is omitted here — see README.)
+// ─────────────────────────────────────────────────────────────────────────
+scatter "courtyard_debris" {
+    surface = ground.top
+    density = 0.07
+    cell     = 128
+    seed     = 7
+    offset   = 2
+
+    item "models/props_c17/oildrum001.mdl" {
+        weight = 60
+        scale  = 0.9 to 1.1
+        yaw    = 0 to 360
+    }
+    item "models/props_junk/wood_crate001a.mdl" {
+        weight = 40
+        scale  = 0.8 to 1.2
+        yaw    = 0 to 360
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  PLACE-ON (spec §15) — a wall lamp placed by UV on the bunker's north
+//  interior wall. align to normal rotates it to face into the room;
+//  offset 4 lifts it off the wall surface.
+// ─────────────────────────────────────────────────────────────────────────
+entity "wall_lamp" prop_static {
+    place on bunker_wall_n.south at uv(0.5 0.5)
+    align to normal
+    offset 4
+    model      = "models/props_c17/lamp001a.mdl"
+    rendercolor = "255 220 150"
+    solid       = 6
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  Standalone decorative prop (prop shortcut, spec §7.3)
+// ─────────────────────────────────────────────────────────────────────────
+prop "crate_deco" model "models/props_junk/wood_crate001a.mdl" at (256 -300 12) scale 1.2
+
+// ─────────────────────────────────────────────────────────────────────────
+//  PLAYER SPAWN — open courtyard, facing NE toward the bunker.
+//  z=12 sits above the ground top (z=8) so spawn validation passes.
+// ─────────────────────────────────────────────────────────────────────────
+player_spawn at (256 -384 12) angles (0 45 0)
+
+// ─────────────────────────────────────────────────────────────────────────
+//  LIGHTING
+// ─────────────────────────────────────────────────────────────────────────
+
+// Outdoor sun + sky ambient (light_environment shortcut).
+// Origin z kept low so it does not inflate the auto-skybox AABB.
+light_environment "sun" at (0 0 300) angles (0 135 0) pitch -45 color #FFE0C0 brightness 800 ambient_color #7D7264 ambient_brightness 400
+
+// Warm fill light over the central courtyard
+light "courtyard_light" at (0 -40 240) color #FFD8A0 brightness 250
+
+// Cool interior light inside the bunker
+light "bunker_light" at (480 480 200) color #C0D0FF brightness 220
+
+// Spotlight washing the raised platform (light_spot shortcut)
+light_spot "platform_spot" at (0 -272 240) angles (90 0 0) cone 60 color #FFE0B0 brightness 200
+
+// ─────────────────────────────────────────────────────────────────────────
+//  CUBEMAP — env_cubemap with face-ref sides (spec §14.6 / §7.3)
+//  Sides resolve to integer side_ids of the named brush faces at emit time.
+// ─────────────────────────────────────────────────────────────────────────
+cubemap "yard_cm" at (0 -40 120) sides = [ground.top, platform.top, bunker_wall_n.south, bunker_wall_w.east] size = 0

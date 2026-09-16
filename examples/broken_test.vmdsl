@@ -1,0 +1,33 @@
+// broken_test.vmdsl — multiple errors to test error recovery
+
+grid = 16
+sky = sky_day01_01
+
+// Error 1: brush with missing closing brace
+brush "broken1" {
+    box((-64 -64 0), (64 64 8))
+    mat = "concrete/concretefloor023a"
+// missing } here
+
+// This should still parse (error recovery should skip to here)
+brush "good1" {
+    box((-64 64 0), (64 128 8))
+    mat = "concrete/concretefloor023a"
+}
+
+// Error 2: unknown helper
+brush "broken2" {
+    bad_helper((0 0 0), 64)
+    mat = "metal/metalwall045a"
+}
+
+// Error 3: spawnflag typo
+entity "door1" func_door {
+    spawnflags = StartsOpen | FooBarBaz
+    speed = 100
+}
+
+// This should still parse
+player_spawn at (0 0 16) angles (0 90 0)
+
+light_environment "sun" at (0 0 256) angles (0 135 0) pitch -45 color #FFE0C0 brightness 800

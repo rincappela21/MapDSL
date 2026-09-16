@@ -1,0 +1,37 @@
+// spec_syntax_test.vmdsl — test P2#9/P3#11/P3#12 spec-aligned syntax
+
+grid = 16
+sky = sky_day01_01
+skybox = auto
+
+// §4.12: user-defined visgroup declarations
+visgroup "Architecture" {
+    color = #4060A0
+}
+
+visgroup "Details" {
+    color = #60A040
+}
+
+// §4.2: top-level camera statement (spec-aligned)
+camera at (-384 -384 200) look (0 0 64)
+
+// §4.2: top-level cordon statement (spec-aligned)
+cordon on box (-512 -512 -64) (512 512 512)
+
+// §18: compile-time preview config block
+preview {
+    views = [top, perspective]
+    resolution = 1024
+}
+
+// Floor
+brush "floor" {
+    box((-256 -256 0), (256 256 8))
+    mat = "concrete/concretefloor023a"
+}
+
+// Player spawn
+player_spawn at (0 0 16) angles (0 90 0)
+
+light_environment "sun" at (0 0 256) angles (0 135 0) pitch -45 color #FFE0C0 brightness 800 ambient_color #7D7264 ambient_brightness 400

@@ -1,0 +1,74 @@
+// Phase 4 test: textures, variables, multi-grid
+// All faces use visible materials — nodraw is the author's choice, not automatic.
+
+mapversion = 5
+skyname = "sky_day01_01"
+grid = 16
+
+let room_w = 256
+let room_h = 192
+let wall_t = 8
+let wall_mat = "concrete/concretewall001a"
+let floor_mat = "concrete/concretefloor023a"
+
+grids {
+    default = 16
+    structure = 64
+    detail = 4
+}
+
+// Floor — all faces visible
+brush "floor" {
+    box((-256 -256 0), (256 256 8))
+    mat = $floor_mat
+    lightmapscale = 32
+}
+
+// Ceiling — all faces visible
+brush "ceiling" {
+    box((-256 -256 $room_h), (256 256 $room_h + 8))
+    mat = $floor_mat
+}
+
+// Walls — all faces visible
+brush "wall_n" {
+    box((-256 256 0), (256 264 $room_h))
+    mat = $wall_mat
+}
+
+brush "wall_s" {
+    box((-256 -264 0), (256 -256 $room_h))
+    mat = $wall_mat
+}
+
+brush "wall_e" {
+    box((256 -256 0), (264 256 $room_h))
+    mat = $wall_mat
+}
+
+brush "wall_w" {
+    box((-264 -256 0), (-256 256 $room_h))
+    mat = $wall_mat
+}
+
+// Pillar with variable arithmetic
+brush "pillar" {
+    cylinder(($room_w - 128 0 96), 32, 128, 8, "z", $wall_mat)
+}
+
+entity "spawn" info_player_start {
+    origin = 0 0 9
+    angles = 0 0 0
+}
+
+entity "main_light" light {
+    origin = 0 0 160
+    _light = 255 255 255 200
+}
+
+cameras {
+    camera {
+        at = (-512 -512 300)
+        look = (0 0 64)
+    }
+}

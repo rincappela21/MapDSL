@@ -1,0 +1,15 @@
+mapversion = 1
+skyname = "sky_day01_01"
+
+brush "floor" {
+    box((-128 -128 0), (128 128 8), "concrete/nonexistent_floor")
+}
+
+entity info_player_start {
+    origin = 0 0 9
+}
+
+entity light {
+    origin = 0 0 80
+    _light = 255 255 255 200
+}

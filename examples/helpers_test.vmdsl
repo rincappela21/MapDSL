@@ -1,0 +1,52 @@
+// helpers_test.vmdsl — test new brush helpers (polyhedron, extrude, arch, etc.)
+
+grid = 16
+sky = sky_day01_01
+
+// A floor to put things on
+brush "floor" {
+    box((-256 -256 0), (256 256 8))
+    mat = "concrete/concretefloor023a"
+}
+
+// polyhedron — a tetrahedron from 4 points
+brush "tetra" {
+    polyhedron([(0 0 16), (64 0 16), (32 64 16), (32 32 96)])
+    mat = "stone/stonewall051a"
+}
+
+// extrude — an L-shaped profile extruded upward
+brush "ell" {
+    extrude([(0 0), (128 0), (128 32), (32 32), (32 96), (0 96)], "z", 64, "brick/brickwall053a")
+}
+
+// arch — a half-arch (180°)
+arch(64, 16, 16, 8, 0, 180, "stone/stonewall051a")
+
+// A named brush to test ref() + mirror
+brush "wall_n" {
+    box((-128 120 0), (128 128 128))
+    mat = "concrete/concretewall001a"
+}
+
+// Mirror wall_n across Y=0 to create wall_s
+mirror(ref("wall_n"), "y", 0)
+
+// Array — repeat a cube 4 times along X
+brush "template_cube" {
+    cube((0 0 32), 16)
+    mat = "metal/metalwall045a"
+}
+array(ref("template_cube"), 4, 48, 0, 0)
+
+// Player spawn
+player_spawn at (0 -128 16) angles (0 90 0)
+
+light_environment "sun" at (0 0 256) angles (0 135 0) pitch -45 color #FFE0C0 brightness 800 ambient_color #7D7264 ambient_brightness 400
+
+cameras {
+    camera {
+        at = (-384 -384 200)
+        look = (0 0 64)
+    }
+}

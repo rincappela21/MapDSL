@@ -1,0 +1,43 @@
+// Gradual subtract test: 1, 2, 3, 4, 5 cutters
+grid = 16
+skybox = auto
+
+// ─── 1 cutter ──────────────────────────────────────────────────────────────
+brush "w1" { box((-128 -16 0) (128 16 256)) mat = "brick/brickwall053a" }
+brush "c1a" { box((-32 -32 0) (32 32 128)) mat = "tools/toolsnodraw" }
+subtract(ref("w1"), ref("c1a")) as r1
+
+// ─── 2 cutters ─────────────────────────────────────────────────────────────
+brush "w2" { box((256 -16 0) (512 16 256)) mat = "stone/stonewall051a" }
+brush "c2a" { box((288 -32 0) (352 32 128)) mat = "tools/toolsnodraw" }
+brush "c2b" { box((416 -32 0) (480 32 128)) mat = "tools/toolsnodraw" }
+subtract(ref("w2"), [ref("c2a"), ref("c2b")]) as r2
+
+// ─── 3 cutters ─────────────────────────────────────────────────────────────
+brush "w3" { box((-128 200 0) (128 216 256)) mat = "concrete/concretewall001a" }
+brush "c3a" { box((-96 184 32) (-32 232 96)) mat = "tools/toolsnodraw" }
+brush "c3b" { box((-32 184 32) (32 232 96)) mat = "tools/toolsnodraw" }
+brush "c3c" { box((32 184 32) (96 232 96)) mat = "tools/toolsnodraw" }
+subtract(ref("w3"), [ref("c3a"), ref("c3b"), ref("c3c")]) as r3
+
+// ─── 4 cutters ─────────────────────────────────────────────────────────────
+brush "w4" { box((256 200 0) (512 216 256)) mat = "metal/metalwall045a" }
+brush "c4a" { box((288 184 32) (352 232 96)) mat = "tools/toolsnodraw" }
+brush "c4b" { box((384 184 32) (448 232 96)) mat = "tools/toolsnodraw" }
+brush "c4c" { box((288 184 128) (352 232 224)) mat = "tools/toolsnodraw" }
+brush "c4d" { box((384 184 128) (448 232 224)) mat = "tools/toolsnodraw" }
+subtract(ref("w4"), [ref("c4a"), ref("c4b"), ref("c4c"), ref("c4d")]) as r4
+
+// ─── 5 cutters ─────────────────────────────────────────────────────────────
+brush "w5" { box((-128 432 0) (128 448 256)) mat = "brick/brickwall053a" }
+brush "c5a" { box((-112 416 16) (-64 464 80)) mat = "tools/toolsnodraw" }
+brush "c5b" { box((-48 416 16) (0 464 80)) mat = "tools/toolsnodraw" }
+brush "c5c" { box((16 416 16) (64 464 80)) mat = "tools/toolsnodraw" }
+brush "c5d" { box((-112 416 96) (-64 464 160)) mat = "tools/toolsnodraw" }
+brush "c5e" { box((-48 416 96) (0 464 160)) mat = "tools/toolsnodraw" }
+subtract(ref("w5"), [ref("c5a"), ref("c5b"), ref("c5c"), ref("c5d"), ref("c5e")]) as r5
+
+// ─── spawn + light ──────────────────────────────────────────────────────────
+player_spawn at (-256 -100 16) angles (0 0 0)
+light_environment "sun" at (0 0 512) angles (0 200 0) pitch -35
+    color #FFE0C0 brightness 500 ambient_color #6C7A88 ambient_brightness 200

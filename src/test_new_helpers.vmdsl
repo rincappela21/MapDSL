@@ -1,0 +1,33 @@
+// Test new helpers: angled_wall, prism, bevel, clip
+grid = 16
+skybox = auto
+
+// ─── Angled wall: a box rotated 45° around Z ──────────────────────────────
+brush "angled_wall_test" {
+    angled_wall((0 0 64), (256 16 128), 45, "z", "brick/brickwall053a")
+}
+
+// ─── Prism: L-shaped prism extruded along Z ───────────────────────────────
+brush "prism_test" {
+    prism([
+        (0 0), (128 0), (128 64), (64 64), (64 128), (0 128)
+    ], 256, "z", "concrete/concretewall001a")
+}
+
+// ─── Bevel: box with top+north edge chamfered ──────────────────────────────
+brush "bevel_test" {
+    bevel((-64 -64 0) (64 64 128), "top+north", 32, "stone/stonewall051a")
+}
+
+// ─── Clip: slice a box along a 45° plane ───────────────────────────────────
+brush "clip_source" {
+    box((-64 -64 0) (64 64 128))
+    mat = "concrete/concretefloor023a"
+}
+clip(ref("clip_source"), (0 0 64), (0 0 1), "negative")
+
+// ─── Spawn + light ──────────────────────────────────────────────────────────
+player_spawn at (256 256 16) angles (0 0 0)
+light_environment "sun" at (0 0 256) angles (0 200 0) pitch -35
+    color #FFE0C0 brightness 500
+    ambient_color #6C7A88 ambient_brightness 200

@@ -1,0 +1,87 @@
+// scatter_test.vmdsl — Phase 5 §16 scatter system test
+// 
+// A floor brush + scatter blocks that place props on top of it.
+// Tests: surface resolution, density, weighted item selection,
+// seed reproducibility, offset, slope exclusion.
+
+grid = 16
+sky = sky_day01_01
+
+// A simple 512x512 floor at z=0..8
+brush "floor1" {
+    box((-256 -256 0), (256 256 8))
+    mat = "concrete/concretefloor023a"
+}
+
+// A raised platform at z=8..32 in the back-left
+brush "platform1" {
+    box((-256 0 8), (0 256 32))
+    mat = "concrete/concretewall001a"
+}
+
+// Scatter #1: dense field of crates on the floor
+scatter "crate_field" {
+    surface = floor1.top
+    density = 0.4
+    cell = 48
+    seed = 42
+    offset = 4                       // 4 units above surface
+
+    item "models/props_c17/oildrum001.mdl" {
+        weight = 50
+        scale = 0.8 to 1.2
+        yaw = 0 to 360
+    }
+    item "models/props_junk/wood_crate001a.mdl" {
+        weight = 30
+        scale = 0.9 to 1.1
+        yaw = 0 to 360
+    }
+    item "models/props_junk/wood_pallet001a.mdl" {
+        weight = 20
+        scale = 0.7 to 1.0
+        yaw = -45 to 45
+    }
+}
+
+// Scatter #2: sparse pillars on the platform
+scatter "pillars" {
+    surface = platform1.top
+    density = 0.25
+    cell = 64
+    seed = 7
+    offset = 0
+
+    item "models/props_c17/column01.mdl" {
+        weight = 70
+        scale = 1.0
+        yaw = 0 to 360
+    }
+    item "models/props_c17/column02.mdl" {
+        weight = 30
+        scale = 0.8 to 1.2
+        yaw = 0 to 360
+    }
+}
+
+// Player start
+entity "spawn" info_player_start {
+    origin = (0 -128 16)
+    angles = (0 90 0)
+}
+
+// A light so the map isn't pitch black
+entity "sun" light_environment {
+    origin = (0 0 256)
+    angles = "0 135 0"
+    pitch = "-45"
+    _light = "255 228 192 800"
+    _ambient = "125 114 100 400"
+}
+
+cameras {
+    camera {
+        at = (-384 -384 200)
+        look = (0 0 32)
+    }
+}

@@ -1,0 +1,51 @@
+// skybox_test.vmdsl — test auto-skybox + spawn validation
+
+grid = 16
+sky = sky_day01_01
+skybox = auto
+
+// A simple room
+brush "floor" {
+    box((-256 -256 0), (256 256 8))
+    mat = "concrete/concretefloor023a"
+}
+
+brush "wall_n" {
+    box((-256 248 0), (256 256 192))
+    mat = "concrete/concretewall001a"
+}
+
+brush "wall_s" {
+    box((-256 -256 0), (256 -248 192))
+    mat = "concrete/concretewall001a"
+}
+
+brush "wall_e" {
+    box((248 -256 0), (256 256 192))
+    mat = "concrete/concretewall001a"
+}
+
+brush "wall_w" {
+    box((-256 -256 0), (-248 256 192))
+    mat = "concrete/concretewall001a"
+}
+
+brush "ceiling" {
+    box((-256 -256 184), (256 256 192))
+    mat = "concrete/concretefloor023a"
+}
+
+// Good spawn — in the middle of the room, above the floor
+player_spawn at (0 0 16) angles (0 90 0)
+
+// Bad spawn — stuck inside the north wall
+player_spawn at (0 252 16) angles (0 0 0)
+
+light_environment "sun" at (0 0 256) angles (0 135 0) pitch -45 color #FFE0C0 brightness 800 ambient_color #7D7264 ambient_brightness 400
+
+cameras {
+    camera {
+        at = (-384 -384 200)
+        look = (0 0 64)
+    }
+}

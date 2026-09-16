@@ -1,0 +1,28 @@
+// spawnflag_test.vmdsl — verify spawnflag bit values match spec Appendix C.3
+
+grid = 16
+
+brush "door_brush" {
+    box((-32 -8 0), (32 8 128))
+    mat = "WOOD/WOODDOOR001A"
+}
+
+// Test spawnflag values
+entity "door1" func_door {
+    spawnflags = StartsOpen | Toggle | PassesBlockBullets
+    // Expected: 1 + 32 + 8 = 41
+    speed = 100
+    movedir = "0 0 0"
+}
+
+entity "trig1" trigger_multiple {
+    spawnflags = Clients | NPCs | PhysicsObjects | Everything
+    // Expected: 1 + 16 + 64 + 2048 = 2129
+    wait = 1
+}
+
+entity "btn1" func_button {
+    spawnflags = DontMove | TouchActivates | UseActivates
+    // Expected: 1 + 64 + 256 = 321
+    speed = 100
+}
