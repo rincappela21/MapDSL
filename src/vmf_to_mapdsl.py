@@ -3460,6 +3460,278 @@ def _classify_cutter(non_axis_faces: list, parent_min: tuple, parent_max: tuple)
     return []
 
 
+# ============================================================================
+# Global Face Database (P3: replaces recognize_subtract_groups)
+# Design: research/face_database/design_v4.md (APPROVED after 4 review rounds)
+# ============================================================================
+
+# Plane key quantization tolerances (design §4.5)
+NORMAL_QUANT = 100     # round normal components to 0.01 (~0.5° angular)
+PLANE_D_QUANT = 1.0    # round plane_d to nearest 1 HU (matches VMF grid)
+
+
+@dataclass
+class FaceRecord:
+    """One logical face from one solid, in global face database form.
+
+    Immutable after construction. Uses plain (non-slots) dataclass for
+    compatibility with the existing codebase.
+    """
+    solid_index: int
+    face_index: int
+    normal: tuple           # (nx, ny, nz) unit outward normal
+    plane_d: float          # +n·p for any p on the plane
+    material: str
+    points: tuple           # tuple of (x, y, z) tuples
+    _axis: object = None    # cached: Optional[tuple] from _axis_of_normal
+    _axis_index: object = None  # cached: Optional[int] from _axis_index_of
+    _aabb: object = None    # cached: 6-tuple AABB
+
+    @property
+    def axis(self):
+        """Signed axis tuple (e.g. (1,0,0)) if axis-aligned, else None."""
+        if self._axis is None:
+            self._axis = _axis_of_normal(self.normal)
+        return self._axis
+
+    @property
+    def axis_index(self):
+        """0/1/2 if axis-aligned, else None."""
+        if self._axis_index is None:
+            self._axis_index = _axis_index_of(self.axis)
+        return self._axis_index
+
+    @property
+    def aabb(self):
+        """Face bounding box, cached."""
+        if self._aabb is None:
+            xs = [p[0] for p in self.points]
+            ys = [p[1] for p in self.points]
+            zs = [p[2] for p in self.points]
+            self._aabb = (min(xs), min(ys), min(zs), max(xs), max(ys), max(zs))
+        return self._aabb
+
+
+class FaceDatabase:
+    """Global index of all logical faces from all solids.
+
+    Primary index: plane_key -> list[FaceRecord]
+    Secondary indexes: by_solid, by_solid_aabb, by_solid_material
+    """
+
+    def __init__(self):
+        self.by_plane = {}  # plane_key -> list[FaceRecord]
+        self.by_solid = {}  # solid_index -> list[FaceRecord]
+        self.by_solid_aabb = {}  # solid_index -> (xmin,ymin,zmin,xmax,ymax,zmax)
+        self.by_solid_material = {}  # solid_index -> str
+
+    def add_solid(self, solid_index, solid, faces):
+        """Add all logical faces from one solid."""
+        aabb = _solid_aabb_fast(solid)
+        material = _dominant_material(solid.sides)
+        self.by_solid_aabb[solid_index] = aabb
+        self.by_solid_material[solid_index] = material
+        for face_idx, face in enumerate(faces):
+            key = self._plane_key(face.normal, face.plane_d)
+            if key is None:
+                continue  # degenerate zero normal
+            rec = FaceRecord(
+                solid_index=solid_index,
+                face_index=face_idx,
+                normal=tuple(face.normal),
+                plane_d=float(face.plane_d),
+                material=material,
+                points=tuple(tuple(float(c) for c in p) for p in face.points),
+            )
+            if key not in self.by_plane:
+                self.by_plane[key] = []
+            self.by_plane[key].append(rec)
+            if solid_index not in self.by_solid:
+                self.by_solid[solid_index] = []
+            self.by_solid[solid_index].append(rec)
+
+    def _plane_key(self, normal, plane_d):
+        """Canonical hash key for a plane (sign-canonicalized + quantized).
+
+        Sign convention: flip normal so the first nonzero component is positive.
+        """
+        nx, ny, nz = normal
+        if abs(nx) > 1e-6:
+            sign = 1.0 if nx > 0 else -1.0
+        elif abs(ny) > 1e-6:
+            sign = 1.0 if ny > 0 else -1.0
+        elif abs(nz) > 1e-6:
+            sign = 1.0 if nz > 0 else -1.0
+        else:
+            return None  # degenerate zero normal
+        cn = (nx * sign, ny * sign, nz * sign)
+        cd = plane_d * sign
+        qn = (round(cn[0] * NORMAL_QUANT),
+              round(cn[1] * NORMAL_QUANT),
+              round(cn[2] * NORMAL_QUANT))
+        qd = round(cd / PLANE_D_QUANT)
+        return (qn[0], qn[1], qn[2], qd)
+
+
+def _solid_aabb_fast(solid):
+    """Compute a solid's AABB from its sides. Returns (xmin,ymin,zmin,xmax,ymax,zmax)."""
+    if not solid.sides:
+        return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    xs = [c for s in solid.sides for c in (float(s.p1[0]), float(s.p2[0]), float(s.p3[0]))]
+    ys = [c for s in solid.sides for c in (float(s.p1[1]), float(s.p2[1]), float(s.p3[1]))]
+    zs = [c for s in solid.sides for c in (float(s.p1[2]), float(s.p2[2]), float(s.p3[2]))]
+    return (min(xs), min(ys), min(zs), max(xs), max(ys), max(zs))
+
+
+def _cutter_aabb_from_wall_faces(wall_faces):
+    """Compute the cutter AABB from wall-plane face vertices."""
+    all_pts = []
+    for f in wall_faces:
+        all_pts.extend(f.points)
+    if not all_pts:
+        return None
+    xs = [p[0] for p in all_pts]
+    ys = [p[1] for p in all_pts]
+    zs = [p[2] for p in all_pts]
+    return (min(xs), min(ys), min(zs), max(xs), max(ys), max(zs))
+
+
+@dataclass
+class CutterCandidate:
+    """One plane cluster with 2+ same-material solids."""
+    plane_key: tuple
+    normal: tuple       # canonicalized (first nonzero > 0)
+    plane_d: float      # canonicalized
+    faces: list         # list[FaceRecord]
+    solid_indices: frozenset
+    shared_material: object  # Optional[str]
+
+    @property
+    def is_axis_aligned(self):
+        return self.faces[0].axis is not None
+
+    @property
+    def n_solids(self):
+        return len(self.solid_indices)
+
+    def cutter_aabb(self):
+        return _cutter_aabb_from_wall_faces(self.faces)
+
+
+# --- Phase 1: Build the global face database ---
+
+def build_face_database(solids, consumed):
+    """Phase 1: extract all logical faces from all (non-consumed) solids."""
+    db = FaceDatabase()
+    for i, solid in enumerate(solids):
+        if consumed[i]:
+            continue
+        faces = _group_sides_into_faces(solid.sides)
+        db.add_solid(i, solid, faces)
+    return db
+
+
+# --- Phase 2: Find cutter candidates ---
+
+def find_cutter_candidates(db):
+    """Phase 2: scan the plane index for clusters with 2+ same-material solids."""
+    candidates = []
+    for plane_key, recs in db.by_plane.items():
+        if plane_key is None or len(recs) < 2:
+            continue
+        solid_ids = {r.solid_index for r in recs}
+        if len(solid_ids) < 2:
+            continue  # all faces from one solid — not a candidate
+
+        materials = {r.material for r in recs}
+        shared_mat = next(iter(materials)) if len(materials) == 1 else None
+
+        # Recover canonical normal/d as average (least-squares plane estimate)
+        canonical_normal, canonical_d = _decode_plane_key_averaged(plane_key, recs)
+
+        candidates.append(CutterCandidate(
+            plane_key=plane_key,
+            normal=canonical_normal,
+            plane_d=canonical_d,
+            faces=list(recs),
+            solid_indices=frozenset(solid_ids),
+            shared_material=shared_mat,
+        ))
+
+    # Sort: largest clusters first, then by plane_key for determinism
+    candidates.sort(key=lambda c: (-c.n_solids, c.plane_key))
+    return candidates
+
+
+def _decode_plane_key_averaged(plane_key, recs):
+    """Recover canonical (normal, plane_d) as average across all faces."""
+    n_avg = [0.0, 0.0, 0.0]
+    d_avg = 0.0
+    for r in recs:
+        nx, ny, nz = r.normal
+        if abs(nx) > 1e-6:
+            sign = 1.0 if nx > 0 else -1.0
+        elif abs(ny) > 1e-6:
+            sign = 1.0 if ny > 0 else -1.0
+        elif abs(nz) > 1e-6:
+            sign = 1.0 if nz > 0 else -1.0
+        else:
+            continue
+        n_avg[0] += nx * sign
+        n_avg[1] += ny * sign
+        n_avg[2] += nz * sign
+        d_avg += r.plane_d * sign
+    count = len(recs)
+    n_avg = [c / count for c in n_avg]
+    d_avg = d_avg / count
+    L = (n_avg[0]**2 + n_avg[1]**2 + n_avg[2]**2) ** 0.5
+    if L < 1e-9:
+        return recs[0].normal, recs[0].plane_d
+    return (n_avg[0]/L, n_avg[1]/L, n_avg[2]/L), d_avg
+
+
+# --- Phase 3: Shared-fragment clustering (A2) ---
+
+def group_cutters(candidates):
+    """Phase 3: cluster candidate planes by shared fragments (intersection ≥1).
+
+    Uses Union-Find. Two cutter wall planes belong to the same cutter if they
+    share at least 1 common fragment solid.
+    """
+    from collections import defaultdict
+    n = len(candidates)
+    parent = list(range(n))
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[ra] = rb
+
+    # Map each solid to all candidates that touch it
+    solid_to_candidates = defaultdict(list)
+    for i, cand in enumerate(candidates):
+        for s in cand.solid_indices:
+            solid_to_candidates[s].append(i)
+
+    # Union all candidates sharing a common solid
+    for solid_id, cand_ids in solid_to_candidates.items():
+        for j in range(1, len(cand_ids)):
+            union(cand_ids[0], cand_ids[j])
+
+    # Group by root
+    clusters_dict = defaultdict(list)
+    for i in range(n):
+        clusters_dict[find(i)].append(candidates[i])
+
+    return list(clusters_dict.values())
+
+
 def recognize_subtract_groups(solids: list, consumed: list = None) -> list:
     """Scan a list of solids for subtract groups (axis-aligned box cutters).
 

@@ -1333,3 +1333,26 @@ After all priorities are complete:
 - **False positives**: eliminated fundamentally (A1 simulation, not heuristics)
 - **Material independence**: works on custom-material maps
 - **DSL consistency**: unified chamfer() replaces bevel/clip/bevel_brush
+
+---
+Task ID: MULTI-CHAMFER-FUTURE-FEATURE
+Agent: main
+Task: Document multi-chamfer detection as a future feature.
+
+## Multi-Chamfer Detection (Future Feature)
+
+**Status**: Not implemented. Known limitation documented.
+
+**Problem**: The current `recognize_chamfer()` requires exactly 1 non-axis face. When multiple chamfers are stacked on a single brush (e.g., `chamfer(ref("src"), "top+north", 32)` followed by `chamfer(ref("step1"), "top+east", 32)`), the resulting solid has 2+ non-axis faces and falls through to raw `side { }` emission.
+
+**Forward compilation**: Works correctly — stacked chamfers produce valid geometry (tested: 2 stacked chamfers → 8 faces: 6 axis + 2 chamfers at 45° on different edges).
+
+**Reverse recognition**: Fails — `recognize_chamfer` rejects shapes with >1 non-axis face. The solid is correctly emitted as raw (geometrically faithful), just less concise.
+
+**Future approach**: 
+1. Detect multiple 45° chamfer faces (each with 2 nonzero components ≈ ±0.707)
+2. For each chamfer face, recover the edge spec and amount independently using the plane equation formula
+3. Emit as a sequence: `chamfer(chamfer(ref("src"), "edge1", amt1), "edge2", amt2)`
+4. This requires the forward compiler to support nested `chamfer()` calls as the first argument (which it already does via `ref()`)
+
+**Priority**: Low — stacked chamfers are rare in practice. Most maps use single chamfers. The face database's A1 simulation will correctly handle stacked chamfer geometry regardless of recognition.
