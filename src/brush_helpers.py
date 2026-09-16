@@ -1960,14 +1960,22 @@ def _bevel_impl(min_coord, max_coord, edge: str, amount: float = 16.0,
 
 def bevel(min_coord, max_coord, edge: str, amount: float = 16.0,
           material="concrete/concretewall001a") -> list[Side]:
-    """Create a box with one edge chamfered at 45 degrees.
+    """Deprecated: use chamfer((min) (max), "edge", amount, "mat") instead.
 
-    Public wrapper for _bevel_impl. Will become a chamfer() alias in Phase B.
+    Public wrapper for _bevel_impl. Delegates to chamfer() with angle=45.
+    Emits DeprecationWarning (Phase D).
 
-    Usage:
+    Usage (deprecated):
         bevel((0 0 0) (128 128 128), "top+north", 32)
+    Usage (preferred):
+        chamfer((0 0 0) (128 128 128), "top+north", 32)
     """
-    return _bevel_impl(min_coord, max_coord, edge, amount, material)
+    import warnings
+    warnings.warn(
+        'bevel() is deprecated; use chamfer((min) (max), "edge", amount, "mat")',
+        DeprecationWarning, stacklevel=2,
+    )
+    return chamfer(min_coord, max_coord, edge, amount, material, angle=45)
 
 
 def _clip_brush_impl(brush: Brush, point, normal,
@@ -1992,14 +2000,22 @@ def _clip_brush_impl(brush: Brush, point, normal,
 
 def clip_brush(brush: Brush, point, normal,
                keep: str = "negative", material=None) -> Brush:
-    """Slice a brush along an arbitrary plane and keep one side.
+    """Deprecated: use chamfer(ref, (point), (normal), "keep") instead.
 
-    Public wrapper for _clip_brush_impl. Will become a chamfer() alias in Phase B.
+    Public wrapper for _clip_brush_impl. Delegates to chamfer().
+    Emits DeprecationWarning (Phase D).
 
-    Usage:
+    Usage (deprecated):
         clip(ref("my_box"), (64 64 32), (0 0 1), "negative")
+    Usage (preferred):
+        chamfer(ref("my_box"), (64 64 32), (0 0 1), "negative")
     """
-    return _clip_brush_impl(brush, point, normal, keep, material)
+    import warnings
+    warnings.warn(
+        'clip() is deprecated; use chamfer(ref, (point), (normal), "keep")',
+        DeprecationWarning, stacklevel=2,
+    )
+    return chamfer(brush, point, normal, keep, material)
 
 
 def _bevel_brush_impl(brush: Brush, edge: str, amount: float = 16.0,
@@ -2070,14 +2086,22 @@ def _bevel_brush_impl(brush: Brush, edge: str, amount: float = 16.0,
 
 def bevel_brush(brush: Brush, edge: str, amount: float = 16.0,
                 material=None) -> Brush:
-    """Apply a 45° chamfer to one edge of an existing brush.
+    """Deprecated: use chamfer(ref, "edge", amount) instead.
 
-    Public wrapper for _bevel_brush_impl. Will become a chamfer() alias in Phase B.
+    Public wrapper for _bevel_brush_impl. Delegates to chamfer() with angle=45.
+    Emits DeprecationWarning (Phase D).
 
-    Usage:
+    Usage (deprecated):
         bevel_brush(ref("my_box"), "top+north", 32)
+    Usage (preferred):
+        chamfer(ref("my_box"), "top+north", 32)
     """
-    return _bevel_brush_impl(brush, edge, amount, material)
+    import warnings
+    warnings.warn(
+        'bevel_brush() is deprecated; use chamfer(ref, "edge", amount)',
+        DeprecationWarning, stacklevel=2,
+    )
+    return chamfer(brush, edge, amount, material, angle=45)
 
 
 # ─── Unified chamfer() helper (Phase B: additive, no removals) ─────────────

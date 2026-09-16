@@ -3690,7 +3690,8 @@ class MapDSLEmitter:
     """
 
     def __init__(self, phase: int = 5, no_shortcuts: bool = False,
-                 no_box: bool = False, no_multi: bool = False):
+                 no_box: bool = False, no_multi: bool = False,
+                 legacy_emit: bool = False):
         self.phase = phase
         self.use_shortcuts = phase >= 3 and not no_shortcuts
         self.use_box = phase >= 2 and not no_box
@@ -3698,6 +3699,7 @@ class MapDSLEmitter:
         self.use_multi = phase >= 5 and not no_multi   # stairs, hollow (multi-brush)
         self.use_phase5 = phase >= 5                    # cylinder, wedge (single-brush)
         self.use_phase6 = phase >= 6                    # angled_wall, prism, bevel, clip
+        self.legacy_emit = legacy_emit                   # Phase D: False=chamfer(), True=bevel()/clip()
         # Brush name counter (for solids without a targetname).
         self._world_brush_counter = 0
         self._entity_brush_counter = {}
@@ -3706,7 +3708,9 @@ class MapDSLEmitter:
             'box': 0, 'displacement': 0, 'cylinder': 0, 'wedge': 0,
             'stairs': 0, 'hollow': 0, 'raw': 0,
             # Phase 6 new helper stats:
-            'angled_wall': 0, 'prism': 0, 'bevel': 0, 'clip': 0,
+            'angled_wall': 0, 'prism': 0,
+            # Phase D: unified chamfer stat (bevel+clip merged)
+            'chamfer': 0, 'bevel': 0, 'clip': 0,  # bevel/clip kept as aliases
             # Phase 7b:
             'subtract': 0,
             'subtract_bevel': 0, 'subtract_angled': 0,
@@ -3790,31 +3794,38 @@ class MapDSLEmitter:
                                           is_detail=is_detail),
                         True, 'prism')
 
-            # Phase C: unified chamfer recognizer (replaces bevel + clip).
-            # Handles both 45° chamfers (bevel output) and arbitrary-angle
-            # clips (clip_brush output) in a single pass.
-            # Fixes Finding #2 (bevel amount via plane equation) and
-            # Finding #7 (clip keep-side via original box center).
+            # Phase C/D: unified chamfer recognizer.
+            # Emits chamfer() syntax by default (Phase D), or bevel()/clip()
+            # when legacy_emit=True (for backward-compatible round-trips).
             ch = recognize_chamfer(solid)
             if ch is not None:
+                self.stats['chamfer'] += 1
                 if ch.is_bevel:
-                    self.stats['bevel'] += 1
-                    # Emit as bevel (backward compat until Phase D adds chamfer emit)
-                    bevel_rec = BevelRec(
-                        min=ch.min, max=ch.max, edge=ch.edge,
-                        amount=ch.amount, material=ch.material)
-                    return (self._emit_bevel(solid, bevel_rec, name, indent,
-                                              is_detail=is_detail),
-                            True, 'bevel')
+                    self.stats['bevel'] += 1  # alias stat
                 else:
-                    self.stats['clip'] += 1
-                    # Emit as clip (backward compat until Phase D adds chamfer emit)
-                    clip_rec = ClipRec(
-                        min=ch.min, max=ch.max, point=ch.point,
-                        normal=ch.normal, keep=ch.keep, material=ch.material)
-                    return (self._emit_clip(solid, clip_rec, name, indent,
-                                            is_detail=is_detail),
-                            True, 'clip')
+                    self.stats['clip'] += 1   # alias stat
+
+                if self.legacy_emit:
+                    # Legacy mode: emit old bevel()/clip() syntax
+                    if ch.is_bevel:
+                        bevel_rec = BevelRec(
+                            min=ch.min, max=ch.max, edge=ch.edge,
+                            amount=ch.amount, material=ch.material)
+                        return (self._emit_bevel(solid, bevel_rec, name, indent,
+                                                  is_detail=is_detail),
+                                True, 'bevel')
+                    else:
+                        clip_rec = ClipRec(
+                            min=ch.min, max=ch.max, point=ch.point,
+                            normal=ch.normal, keep=ch.keep, material=ch.material)
+                        return (self._emit_clip(solid, clip_rec, name, indent,
+                                                is_detail=is_detail),
+                                True, 'clip')
+                else:
+                    # Unified mode: emit chamfer() syntax
+                    return (self._emit_chamfer(solid, ch, name, indent,
+                                               is_detail=is_detail),
+                            True, 'chamfer')
 
         # Phase 2: try box
         if self.use_box:
@@ -3994,6 +4005,48 @@ class MapDSLEmitter:
             clip_parts.append(")")
         box_lines.append("".join(clip_parts))
         return "\n".join(box_lines)
+
+    def _emit_chamfer(self, solid, ch: 'ChamferRec',
+                      name: Optional[str], indent: str,
+                      is_detail: bool = False) -> str:
+        """Emit unified chamfer() syntax (Phase D default).
+
+        For bevel form (is_bevel=True): chamfer((min) (max), "edge", amount, "mat")
+        For clip form (is_bevel=False): chamfer(ref("src"), (point), (normal), "keep")
+        """
+        if ch.is_bevel:
+            # Edge-selector form: create box + 45° chamfer in one call
+            lines = [f"{indent}brush {self._fmt_name(name)}{'func = detail ' if is_detail else ''}{{"]
+            parts = [
+                f"chamfer(({self._fmt_pt(ch.min)}) ({self._fmt_pt(ch.max)})",
+                f' "{ch.edge}"',
+                f" {_fmt_float(ch.amount)}",
+            ]
+            if ch.material:
+                parts.append(f' "{ch.material}"')
+            lines.append(f"{indent}    {''.join(parts)})")
+            lines.append(f"{indent}}}")
+            return "\n".join(lines)
+        else:
+            # Point+normal form: create box + clip in a transform
+            src_name = f"{name}_src" if name else "chamfer_src"
+            box_lines = [f"{indent}brush \"{src_name}\"{'func = detail ' if is_detail else ''}{{"]
+            box_lines.append(f"{indent}    box(({self._fmt_pt(ch.min)}) ({self._fmt_pt(ch.max)}))")
+            if ch.material:
+                box_lines.append(f'{indent}    mat = "{ch.material}"')
+            box_lines.append(f"{indent}}}")
+            chamfer_parts = [
+                f"{indent}chamfer(ref(\"{src_name}\"),",
+                f" ({self._fmt_pt(ch.point)}),",
+                f" ({self._fmt_pt(ch.normal)}),",
+                f' "{ch.keep}"',
+            ]
+            if name:
+                chamfer_parts.append(f') as {name}')
+            else:
+                chamfer_parts.append(")")
+            box_lines.append("".join(chamfer_parts))
+            return "\n".join(box_lines)
 
     def _emit_stairs(self, rec: StairsRec, name: Optional[str],
                      indent: str = "") -> str:
@@ -5168,21 +5221,23 @@ def recognize_displacement(solid) -> Optional[DispRec]:
 
 def convert_vmf_text(vmf_text: str, phase: int = 6,
                      no_shortcuts: bool = False, no_box: bool = False,
-                     no_multi: bool = False) -> str:
+                     no_multi: bool = False, legacy_emit: bool = False) -> str:
     """Convert VMF text to MapDSL text."""
     doc = _parse_vmf_document_rich(vmf_text)
     emitter = MapDSLEmitter(phase=phase, no_shortcuts=no_shortcuts, no_box=no_box,
-                            no_multi=no_multi)
+                            no_multi=no_multi, legacy_emit=legacy_emit)
     return emitter.emit_document(doc)
 
 
 def convert_file(input_path: str, output_path: Optional[str] = None,
                  phase: int = 6, no_shortcuts: bool = False,
-                 no_box: bool = False, no_multi: bool = False) -> str:
+                 no_box: bool = False, no_multi: bool = False,
+                 legacy_emit: bool = False) -> str:
     """Convert a .vmf file to .vmdsl. Returns the MapDSL text."""
     text = Path(input_path).read_text(encoding='utf-8', errors='replace')
     out = convert_vmf_text(text, phase=phase, no_shortcuts=no_shortcuts,
-                           no_box=no_box, no_multi=no_multi)
+                           no_box=no_box, no_multi=no_multi,
+                           legacy_emit=legacy_emit)
     if output_path:
         Path(output_path).write_text(out, encoding='utf-8')
         print(f"Converted: {input_path} → {output_path} ({len(out)} bytes)",
@@ -5215,12 +5270,14 @@ Examples:
                     help='Disable box recognition (Phase 2). Emit all brushes as raw side blocks.')
     ap.add_argument('--no-multi', action='store_true',
                     help='Disable multi-brush recognition (stairs/hollow). Faster on large maps.')
+    ap.add_argument('--legacy-emit', action='store_true',
+                    help='Emit old bevel()/clip() syntax instead of unified chamfer() syntax.')
     args = ap.parse_args()
 
     text = convert_file(
         args.input, args.output,
         phase=args.phase, no_shortcuts=args.no_shortcuts, no_box=args.no_box,
-        no_multi=args.no_multi,
+        no_multi=args.no_multi, legacy_emit=args.legacy_emit,
     )
     if not args.output:
         sys.stdout.write(text)
