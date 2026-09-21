@@ -1,0 +1,7 @@
+// Test: rotbox_z_n30
+mapversion = "1"
+grid = "1"
+
+brush "test" {
+    box((-64 -8 0) (64 8 128), "dev/dev_measurewall01a", angle=(0 0 -30))
+}

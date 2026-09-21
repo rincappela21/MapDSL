@@ -1,0 +1,8 @@
+// Test: wedge_triangulated
+mapversion = "1"
+grid = "1"
+
+brush "w" {
+    wedge((0 0 0) (256 256 128), "n")
+    mat = "dev/dev_measurewall01a"
+}

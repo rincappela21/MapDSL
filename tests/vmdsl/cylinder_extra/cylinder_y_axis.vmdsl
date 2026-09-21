@@ -1,0 +1,8 @@
+// Test: cylinder_y_axis
+mapversion = "1"
+grid = "1"
+
+brush "c" {
+    cylinder((128 128 0), 64, 256, 12, "y")
+    mat = "dev/dev_measurewall01a"
+}

@@ -742,6 +742,16 @@ class Parser:
                 return []
             return result
 
+        # box() with optional angle= kwarg
+        if helper_name == 'box':
+            args, kwargs = self._parse_box_args()
+            if helper_name not in brush_helpers.HELPERS:
+                self.error(f"unknown brush helper: {helper_name}")
+            resolved_args = [self._resolve_ref(a) for a in args]
+            fn = brush_helpers.HELPERS[helper_name]
+            result = fn(*resolved_args, **kwargs)
+            return result
+
         args = self._parse_helper_args()
 
         # Call the appropriate helper function
@@ -840,6 +850,116 @@ class Parser:
 
         self.expect(TokenType.RPAREN)
         return args
+
+    def _parse_stairs_args(self) -> tuple:
+        """Parse stairs() arguments with optional step_depth= kwarg.
+
+        Syntax: stairs(width, height, count, "dir", "mat", step_depth=N)
+        Returns (args, kwargs) where args is [width, height, count, direction, ...]
+        and kwargs is {'step_depth': float, 'material': str}.
+        """
+        args = []
+        kwargs = {}
+        while self.peek().type != TokenType.RPAREN and self.peek().type != TokenType.EOF:
+            t = self.peek()
+
+            if t.type == TokenType.NUMBER:
+                args.append(float(self.advance().value))
+            elif t.type == TokenType.STRING:
+                args.append(self.advance().value)
+            elif t.type == TokenType.IDENT:
+                val = t.value
+                if val == 'ref':
+                    self.advance()
+                    self.expect(TokenType.LPAREN)
+                    ref_name = self.expect(TokenType.STRING).value
+                    self.expect(TokenType.RPAREN)
+                    args.append(_BrushRef(ref_name))
+                elif val in ('step_depth', 'material'):
+                    # Kwarg: consume the name, '=', and the value
+                    self.advance()
+                    if self.peek().type == TokenType.EQUALS:
+                        self.advance()
+                    if self.peek().type == TokenType.NUMBER:
+                        kwargs[val] = float(self.advance().value)
+                    elif self.peek().type == TokenType.STRING:
+                        kwargs[val] = self.advance().value
+                    else:
+                        self.advance()
+                else:
+                    self.advance()
+                    args.append(val)
+            else:
+                self.advance()
+
+            if self.peek().type == TokenType.COMMA:
+                self.advance()
+
+        self.expect(TokenType.RPAREN)
+        return args, kwargs
+
+    def _parse_box_args(self) -> tuple:
+        """Parse box() arguments with optional angle= kwarg.
+
+        Syntax: box((min) (max), "mat", angle=(rx ry rz))
+        Returns (args, kwargs) where args is [min_coord, max_coord, ...]
+        and kwargs is {'angle': (rx, ry, rz), 'material': str}.
+
+        Reuses the chamfer kwarg parsing approach.
+        """
+        args = []
+        kwargs = {}
+        from ast_nodes import Coord
+        while self.peek().type != TokenType.RPAREN and self.peek().type != TokenType.EOF:
+            t = self.peek()
+
+            if t.type == TokenType.LPAREN:
+                coord = self._parse_coord_with_arith()
+                args.append(coord)
+            elif t.type == TokenType.NUMBER:
+                args.append(float(self.advance().value))
+            elif t.type == TokenType.STRING:
+                args.append(self.advance().value)
+            elif t.type == TokenType.IDENT:
+                val = t.value
+                if val == 'ref':
+                    self.advance()
+                    self.expect(TokenType.LPAREN)
+                    ref_name = self.expect(TokenType.STRING).value
+                    self.expect(TokenType.RPAREN)
+                    args.append(_BrushRef(ref_name))
+                elif val in ('angle', 'material'):
+                    # Kwarg: consume the name, '=', and the value
+                    self.advance()  # consume the kwarg name
+                    if self.peek().type == TokenType.EQUALS:
+                        self.advance()  # consume '='
+                    # Parse the value
+                    if self.peek().type == TokenType.NUMBER:
+                        # angle might be a single number or a coord tuple
+                        # For angle=(rx ry rz), the lexer produces LPAREN NUMBER ... RPAREN
+                        # but we're at NUMBER, so this might be a single-number kwarg
+                        kwargs[val] = float(self.advance().value)
+                    elif self.peek().type == TokenType.LPAREN:
+                        # Parse as coord tuple: (rx ry rz)
+                        coord = self._parse_coord_with_arith()
+                        kwargs[val] = coord
+                    elif self.peek().type == TokenType.STRING:
+                        kwargs[val] = self.advance().value
+                    elif self.peek().type == TokenType.IDENT:
+                        kwargs[val] = self.advance().value
+                    else:
+                        self.advance()  # skip unknown
+                else:
+                    self.advance()
+                    args.append(val)
+            else:
+                self.advance()
+
+            if self.peek().type == TokenType.COMMA:
+                self.advance()
+
+        self.expect(TokenType.RPAREN)
+        return args, kwargs
 
     def _parse_chamfer_args(self) -> tuple:
         """Parse chamfer() arguments with optional kwargs (angle=, keep=, material=).
@@ -1098,6 +1218,25 @@ class Parser:
                         if brush is not None:
                             brush.helper_params['_csg_consumed'] = True
             # Return as list[Brush]
+            if isinstance(result, list) and result and isinstance(result[0], Brush):
+                return result
+            elif isinstance(result, list) and result and isinstance(result[0], Side):
+                return [Brush(sides=result)]
+            elif isinstance(result, Brush):
+                return [result]
+            elif isinstance(result, list) and not result:
+                return []
+            else:
+                return [result] if result is not None else []
+
+        # stairs() with optional step_depth= kwarg
+        if helper_name == 'stairs':
+            args, kwargs = self._parse_stairs_args()
+            if helper_name not in brush_helpers.HELPERS:
+                self.error(f"unknown helper: {helper_name}")
+            resolved_args = [self._resolve_ref(a) for a in args]
+            fn = brush_helpers.HELPERS[helper_name]
+            result = fn(*resolved_args, **kwargs)
             if isinstance(result, list) and result and isinstance(result[0], Brush):
                 return result
             elif isinstance(result, list) and result and isinstance(result[0], Side):

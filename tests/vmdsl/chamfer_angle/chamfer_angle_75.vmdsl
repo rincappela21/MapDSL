@@ -1,0 +1,7 @@
+// Test: chamfer_angle_75
+mapversion = "1"
+grid = "1"
+
+brush "test" {
+    chamfer((128 128 32) (384 384 224), "top+north", 32, "tools/toolsnodraw", angle=75)
+}

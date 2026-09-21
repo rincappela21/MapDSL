@@ -1,0 +1,10 @@
+// Test: interact_multi_rotbox
+mapversion = "1"
+grid = "1"
+
+brush "a" {
+    box((-64 -8 0) (64 8 128), "dev/dev_measurewall01a", angle=(0 0 30))
+}
+brush "b" {
+    box((64 -8 0) (192 8 128), "dev/dev_measurewall01a", angle=(0 0 -30))
+}

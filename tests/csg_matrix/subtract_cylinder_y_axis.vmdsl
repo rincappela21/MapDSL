@@ -1,0 +1,14 @@
+// Test: subtract_cylinder_y_axis
+// y-axis cylinder cutter
+mapversion = "1"
+grid = "1"
+
+brush "parent" {
+    box((0 0 0) (512 512 256))
+    mat = "dev/dev_measurewall01a"
+}
+brush "cut1" {
+    cylinder((256 128 128) 96 256 12 "y")
+    mat = "tools/toolsnodraw"
+}
+subtract(ref("parent"), ref("cut1"))

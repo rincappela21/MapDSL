@@ -66,16 +66,90 @@ def make_box_sides(x1, y1, z1, x2, y2, z2, material="concrete/concretefloor023a"
 
 # ─── Box ──────────────────────────────────────────────────────────────────────
 
-def box(min_coord: Coord, max_coord: Coord, material="concrete/concretefloor023a") -> list[Side]:
-    """Create a 6-sided axis-aligned box.
+def box(min_coord: Coord, max_coord: Coord, material="concrete/concretefloor023a",
+        angle: tuple = None) -> list[Side]:
+    """Create a 6-sided box, optionally rotated.
 
-    Usage: box((-256 -256 0), (256 256 192))
+    Usage:
+        box((-256 -256 0), (256 256 192))                               # axis-aligned
+        box((-256 -256 0), (256 256 192), "dev/wall", angle=(0 0 45)) # 45° around Z
+
+    When angle is provided, the box is rotated around its CENTER by the
+    given Euler angles (rx, ry, rz) in degrees. Rotation order is ZYX
+    (i.e., Rz @ Ry @ Rx — first X, then Y, then Z).
+
+    This subsumes angled_wall() — a single-axis rotation is just
+    angle=(0, 0, angle) for Z-axis rotation, etc.
     """
-    return make_box_sides(
-        min_coord.x, min_coord.y, min_coord.z,
-        max_coord.x, max_coord.y, max_coord.z,
-        material,
-    )
+    if angle is None or angle == (0, 0, 0) or angle == (0.0, 0.0, 0.0):
+        # Axis-aligned — use fast path
+        return make_box_sides(
+            min_coord.x, min_coord.y, min_coord.z,
+            max_coord.x, max_coord.y, max_coord.z,
+            material,
+        )
+
+    # Rotated box — compute 8 corners, apply rotation, build convex hull
+    import math
+    import numpy as _np
+    from scipy.spatial import ConvexHull
+
+    # Unrotated corners (relative to center)
+    x1, y1, z1 = min_coord.x, min_coord.y, min_coord.z
+    x2, y2, z2 = max_coord.x, max_coord.y, max_coord.z
+    cx = (x1 + x2) / 2
+    cy = (y1 + y2) / 2
+    cz = (z1 + z2) / 2
+    corners = [
+        (x1 - cx, y1 - cy, z1 - cz), (x2 - cx, y1 - cy, z1 - cz),
+        (x2 - cx, y2 - cy, z1 - cz), (x1 - cx, y2 - cy, z1 - cz),
+        (x1 - cx, y1 - cy, z2 - cz), (x2 - cx, y1 - cy, z2 - cz),
+        (x2 - cx, y2 - cy, z2 - cz), (x1 - cx, y2 - cy, z2 - cz),
+    ]
+
+    # Parse angle — can be a Coord, a tuple, or a list
+    if hasattr(angle, 'x'):
+        rx_deg, ry_deg, rz_deg = angle.x, angle.y, angle.z
+    else:
+        rx_deg, ry_deg, rz_deg = angle[0], angle[1], angle[2]
+
+    # Build rotation matrix R = Rz(rz) @ Ry(ry) @ Rx(rx)
+    rx = math.radians(rx_deg)
+    ry = math.radians(ry_deg)
+    rz = math.radians(rz_deg)
+    cx_r, sx_r = math.cos(rx), math.sin(rx)
+    cy_r, sy_r = math.cos(ry), math.sin(ry)
+    cz_r, sz_r = math.cos(rz), math.sin(rz)
+
+    # R = Rz @ Ry @ Rx
+    R = _np.array([
+        [cz_r * cy_r, cz_r * sy_r * sx_r - sz_r * cx_r, cz_r * sy_r * cx_r + sz_r * sx_r],
+        [sz_r * cy_r, sz_r * sy_r * sx_r + cz_r * cx_r, sz_r * sy_r * cx_r - cz_r * sx_r],
+        [-sy_r,       cy_r * sx_r,                      cy_r * cx_r],
+    ])
+
+    # Rotate corners and translate to center
+    rotated = []
+    for x, y, z in corners:
+        v = _np.array([x, y, z])
+        rv = R @ v
+        rotated.append((cx + rv[0], cy + rv[1], cz + rv[2]))
+
+    # Build convex hull → triangulated faces
+    pts = _np.array(rotated, dtype=float)
+    hull = ConvexHull(pts)
+    sides = []
+    for simplex in hull.simplices:
+        v0 = pts[simplex[0]]
+        v1 = pts[simplex[1]]
+        v2 = pts[simplex[2]]
+        sides.append(make_side(
+            v0[0], v0[1], v0[2],
+            v2[0], v2[1], v2[2],
+            v1[0], v1[1], v1[2],
+            material,
+        ))
+    return sides
 
 
 # ─── Skybox helper ────────────────────────────────────────────────────────────
@@ -301,20 +375,34 @@ def cylinder(center: Coord, radius: float, height: float, segments: int = 8,
 # ─── Stairs ──────────────────────────────────────────────────────────────────
 
 def stairs(width: float, height: float, count: int, direction: str = "n",
-            material="concrete/concretefloor023a") -> list[Brush]:
+            material="concrete/concretefloor023a",
+            step_depth: float = None) -> list[Brush]:
     """Generate a staircase as a list of Brush objects (one per step).
 
     Each step is a wedge that rises by height/count.
     direction: 'n' (+Y), 's' (-Y), 'e' (+X), 'w' (-X)
 
+    Args:
+        width: the width of the staircase (perpendicular to step direction).
+        height: total rise of the staircase.
+        count: number of steps.
+        direction: 'n', 's', 'e', or 'w'.
+        material: material for all sides.
+        step_depth: depth of each step (along the step direction).
+            If None (default), step_depth = width / count (backwards compatible).
+            If provided, allows arbitrary width/depth ratios (e.g., a wide
+            staircase with shallow steps, or a narrow staircase with deep steps).
+
     Returns a list of Brush objects (each with sides).
 
-    Side tagging (§14.5 helper-aliases):
-      - Top face (+Z) tagged as "treads" → stairs1.treads resolves to these
-      - Front face (ascending direction) tagged as "risers" → stairs1.risers
-      - Left/right cap faces tagged as "sides" → stairs1.sides
+    Usage:
+        stairs(128, 128, 8, "n")                           # step_depth = 16
+        stairs(128, 128, 8, "n", step_depth=8)              # shallow steps
+        stairs(128, 128, 8, "n", step_depth=32)             # deep steps
+        stairs(40, 40, 5, "n", step_depth=16)               # width ≠ step_depth * count
     """
-    step_depth = width / count
+    if step_depth is None:
+        step_depth = width / count
     step_height = height / count
     brushes = []
 
@@ -1283,11 +1371,11 @@ def hull_brushes(a: Brush, b: Brush) -> Brush:
 
 def angled_wall(center, dimensions, angle: float = 0, axis: str = "z",
                 material="concrete/concretewall001a") -> list[Side]:
-    """Create a rotated box (wall) centered at `center`.
+    """Deprecated: use box((min) (max), "mat", angle=(rx ry rz)) instead.
 
-    A generalization of box() that allows arbitrary rotation. The box is
-    defined by its center, dimensions (full size, not half), and a rotation
-    angle around the given axis.
+    Creates a rotated box centered at `center`. Now a thin wrapper around
+    box() with the angle parameter. The center+dims+angle+axis form is
+    converted to min+max+angle internally.
 
     Args:
         center: Coord — the center of the box.
@@ -1296,58 +1384,31 @@ def angled_wall(center, dimensions, angle: float = 0, axis: str = "z",
         axis: 'x', 'y', or 'z' (default 'z' — rotate in the XY plane).
         material: material for all sides.
 
-    Usage:
+    Usage (deprecated):
         angled_wall((0 0 64), (256 16 128), 45, "z")
+    Usage (preferred):
+        box((-128 -8 0) (128 8 128), "mat", angle=(0 0 45))
     """
-    w, d, h = dimensions.x / 2, dimensions.y / 2, dimensions.z / 2
-    cx, cy, cz = center.x, center.y, center.z
-
-    corners = [
-        (-w, -d, -h), ( w, -d, -h), ( w,  d, -h), (-w,  d, -h),
-        (-w, -d,  h), ( w, -d,  h), ( w,  d,  h), (-w,  d,  h),
-    ]
-
-    if angle != 0:
-        rad = math.radians(angle)
-        cos_a, sin_a = math.cos(rad), math.sin(rad)
-        rotated = []
-        for x, y, z in corners:
-            if axis == "z":
-                rx = x * cos_a - y * sin_a
-                ry = x * sin_a + y * cos_a
-                rz = z
-            elif axis == "x":
-                rx = x
-                ry = y * cos_a - z * sin_a
-                rz = y * sin_a + z * cos_a
-            elif axis == "y":
-                rx = z * sin_a + x * cos_a
-                ry = y
-                rz = z * cos_a - x * sin_a
-            else:
-                raise ValueError(f"unknown axis: {axis}")
-            rotated.append((rx, ry, rz))
-        corners = rotated
-
-    verts = [(cx + x, cy + y, cz + z) for x, y, z in corners]
-
-    import numpy as _np
-    from scipy.spatial import ConvexHull
-    pts = _np.array(verts, dtype=float)
-    hull = ConvexHull(pts)
-
-    sides = []
-    for simplex in hull.simplices:
-        v0 = pts[simplex[0]]
-        v1 = pts[simplex[1]]
-        v2 = pts[simplex[2]]
-        sides.append(make_side(
-            v0[0], v0[1], v0[2],
-            v2[0], v2[1], v2[2],
-            v1[0], v1[1], v1[2],
-            material,
-        ))
-    return sides
+    import warnings
+    warnings.warn(
+        'angled_wall() is deprecated; use box((min) (max), "mat", angle=(rx ry rz))',
+        DeprecationWarning, stacklevel=2,
+    )
+    from ast_nodes import Coord
+    # Convert center+dims to min+max
+    w2 = dimensions.x / 2
+    d2 = dimensions.y / 2
+    h2 = dimensions.z / 2
+    min_coord = Coord(center.x - w2, center.y - d2, center.z - h2)
+    max_coord = Coord(center.x + w2, center.y + d2, center.z + h2)
+    # Convert single axis+angle to angle tuple (rx, ry, rz)
+    if axis == "x":
+        angle_tuple = (angle, 0.0, 0.0)
+    elif axis == "y":
+        angle_tuple = (0.0, angle, 0.0)
+    else:  # "z"
+        angle_tuple = (0.0, 0.0, angle)
+    return box(min_coord, max_coord, material, angle=angle_tuple)
 
 
 def _triangulate_polygon_2d(pts_2d: list) -> list:
@@ -1944,14 +2005,34 @@ def _bevel_impl(min_coord, max_coord, edge: str, amount: float = 16.0,
     add_face(edge_axis, ea_lo, f1[0], axis_bounds[f1[0]][0], axis_bounds[f1[0]][1], f2[0], axis_bounds[f2[0]][0], axis_bounds[f2[0]][1])
     # Face 6: edge_axis face 2 (unchanged)
     add_face(edge_axis, ea_hi, f1[0], axis_bounds[f1[0]][0], axis_bounds[f1[0]][1], f2[0], axis_bounds[f2[0]][0], axis_bounds[f2[0]][1])
-    # Face 7: CHAMFER face — the new 45° face
-    # Connects c1_shifted, c2_shifted, c2, c1
-    # But in terms of the face: fixed on edge_axis (varies), f1 at shifted_val, f2 at shifted_val
-    # Actually the chamfer face is: edge_axis varies from ea_lo to ea_hi,
-    # f1 goes from f1_shifted_val to f1_val, f2 goes from f2_shifted_val to f2_val
-    # But that's not a simple axis-aligned face.
-    # The chamfer face is a QUAD with vertices: c1_shifted, c2_shifted, c2, c1
-    add_quad(c1_shifted, c2_shifted, c2, c1)
+    # Face 7: CHAMFER face — the new 45° face.
+    #
+    # The chamfer face connects SINGLY-shifted corners:
+    #   - 2 corners on f1's face (at f1_val, with f2 shifted by amount)
+    #   - 2 corners on f2's face (at f2_val, with f1 shifted by amount)
+    #
+    # The OLD code used doubly-shifted corners (c1_shifted, c2_shifted) which
+    # land at the OPPOSITE corner of the box — producing a chamfer face on
+    # the WRONG corner. The singly-shifted approach places the chamfer face
+    # correctly at the specified corner.
+    ea_i = {'x': 0, 'y': 1, 'z': 2}[edge_axis]
+    f1_i = {'x': 0, 'y': 1, 'z': 2}[f1[0]]
+    f2_i = {'x': 0, 'y': 1, 'z': 2}[f2[0]]
+
+    def chamfer_corner(ea_val, face_axis, face_val, other_val):
+        p = [0.0, 0.0, 0.0]
+        p[ea_i] = ea_val
+        p[face_axis] = face_val
+        other_i = 3 - ea_i - face_axis
+        p[other_i] = other_val
+        return tuple(p)
+
+    ca1 = chamfer_corner(ea_lo, f1_i, f1_val, f2_shifted_val)
+    ca2 = chamfer_corner(ea_hi, f1_i, f1_val, f2_shifted_val)
+    cb1 = chamfer_corner(ea_hi, f2_i, f2_val, f1_shifted_val)
+    cb2 = chamfer_corner(ea_lo, f2_i, f2_val, f1_shifted_val)
+
+    add_quad(ca1, ca2, cb1, cb2)
 
     return sides
 

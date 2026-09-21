@@ -1,0 +1,18 @@
+// Test: subtract_multi_cylinder_2_one_sub
+// two cylinders subtracted together in one subtract call
+mapversion = "1"
+grid = "1"
+
+brush "parent" {
+    box((0 0 0) (512 512 256))
+    mat = "dev/dev_measurewall01a"
+}
+brush "cut1" {
+    cylinder((160 160 0) 64 256 12 "z")
+    mat = "tools/toolsnodraw"
+}
+brush "cut2" {
+    cylinder((352 352 0) 64 256 12 "z")
+    mat = "tools/toolsnodraw"
+}
+subtract(ref("parent"), [ref("cut1") ref("cut2")])

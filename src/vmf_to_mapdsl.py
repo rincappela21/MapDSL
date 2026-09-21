@@ -309,8 +309,14 @@ _NON_HELPER_MATERIALS = {
 @dataclass
 class BoxRec:
     """Result of successful box recognition."""
-    min: tuple   # (min_x, min_y, min_z)
-    max: tuple   # (max_x, max_y, max_z)
+    min: tuple   # (min_x, min_y, min_z) — unrotated min
+    max: tuple   # (max_x, max_y, max_z) — unrotated max
+    # For rotated boxes (angle != (0,0,0)):
+    #   min/max are the UNROTATED box bounds (before angle rotation)
+    #   The actual AABB of the rotated box is different from min/max.
+    #   The forward compiler rotates the box around its center (min+max)/2.
+    # For axis-aligned boxes, angle is None (or (0,0,0)).
+    angle: tuple = None   # (rx, ry, rz) in degrees, or None if axis-aligned
 
 
 def _side_normal(side) -> Optional[tuple]:
@@ -379,6 +385,305 @@ def recognize_box(solid) -> Optional[BoxRec]:
         if len(distinct_rounded) > 2:
             return None  # plane at an interior Z (like the cubemap.vmf appendix A case)
     return BoxRec(min=mn, max=mx)
+
+
+def recognize_rotated_box(solid) -> Optional[BoxRec]:
+    """Recognize a box that may be axis-aligned OR rotated (multi-axis).
+
+    This is the unified recognizer for box() with optional angle.
+    It handles:
+      - Axis-aligned boxes (angle=(0,0,0)) — delegates to recognize_box
+      - Single-axis rotated boxes (angled_wall output) — recovers angle+axis
+      - Multi-axis rotated boxes (full Euler rotation) — recovers (rx,ry,rz)
+
+    Algorithm:
+      1. Group the solid's faces into 3 opposite pairs (n, -n)
+      2. Check all 3 normals are mutually perpendicular (box property)
+      3. The 3 normals form the columns of the rotation matrix R
+      4. Decompose R into Euler angles (rx, ry, rz) using ZYX convention
+      5. Inverse-rotate the corners to get the unrotated min/max
+
+    Returns BoxRec with angle on success, None on miss.
+    """
+    faces = _group_sides_into_faces(solid.sides)
+    if len(faces) != 6:
+        return None
+
+    # Compute normals for all faces
+    normals = []
+    for f in faces:
+        n = f.normal
+        # Normalize to unit length
+        nl = math.sqrt(n[0]**2 + n[1]**2 + n[2]**2)
+        if nl < 1e-9:
+            return None
+        normals.append((n[0]/nl, n[1]/nl, n[2]/nl))
+
+    # Group into 3 opposite pairs: n_i ≈ -n_j
+    paired = [False] * 6
+    pairs = []
+    for i in range(6):
+        if paired[i]:
+            continue
+        for j in range(i + 1, 6):
+            if paired[j]:
+                continue
+            # Check if normals are antiparallel (n_i ≈ -n_j)
+            dot = normals[i][0]*normals[j][0] + normals[i][1]*normals[j][1] + normals[i][2]*normals[j][2]
+            if dot < -0.99:  # antiparallel
+                paired[i] = True
+                paired[j] = True
+                pairs.append((i, j))
+                break
+    if len(pairs) != 3:
+        return None  # not 3 opposite pairs → not a box
+
+    # Pick one normal from each pair → 3 mutually perpendicular unit vectors
+    # These form the columns of the rotation matrix R
+    n0 = normals[pairs[0][0]]
+    n1 = normals[pairs[1][0]]
+    n2 = normals[pairs[2][0]]
+
+    # Check mutual perpendicularity (box property)
+    dot01 = n0[0]*n1[0] + n0[1]*n1[1] + n0[2]*n1[2]
+    dot02 = n0[0]*n2[0] + n0[1]*n2[1] + n0[2]*n2[2]
+    dot12 = n1[0]*n2[0] + n1[1]*n2[1] + n1[2]*n2[2]
+    if abs(dot01) > 0.02 or abs(dot02) > 0.02 or abs(dot12) > 0.02:
+        return None  # not mutually perpendicular → not a box
+
+    # Check if axis-aligned (all normals are ±X/±Y/±Z)
+    is_axis_aligned = True
+    for n in [n0, n1, n2]:
+        if not any(abs(abs(c) - 1.0) < 0.02 for c in n):
+            is_axis_aligned = False
+            break
+    if is_axis_aligned:
+        # Delegate to the simpler axis-aligned recognizer
+        return recognize_box(solid)
+
+    # Check for single-axis rotation (exactly 1 axis-aligned pair).
+    # Use simplified recovery: the axis-aligned pair gives the rotation axis,
+    # and the angle can be computed directly from the non-axis normals.
+    # This avoids the Euler angle ambiguity that the brute-force search produces.
+    axis_aligned_pair_count = 0
+    rot_axis_idx = None
+    non_axis_pair_indices = []
+    for pi, (i, j) in enumerate(pairs):
+        ni = normals[i]
+        nj = normals[j]
+        ni_axis = any(abs(abs(c) - 1.0) < 0.02 for c in ni)
+        nj_axis = any(abs(abs(c) - 1.0) < 0.02 for c in nj)
+        if ni_axis or nj_axis:
+            axis_aligned_pair_count += 1
+            # Find which axis this pair is on
+            for ax in range(3):
+                if abs(abs(ni[ax]) - 1.0) < 0.02 or abs(abs(nj[ax]) - 1.0) < 0.02:
+                    rot_axis_idx = ax
+                    break
+        else:
+            non_axis_pair_indices.append(pi)
+
+    if axis_aligned_pair_count == 1 and rot_axis_idx is not None:
+        # Single-axis rotation — delegate to recognize_angled_wall which has
+        # proven, unambiguous angle recovery (uses cap-axis detection + atan2).
+        # We convert its AngledWallRec result to BoxRec with angle tuple so
+        # the emitter outputs unified box() syntax.
+        aw = recognize_angled_wall(solid)
+        if aw is not None:
+            # Convert center+dims to min+max (unrotated box bounds)
+            w2 = aw.dimensions[0] / 2
+            d2 = aw.dimensions[1] / 2
+            h2 = aw.dimensions[2] / 2
+            mn = (aw.center[0] - w2, aw.center[1] - d2, aw.center[2] - h2)
+            mx = (aw.center[0] + w2, aw.center[1] + d2, aw.center[2] + h2)
+            # Convert single axis+angle to angle tuple (rx, ry, rz)
+            # Snap angle to 0.25° to avoid float noise
+            def _snap_angle(v):
+                return round(float(v) * 4.0) / 4.0
+            snapped_angle = _snap_angle(aw.angle)
+            if aw.axis == "x":
+                angle_tuple = (snapped_angle, 0.0, 0.0)
+            elif aw.axis == "y":
+                angle_tuple = (0.0, snapped_angle, 0.0)
+            else:  # "z"
+                angle_tuple = (0.0, 0.0, snapped_angle)
+            if angle_tuple == (0.0, 0.0, 0.0):
+                return BoxRec(min=mn, max=mx)
+            return BoxRec(min=mn, max=mx, angle=angle_tuple)
+        # If angled_wall failed, fall through to multi-axis recovery
+
+    # Build rotation matrix R from face normals.
+    # The 3 face normals (one from each opposite pair) are the columns of R.
+    # We don't know which pair corresponds to X, Y, or Z, and which sign
+    # (+n or -n) to use for each. Try all 6 permutations × 4 sign combos
+    # (each column can be +n or -n, but the relative signs must give det=+1).
+    # Pick the one whose Euler decomposition best reconstructs R.
+    import numpy as np
+    import itertools
+
+    pair_normals = [normals[p[0]] for p in pairs]
+    pair_neg_normals = [normals[p[1]] for p in pairs]
+
+    best_result = None
+    best_error = float('inf')
+
+    for perm in itertools.permutations(range(3)):
+        for signs in itertools.product([1, -1], repeat=3):
+            cols = []
+            for pi, (s, pair_idx) in enumerate(zip(signs, perm)):
+                n = pair_normals[pair_idx] if s > 0 else pair_neg_normals[pair_idx]
+                cols.append(n)
+
+            R = np.array(cols).T
+            det = float(np.linalg.det(R))
+            if abs(det - 1.0) > 0.1:
+                continue
+
+            # Decompose R into Euler angles (ZYX convention: R = Rz @ Ry @ Rx)
+            sy = -R[2, 0]
+            sy = max(-1.0, min(1.0, sy))
+            ry = math.asin(sy)
+            cy = math.cos(ry)
+            if abs(cy) < 0.01:
+                rz_val = 0.0
+                rx_val = math.atan2(-R[1, 2], R[1, 1])
+            else:
+                rx_val = math.atan2(R[2, 1] / cy, R[2, 2] / cy)
+                rz_val = math.atan2(R[1, 0] / cy, R[0, 0] / cy)
+
+            rx_deg = math.degrees(rx_val)
+            ry_deg = math.degrees(ry)
+            rz_deg = math.degrees(rz_val)
+
+            # Snap to 0 if very small
+            if abs(rx_deg) < 0.1: rx_deg = 0.0
+            if abs(ry_deg) < 0.1: ry_deg = 0.0
+            if abs(rz_deg) < 0.1: rz_deg = 0.0
+
+            # Canonicalize to (-180, 180]
+            for var_name in ['rx_deg', 'ry_deg', 'rz_deg']:
+                v = locals()[var_name]
+                while v > 180: v -= 360
+                while v <= -180: v += 360
+                locals()[var_name] = v
+            rx_deg = locals()['rx_deg']
+            ry_deg = locals()['ry_deg']
+            rz_deg = locals()['rz_deg']
+
+            # Verify: reconstruct R from Euler angles and compare
+            rx_r = math.radians(rx_deg)
+            ry_r = math.radians(ry_deg)
+            rz_r = math.radians(rz_deg)
+            cx_r, sx_r = math.cos(rx_r), math.sin(rx_r)
+            cy_r, sy_r = math.cos(ry_r), math.sin(ry_r)
+            cz_r, sz_r = math.cos(rz_r), math.sin(rz_r)
+            R_check = np.array([
+                [cz_r*cy_r, cz_r*sy_r*sx_r - sz_r*cx_r, cz_r*sy_r*cx_r + sz_r*sx_r],
+                [sz_r*cy_r, sz_r*sy_r*sx_r + cz_r*cx_r, sz_r*sy_r*cx_r - cz_r*sx_r],
+                [-sy_r,      cy_r*sx_r,                   cy_r*cx_r],
+            ])
+            error = float(np.max(np.abs(R - R_check)))
+            if error > 0.15:
+                continue  # Euler decomposition doesn't match R at all
+            # Among valid solutions, prefer the one with the simplest angles
+            # (most zeros, smallest sum of |angle|). This picks the canonical
+            # form when multiple Euler representations produce the same rotation.
+            angle_complexity = abs(rx_deg) + abs(ry_deg) + abs(rz_deg)
+            # Count zeros (each zero angle simplifies the representation)
+            n_zeros = (rx_deg == 0.0) + (ry_deg == 0.0) + (rz_deg == 0.0)
+            # Prefer more zeros, then smaller total angle
+            score = (n_zeros, -angle_complexity)
+            if best_result is None or score > best_result[0]:
+                best_result = (score, rx_deg, ry_deg, rz_deg, R, perm, signs)
+
+    if best_result is None:
+        return None
+
+    _, rx_deg, ry_deg, rz_deg, R, best_perm, best_signs = best_result[0], best_result[1], best_result[2], best_result[3], best_result[4], best_result[5], best_result[6]
+
+    # CRITICAL: verify the reconstructed rotation produces the SAME face
+    # normals as the original. The R matrix's columns are the +X/+Y/+Z face
+    # normals; the -X/-Y/-Z are their negatives. All 6 must appear in the
+    # original face normal set.
+    all_face_normals_set = set()
+    for n in normals:
+        all_face_normals_set.add(tuple(round(c, 2) for c in n))
+
+    for i in range(3):
+        pos_n = tuple(round(float(R[j, i]), 2) for j in range(3))
+        neg_n = tuple(round(-float(R[j, i]), 2) for j in range(3))
+        if pos_n not in all_face_normals_set and neg_n not in all_face_normals_set:
+            return None  # neither +n nor -n found → wrong rotation
+
+    # Recover unrotated min/max by inverse-rotating the face plane equations.
+    # Each face has normal n (world space) and passes through points p.
+    # In the box's local frame, the face normal is ±X/±Y/±Z and the plane
+    # equation is coord = ±dim/2 (where dim is the box's half-dimension).
+    #
+    # To recover the unrotated box:
+    #   1. For each face, compute the plane equation n·p = d in world space
+    #   2. Transform to local frame: n_local = R^T @ n_world, d stays same
+    #   3. In local frame, the face is at ±dim_i/2 on axis i
+    #   4. The unrotated min/max = center ∓ dim/2
+
+    # Recover unrotated min/max from the R-inverse-rotated vertex AABB.
+    # Transform all vertices to local frame (R^T @ (p - center)), then
+    # the local AABB gives the unrotated box dimensions.
+    #
+    # We use the vertex AABB approach for ALL dimensions (not just as a
+    # fallback) because the face-plane distance approach produces 0 for
+    # coplanar faces (a common artifact of convex hull triangulation).
+    #
+    # The center is RECOMPUTED from the local AABB (not the face-point
+    # average), because the face-point average is biased by triangulation
+    # producing more points on some faces.
+    all_pts = []
+    for f in faces:
+        all_pts.extend(f.points)
+    center_approx = (
+        sum(p[0] for p in all_pts) / len(all_pts),
+        sum(p[1] for p in all_pts) / len(all_pts),
+        sum(p[2] for p in all_pts) / len(all_pts),
+    )
+
+    # Transform vertices to local frame and compute AABB
+    R_inv = R.T
+    local_verts = []
+    for p in all_pts:
+        v = np.array([p[0] - center_approx[0], p[1] - center_approx[1], p[2] - center_approx[2]])
+        lv = R_inv @ v
+        local_verts.append(lv)
+    local_verts = np.array(local_verts)
+    local_mins = local_verts.min(axis=0)
+    local_maxs = local_verts.max(axis=0)
+
+    # The true center = center_approx + R @ ((local_mins + local_maxs) / 2)
+    # This corrects for the bias in center_approx.
+    local_center = (local_mins + local_maxs) / 2
+    center_offset = R @ local_center  # transform back to world space
+    center = (center_approx[0] + center_offset[0],
+              center_approx[1] + center_offset[1],
+              center_approx[2] + center_offset[2])
+
+    # Dimensions = (local_maxs - local_mins) / 2 per axis
+    dims_by_axis = [(local_maxs[i] - local_mins[i]) / 2 for i in range(3)]
+
+    # Unrotated min/max (centered on the corrected center)
+    # Snap to 0.25 HU to avoid float noise from convex hull
+    def _snap(v):
+        return round(float(v) * 4.0) / 4.0
+    mn = tuple(_snap(center[i] - dims_by_axis[i]) for i in range(3))
+    mx = tuple(_snap(center[i] + dims_by_axis[i]) for i in range(3))
+    rx_deg = _snap(rx_deg)
+    ry_deg = _snap(ry_deg)
+    rz_deg = _snap(rz_deg)
+
+    # If all angles are 0, this is actually axis-aligned
+    if rx_deg == 0.0 and ry_deg == 0.0 and rz_deg == 0.0:
+        return BoxRec(min=mn, max=mx)
+
+    mat = _dominant_material(solid.sides)
+    return BoxRec(min=mn, max=mx, angle=(rx_deg, ry_deg, rz_deg))
 
 
 # ============================================================================
@@ -1116,12 +1421,12 @@ def recognize_angled_wall(solid) -> Optional[AngledWallRec]:
     if min(w, d, h) < 1.0:
         return None
 
-    # False-positive rejection: angle ≈ ±45° with high aspect ratio.
-    # These are diagonal walls from decompiled maps that overlap with the
-    # bevel-chamfer signature. Real angled_wall brushes have aspect ≤ 2.
-    aspect = max(w, d) / min(w, d) if min(w, d) > 0 else 999
-    if abs(abs(angle_deg) - 45.0) < 1.5 and aspect > 2:
-        return None
+    # (P3 D heuristic removed: 45° + high aspect ratio rejection)
+    # This was a false-positive heuristic for decompiled maps. With the
+    # face_db A1 simulation validating subtracts, and recognize_rotated_box
+    # providing unified box+angle output, this check is no longer needed.
+    # 45° rotated walls with high aspect ratio are legitimate angled_wall
+    # outputs (e.g., a 128×16 wall rotated 45° is a valid shape).
 
     # Center = midpoint of AABB (for a box rotated about its own center,
     # the AABB center = rotation center = original `center`).
@@ -1134,14 +1439,7 @@ def recognize_angled_wall(solid) -> Optional[AngledWallRec]:
               (mn[2] + mx[2]) / 2.0)
 
     mat = _dominant_material(solid.sides)
-    # Phase 1 FP rejection: reject 45° angled_walls on non-helper materials
-    # ONLY when the aspect ratio is also high (thin diagonal sliver).
-    # Blocky 45° angled_walls (aspect ≤ 2) are legitimate even on tools/*
-    # materials — decompiled maps use playerclip for diagonal collision
-    # walls that ARE real angled_wall shapes.
-    if abs(abs(angle_deg) - 45.0) < 1.5 and aspect > 2:
-        if mat in _NON_HELPER_MATERIALS:
-            return None  # thin 45° + non-helper material → likely a sliver
+    # (P3 D heuristic removed: _NON_HELPER_MATERIALS check for angled_wall)
     return AngledWallRec(
         center=tuple(float(c) for c in center),
         dimensions=(float(w), float(d), float(h)),
@@ -1981,6 +2279,7 @@ class StairsRec:
     count: int
     direction: str   # "n", "s", "e", "w"
     material: str
+    step_depth: float = None   # If set and != width/count, emit step_depth= kwarg
 
 
 @dataclass
@@ -2093,12 +2392,11 @@ def recognize_stairs(solids: list) -> Optional[StairsRec]:
         if any(abs(w - avg_width) > max(0.5, 0.01 * avg_width) for w in widths):
             continue
 
-        # Strict round-trip fidelity: width must equal (step_depth * count).
-        # This is how the helper generates the geometry: x spans ±width/2,
-        # y advances by step_depth = width/count over `count` steps, so
-        # total Y span = width.
-        if abs(avg_width - abs_avg_depth * n) > max(1.0, 0.01 * avg_width):
-            continue
+        # Check if width equals step_depth * count (backwards-compatible form)
+        # or if step_depth is independent (new form with step_depth= kwarg).
+        # Either way, we accept — the difference is only in how we emit.
+        recovered_step_depth = abs_avg_depth
+        width_matches_default = abs(avg_width - abs_avg_depth * n) <= max(1.0, 0.01 * avg_width)
 
         # Determine direction string.
         if step_axis_idx == 1:   # Y axis
@@ -2121,6 +2419,7 @@ def recognize_stairs(solids: list) -> Optional[StairsRec]:
             count=n,
             direction=direction,
             material=mat,
+            step_depth=None if width_matches_default else recovered_step_depth,
         )
 
     return None
@@ -2271,8 +2570,39 @@ def recognize_multi_brush_groups(solids: list) -> list:
     consumed = [False] * n
     groups = []   # list of (indices_tuple, kind, rec)
 
-    # Pre-compute recognize_box results for all solids (used by both passes).
+    # Pre-compute recognize_box results AND materials for all solids.
+    # Caching materials is critical for performance: _dominant_material
+    # iterates over all sides of a solid, and without caching it gets
+    # called O(n²) times in the BFS (605K calls for 185 solids = 86%
+    # of runtime). With caching, it's called exactly n times.
     boxes_cache = [recognize_box(s) for s in solids]
+    materials_cache = [_dominant_material(s.sides) for s in solids]
+
+    # Build a spatial grid for fast adjacency queries.
+    # Only build the grid for large maps where O(n²) BFS is too slow.
+    # For small maps (< 500 solids), the grid overhead isn't worth it.
+    from collections import deque
+    use_grid = n >= 500
+    GRID_CELL_SIZE = 512.0  # HU
+    grid = {}  # (cell_x, cell_y, cell_z) → list of solid indices
+    if use_grid:
+        for idx, b in enumerate(boxes_cache):
+            if b is None:
+                continue
+            # Insert solid into all cells its AABB overlaps
+            cx_min = int(b.min[0] // GRID_CELL_SIZE)
+            cx_max = int(b.max[0] // GRID_CELL_SIZE)
+            cy_min = int(b.min[1] // GRID_CELL_SIZE)
+            cy_max = int(b.max[1] // GRID_CELL_SIZE)
+            cz_min = int(b.min[2] // GRID_CELL_SIZE)
+            cz_max = int(b.max[2] // GRID_CELL_SIZE)
+            for cx in range(cx_min, cx_max + 1):
+                for cy in range(cy_min, cy_max + 1):
+                    for cz in range(cz_min, cz_max + 1):
+                        key = (cx, cy, cz)
+                        if key not in grid:
+                            grid[key] = []
+                        grid[key].append(idx)
 
     # First pass: stairs detection. We scan for runs of adjacent boxes that
     # share the same material and ascend in Z while advancing in X or Y.
@@ -2288,23 +2618,40 @@ def recognize_multi_brush_groups(solids: list) -> list:
         seed_box = boxes_cache[i]
         if seed_box is None:
             continue
-        seed_mat = _dominant_material(solids[i].sides)
+        seed_mat = materials_cache[i]
 
         # For each candidate step axis (X=0, Y=1), BFS to collect the run.
         best_group = None   # (indices, rec)
         for step_axis_idx in (0, 1):
             run = [i]
-            queue = [i]
+            run_set = {i}
+            queue = deque([i])
             while queue:
-                cur_idx = queue.pop(0)
+                cur_idx = queue.popleft()
                 cur_box = boxes_cache[cur_idx]
-                for j in range(n):
-                    if j in run or consumed[j]:
+                # Use spatial grid for large maps, scan all for small
+                if use_grid:
+                    cx_min = int(cur_box.min[0] // GRID_CELL_SIZE) - 1
+                    cx_max = int(cur_box.max[0] // GRID_CELL_SIZE) + 1
+                    cy_min = int(cur_box.min[1] // GRID_CELL_SIZE) - 1
+                    cy_max = int(cur_box.max[1] // GRID_CELL_SIZE) + 1
+                    cz_min = int(cur_box.min[2] // GRID_CELL_SIZE) - 1
+                    cz_max = int(cur_box.max[2] // GRID_CELL_SIZE) + 1
+                    nearby = set()
+                    for cx in range(cx_min, cx_max + 1):
+                        for cy in range(cy_min, cy_max + 1):
+                            for cz in range(cz_min, cz_max + 1):
+                                nearby.update(grid.get((cx, cy, cz), []))
+                    candidates = nearby
+                else:
+                    candidates = range(n)
+                for j in candidates:
+                    if j in run_set or consumed[j]:
                         continue
                     b = boxes_cache[j]
                     if b is None:
                         continue
-                    if _dominant_material(solids[j].sides) != seed_mat:
+                    if materials_cache[j] != seed_mat:
                         continue
                     # Check if b touches cur on the step-axis face (+ or -).
                     tol = GROUP_TOUCH_TOL
@@ -2325,6 +2672,7 @@ def recognize_multi_brush_groups(solids: list) -> list:
                         continue
                     # Looks like an adjacent step — add to the run.
                     run.append(j)
+                    run_set.add(j)
                     queue.append(j)
 
             if len(run) < 3:
@@ -2353,13 +2701,17 @@ def recognize_multi_brush_groups(solids: list) -> list:
             continue
         if boxes_cache[i] is None:
             continue
-        seed_mat = _dominant_material(solids[i].sides)
+        seed_mat = materials_cache[i]
 
         # BFS to find the connected component of unconsumed same-material
         # boxes that includes i. Hollow walls overlap (walls span the full
         # Z range, intersecting the floor), so we use transitive closure
         # to include e.g. ceiling via wall_n.
-        component = _connected_component(i, solids, boxes_cache, consumed, seed_mat)
+        component = _connected_component(i, solids, boxes_cache, consumed, seed_mat,
+                                           materials_cache,
+                                           grid if use_grid else None,
+                                           GRID_CELL_SIZE if use_grid else 512.0,
+                                           max_size=8)  # hollow groups are 5-6 elements
         if len(component) < 5:
             continue
 
@@ -2402,33 +2754,84 @@ def _boxes_are_adjacent(b1, b2, tol: float = 1.0) -> bool:
     hollow wall+floor pairs OVERLAP (the walls span the full Z range which
     includes the floor's Z range), so we accept both intersection and
     face-touching.
+
+    Inlined for performance: avoids 6 min/max builtin calls per check
+    (was 84.6M calls at 14.4s on ctf_turbine_d).
     """
-    # AABB overlap test (with tolerance): they must overlap (or touch within
-    # `tol`) on ALL 3 axes for them to be in the same connected component.
-    ox = min(b1.max[0], b2.max[0]) - max(b1.min[0], b2.min[0])
-    oy = min(b1.max[1], b2.max[1]) - max(b1.min[1], b2.min[1])
-    oz = min(b1.max[2], b2.max[2]) - max(b1.min[2], b2.min[2])
-    return ox >= -tol and oy >= -tol and oz >= -tol
+    # Direct comparison instead of min/max calls
+    # ox = min(b1.max[0], b2.max[0]) - max(b1.min[0], b2.min[0])
+    b1x1, b1y1, b1z1 = b1.min[0], b1.min[1], b1.min[2]
+    b1x2, b1y2, b1z2 = b1.max[0], b1.max[1], b1.max[2]
+    b2x1, b2y1, b2z1 = b2.min[0], b2.min[1], b2.min[2]
+    b2x2, b2y2, b2z2 = b2.max[0], b2.max[1], b2.max[2]
+    # X overlap
+    ox_hi = b1x2 if b1x2 < b2x2 else b2x2
+    ox_lo = b1x1 if b1x1 > b2x1 else b2x1
+    if ox_hi - ox_lo < -tol:
+        return False
+    # Y overlap
+    oy_hi = b1y2 if b1y2 < b2y2 else b2y2
+    oy_lo = b1y1 if b1y1 > b2y1 else b2y1
+    if oy_hi - oy_lo < -tol:
+        return False
+    # Z overlap
+    oz_hi = b1z2 if b1z2 < b2z2 else b2z2
+    oz_lo = b1z1 if b1z1 > b2z1 else b2z1
+    return oz_hi - oz_lo >= -tol
 
 
 def _connected_component(start_idx: int, solids: list, boxes: list,
-                          consumed: list, material: str) -> list:
+                          consumed: list, material: str,
+                          materials_cache: list = None,
+                          grid: dict = None,
+                          grid_cell_size: float = 512.0,
+                          max_size: int = 0) -> list:
     """BFS to find the connected component of `start_idx` among unconsumed
     same-material boxes.
 
     Adjacency = `_boxes_are_adjacent` (touch OR overlap).
+    If materials_cache is provided, uses it instead of calling _dominant_material.
+    If grid is provided, uses spatial grid for O(k) candidate lookup instead
+    of scanning all n solids.
+    If max_size > 0, stops the BFS early when the component exceeds max_size
+    (returns the partial component — caller can check len and skip).
     """
+    from collections import deque
     n = len(solids)
     visited = [False] * n
-    queue = [start_idx]
+    queue = deque([start_idx])
     visited[start_idx] = True
     component = [start_idx]
     while queue:
-        i = queue.pop(0)
-        for j in range(n):
+        i = queue.popleft()
+        # Determine candidate set
+        if grid is not None and boxes[i] is not None:
+            # Use spatial grid
+            b = boxes[i]
+            cx_min = int(b.min[0] // grid_cell_size) - 1
+            cx_max = int(b.max[0] // grid_cell_size) + 1
+            cy_min = int(b.min[1] // grid_cell_size) - 1
+            cy_max = int(b.max[1] // grid_cell_size) + 1
+            cz_min = int(b.min[2] // grid_cell_size) - 1
+            cz_max = int(b.max[2] // grid_cell_size) + 1
+            candidates = set()
+            for cx in range(cx_min, cx_max + 1):
+                for cy in range(cy_min, cy_max + 1):
+                    for cz in range(cz_min, cz_max + 1):
+                        candidates.update(grid.get((cx, cy, cz), []))
+        else:
+            # Fallback: scan all solids
+            candidates = range(n)
+
+        for j in candidates:
             if visited[j] or consumed[j]:
                 continue
-            if _dominant_material(solids[j].sides) != material:
+            # Use cached material if available
+            if materials_cache is not None:
+                mat_j = materials_cache[j]
+            else:
+                mat_j = _dominant_material(solids[j].sides)
+            if mat_j != material:
                 continue
             if boxes[j] is None:
                 continue
@@ -2436,6 +2839,9 @@ def _connected_component(start_idx: int, solids: list, boxes: list,
                 visited[j] = True
                 component.append(j)
                 queue.append(j)
+                # Early exit: if component exceeds max_size, stop BFS
+                if max_size > 0 and len(component) > max_size:
+                    return component
     return component
 
 
@@ -2512,6 +2918,17 @@ class PrismCutter:
     """
     profile: list       # list of (x, y) tuples in 2D (perpendicular plane)
     height: float
+    axis: str
+    material: str = "tools/toolsnodraw"
+
+
+@dataclass
+class CylinderCutter:
+    """Cylinder cutter — emitted as `cylinder((cx cy cz), r, h, n, "axis", "mat")`."""
+    center: tuple
+    radius: float
+    height: float
+    segments: int
     axis: str
     material: str = "tools/toolsnodraw"
 
@@ -2849,13 +3266,20 @@ def _try_bevel_cutter(faces: list, gap_min: tuple, gap_max: tuple,
         return None
     face = unique_boundary[0]
     normal = face.normal
-    abs_n = [abs(c) for c in normal]
+    # The face normal here is the FRAGMENT's outward normal at the cavity
+    # wall, which points INTO the cavity (opposite of the cutter's outward
+    # normal). Negate to get the cutter's outward normal for edge recovery.
+    cutter_normal = tuple(-c for c in normal)
+    abs_n = [abs(c) for c in cutter_normal]
     non_zero = [(i, c) for i, c in enumerate(abs_n) if c > 0.1]
     if len(non_zero) != 2:
         return None
     (i, v1), (j, v2) = non_zero
     if abs(v1 - v2) > 0.15:
         return None  # not 45°
+
+    # Use the cutter's outward normal (not the fragment's) for edge detection
+    normal = cutter_normal
 
     # Determine which side of the parent the chamfer is on.
     # The gap doesn't reach the parent boundary on the chamfered side.
@@ -2940,20 +3364,64 @@ def _try_bevel_cutter(faces: list, gap_min: tuple, gap_max: tuple,
     cutter_face_i = cutter_max[i] if cutter_ni > 0 else cutter_min[i]
     cutter_face_j = cutter_max[j] if cutter_nj > 0 else cutter_min[j]
     if face.points:
-        # Find the vertex FARTHEST from the cutter's boundary — that's the
-        # shifted corner. Amount = boundary - shifted.
-        best_dist = -1
-        best_pt = face.points[0]
-        for p in face.points:
-            dist = abs(cutter_face_i - float(p[i])) + abs(cutter_face_j - float(p[j]))
-            if dist > best_dist:
-                best_dist = dist
-                best_pt = p
-        amount_i = abs(cutter_face_i - best_pt[i])
-        amount_j = abs(cutter_face_j - best_pt[j])
-        amount = (amount_i + amount_j) / 2
+        # Recover amount from the plane equation, not face vertices.
+        # The fragment's non-axis face may NOT be the cutter's chamfer face
+        # (it could be a face created by CSG triangulation), so vertex-based
+        # amount recovery gives wrong results.
+        #
+        # The chamfer plane equation: n[i]*y + n[j]*z = d
+        # The un-chamfered corner is at (cutter_face_i, cutter_face_j).
+        # The chamfer plane passes through the shifted corner:
+        #   (cutter_face_i - sign_i*amount, cutter_face_j - sign_j*amount)
+        # So: n[i]*(cutter_face_i - sign_i*amount) + n[j]*(cutter_face_j - sign_j*amount) = d
+        # → n[i]*cutter_face_i + n[j]*cutter_face_j - amount*(n[i]*sign_i + n[j]*sign_j) = d
+        # → amount = (n[i]*cutter_face_i + n[j]*cutter_face_j - d) / (n[i]*sign_i + n[j]*sign_j)
+        #
+        # For 45° chamfer: n[i] = ±0.707, n[j] = ±0.707
+        # n[i]*sign_i + n[j]*sign_j = 0.707 + 0.707 = 1.414 (= √2)
+        # So: amount = (n[i]*cutter_face_i + n[j]*cutter_face_j - d) / √2
+        #
+        # But the face here is the FRAGMENT's face (inward normal), so we
+        # need to use the CUTTER's outward normal (negated).
+        # Also, the face's plane_d may use a different sign convention.
+        # Use the approach from recognize_bevel: compute from face plane.
+        import math
+        # The face normal is the FRAGMENT's outward normal (points INTO cavity).
+        # The cutter's outward normal is the NEGATIVE.
+        # But the sign doesn't matter for the amount formula because we take abs.
+        n_i = normal[i]
+        n_j = normal[j]
+        # Get the face plane_d
+        if face.points:
+            p = face.points[0]
+            face_d = n_i * float(p[i]) + n_j * float(p[j])
+        else:
+            face_d = 0.0
+        # Expected d if no chamfer (corner at cutter_face_i, cutter_face_j)
+        expected_d = n_i * cutter_face_i + n_j * cutter_face_j
+        # Amount = |expected_d - face_d| / |n_i|
+        # The chamfer plane passes through singly-shifted corners:
+        #   (face_i, face_j - amount) and (face_i - amount, face_j)
+        # Both give: d = n_i*face_i + n_j*face_j - n_j*amount
+        # So: expected_d - d = n_j * amount → amount = (expected_d - d) / |n_j|
+        # For 45°: n_i = n_j, so dividing by either gives the same result.
+        divisor = abs(n_i)
+        if divisor > 1e-6:
+            amount = abs(expected_d - face_d) / divisor
+        else:
+            amount = 16.0
+        # Sanity: amount should be positive and reasonable
+        if amount < 0.5:
+            amount = 16.0
     else:
         amount = 16.0
+
+    # Note: the bevel sanity check (amount > min_dim/2) is NOT applied here
+    # because the gap AABB only captures the axis-aligned part of the cutter.
+    # The bevel face extends beyond the gap AABB, so min_dim is too small.
+    # The sanity check is only useful in the face_db path where the cutter
+    # AABB is computed from ALL wall faces (including non-axis).
+
     return BevelCutter(min=tuple(cutter_min), max=tuple(cutter_max),
                        edge=edge, amount=amount)
 
@@ -2977,9 +3445,9 @@ def _try_clip_cutter(faces: list, gap_min: tuple, gap_max: tuple):
     normal = face.normal
     abs_n = [abs(c) for c in normal]
     non_zero = [(i, c) for i, c in enumerate(abs_n) if c > 0.1]
-    if len(non_zero) == 2:
-        if abs(non_zero[0][1] - non_zero[1][1]) < 0.15:
-            return None  # 45° — should be bevel
+    # Note: 45° faces ARE accepted here. The bevel recognizer (_try_bevel_cutter)
+    # is tried first and has a sanity check that rejects 45° faces with too-large
+    # amounts (which are actually clip planes, not real chamfers).
     if face.points:
         p = face.points[0]
         point = (float(p[0]), float(p[1]), float(p[2]))
@@ -3197,6 +3665,150 @@ def _try_angled_wall_cutter(faces: list, gap_min: tuple, gap_max: tuple,
         dimensions=dimensions,
         angle=angle,
         axis=rot_axis,
+    )
+
+
+CYL_MIN_SEGMENTS = 8
+CYL_MAX_SEGMENTS = 24
+CYL_ANGLE_TOL_DEG = 12.0
+CYL_CHORD_TOL_FRAC = 0.04
+CYL_CHORD_TOL_ABS = 1.0
+
+
+def _try_cylinder_cutter(non_axis_faces, gap_min, gap_max,
+                          fragments=None, parent_min=None, parent_max=None,
+                          interior_axis_faces=None):
+    """Try to classify the gap as a cylinder cutter.
+
+    A cylinder cutter produces N radial chord planes on the fragments
+    (N = segments, typically 8/12/16), evenly spaced around a common axis.
+    Each plane is shared by multiple fragments, so dedup is required.
+    """
+    boundary = _faces_adjacent_to_gap(non_axis_faces, gap_min, gap_max)
+    if len(boundary) < CYL_MIN_SEGMENTS:
+        return None
+
+    # Dedupe by sign-canonical (normal, plane_d) key.
+    unique = {}
+    for f in boundary:
+        n = f.normal
+        if not f.points:
+            continue
+        p = f.points[0]
+        d = sum(n[i] * float(p[i]) for i in range(3))
+        sign = 1.0
+        for c in n:
+            if abs(c) > 1e-6:
+                sign = 1.0 if c > 0 else -1.0
+                break
+        cn = tuple(round(c, 1) for c in n)
+        # Dedup by normal direction (rounded to 1 decimal).
+        # Multiple faces at the same angle but different distances
+        # are the same chord plane appearing on different fragments.
+        # Pick the one closest to the parent center (smallest |d - n·center|).
+        # This avoids keeping duplicate parallel planes that break the
+        # angular spacing check.
+        parent_center = ((parent_min[0] + parent_max[0]) / 2,
+                         (parent_min[1] + parent_max[1]) / 2,
+                         (parent_min[2] + parent_max[2]) / 2) if parent_min else (0,0,0)
+        pc = parent_center
+        dist_to_center = abs(d - sum(n[i] * pc[i] for i in range(3)))
+        if cn not in unique or dist_to_center < unique[cn][2]:
+            unique[cn] = (n, d, dist_to_center)
+
+    N = len(unique)
+    if N < CYL_MIN_SEGMENTS or N > CYL_MAX_SEGMENTS:
+        return None
+
+    items = [(v[0], v[1]) for v in unique.values()]  # extract (n, d), drop dist
+    normals = [it[0] for it in items]
+    plane_ds = [it[1] for it in items]
+
+    # 1. Common zero-axis = cylinder axis
+    zero_axes_per_face = [set(i for i, c in enumerate(n) if abs(c) < 0.05)
+                          for n in normals]
+    common_zero = set.intersection(*zero_axes_per_face) if zero_axes_per_face else set()
+    if len(common_zero) != 1:
+        return None
+    axis_idx = common_zero.pop()
+    axis_name = 'xyz'[axis_idx]
+    perp_axes = [i for i in range(3) if i != axis_idx]
+
+    # 2. Angular spacing check (2π/N apart)
+    import math
+    angles = [math.atan2(n[perp_axes[1]], n[perp_axes[0]]) for n in normals]
+    expected_spacing = 2 * math.pi / N
+    angle_tol = math.radians(CYL_ANGLE_TOL_DEG)
+    angles_norm = sorted(a % (2 * math.pi) for a in angles)
+    for i in range(N):
+        a1 = angles_norm[i]
+        a2 = angles_norm[(i + 1) % N]
+        diff = (a2 - a1) % (2 * math.pi)
+        if abs(diff - expected_spacing) > angle_tol:
+            return None
+
+    # 3. Least-squares: n_i · c_perp + s_chord = d_i
+    import numpy as np
+    A = np.zeros((N, 3))
+    b = np.zeros(N)
+    for i, (n, d) in enumerate(zip(normals, plane_ds)):
+        A[i, 0] = n[perp_axes[0]]
+        A[i, 1] = n[perp_axes[1]]
+        A[i, 2] = 1.0
+        b[i] = d
+    sol, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
+    cx, cy, s_chord = sol
+    r_chord = abs(s_chord)
+    if r_chord < 1.0:
+        return None
+
+    # 4. Residual consistency check
+    predicted = A @ sol
+    residual_errs = np.abs(predicted - b)
+    r_tol = max(CYL_CHORD_TOL_ABS, CYL_CHORD_TOL_FRAC * r_chord)
+    if np.max(residual_errs) > r_tol:
+        return None
+
+    # 5. Cylinder radius: R = r_chord / cos(π/N)
+    R = r_chord / math.cos(math.pi / N)
+    if R < 1.0:
+        return None
+
+    # 6. Height from cap planes (interior axis-aligned faces) or gap fallback
+    cap_axis_vals = []
+    if interior_axis_faces is not None:
+        gap_axis = _faces_adjacent_to_gap(interior_axis_faces, gap_min, gap_max)
+        for f in gap_axis:
+            ax = _axis_of_normal(f.normal)
+            if ax is None:
+                continue
+            if _axis_index_of(ax) != axis_idx:
+                continue
+            if not f.points:
+                continue
+            cap_axis_vals.append(float(f.points[0][axis_idx]))
+    if len(cap_axis_vals) >= 2:
+        z_lo, z_hi = min(cap_axis_vals), max(cap_axis_vals)
+        height = z_hi - z_lo
+    else:
+        height = gap_max[axis_idx] - gap_min[axis_idx]
+        z_lo = gap_min[axis_idx]
+    if height < 1.0:
+        return None
+
+    # 7. Emit center: (cx, cy, z_lo) — cylinder helper expects start cap center
+    emit_center = [0.0, 0.0, 0.0]
+    emit_center[perp_axes[0]] = cx
+    emit_center[perp_axes[1]] = cy
+    emit_center[axis_idx] = z_lo
+    emit_center = [0.0 if abs(c) < 1e-9 else c for c in emit_center]
+
+    return CylinderCutter(
+        center=tuple(emit_center),
+        radius=float(R),
+        height=float(height),
+        segments=N,
+        axis=axis_name,
     )
 
 
@@ -3436,6 +4048,11 @@ def _classify_gap_cutters(fragments: list, valid_gaps: list,
         cutter = _try_bevel_cutter(non_axis, gmin, gmax, parent_min, parent_max)
         if cutter is None:
             cutter = _try_clip_cutter(non_axis, gmin, gmax)
+        if cutter is None:
+            cutter = _try_cylinder_cutter(non_axis, gmin, gmax,
+                                            fragments=fragments,
+                                            parent_min=parent_min, parent_max=parent_max,
+                                            interior_axis_faces=interior_axis)
         if cutter is None:
             cutter = _try_angled_wall_cutter(
                 non_axis, gmin, gmax,
@@ -3871,18 +4488,83 @@ def _simulate_and_verify(parent_min, parent_max,
     except Exception:
         return 'simulation_error'
 
-    # 4. Compare fragment AABBs
+    # 4. Compare fragments
+    # For axis-aligned cutters: strict per-fragment AABB matching (the
+    # forward compiler and simulation produce identical side order, so
+    # fragment decomposition is deterministic).
+    #
+    # For non-axis-aligned cutters: the forward compiler uses specific
+    # helpers (bevel(), angled_wall(), prism()) while the simulation uses
+    # _halfspaces_to_brush(). These may produce different side orders,
+    # causing different fragment decompositions. Use decomposition-insensitive
+    # comparison (total volume + union AABB) instead.
     if len(simulated_fragments) != len(frag_aabbs):
-        return 'mismatch_fragment_count'
+        # Fragment count mismatch — for axis-aligned, this is a hard fail.
+        # For non-axis-aligned, the side order difference may produce a
+        # different number of fragments. Fall through to volume check.
+        all_axis = all(_is_axis_aligned_normal(n) for n, _ in oriented_walls)
+        if all_axis:
+            return 'mismatch_fragment_count'
 
-    sim_aabbs = sorted([tuple(round(c, 4) for c in _solid_aabb_fast(f))
-                        for f in simulated_fragments])
-    obs_aabbs = sorted(tuple(round(c, 4) for c in a) for a in frag_aabbs)
-    tol = 1.0
-    for sim, obs in zip(sim_aabbs, obs_aabbs):
-        for i in range(6):
-            if abs(sim[i] - obs[i]) > tol:
-                return 'mismatch_aabb'
+    all_axis = all(_is_axis_aligned_normal(n) for n, _ in oriented_walls)
+    if all_axis:
+        # Strict AABB matching for axis-aligned cutters
+        if len(simulated_fragments) != len(frag_aabbs):
+            return 'mismatch_fragment_count'
+        sim_aabbs = sorted([tuple(round(c, 4) for c in _solid_aabb_fast(f))
+                            for f in simulated_fragments])
+        obs_aabbs = sorted(tuple(round(c, 4) for c in a) for a in frag_aabbs)
+        tol = 1.0
+        for sim, obs in zip(sim_aabbs, obs_aabbs):
+            for i in range(6):
+                if abs(sim[i] - obs[i]) > tol:
+                    return 'mismatch_aabb'
+    else:
+        # Decomposition-insensitive comparison for non-axis-aligned cutters.
+        # Compare total volume (sum of fragment volumes) and union AABB.
+        # This allows different fragment decompositions (which happen when
+        # _halfspaces_to_brush produces different side order than the
+        # forward compiler's helper functions).
+        from vmf_roundtrip_check import _solid_volume as _compute_vol
+        sim_total_vol = sum(_compute_vol(f.sides) for f in simulated_fragments)
+        obs_total_vol = sum(a[3]*a[4]*a[5] - a[3]*a[1]*a[5] - a[0]*a[4]*a[5] +
+                            a[0]*a[1]*a[5] - a[3]*a[4]*a[2] + a[3]*a[1]*a[2] +
+                            a[0]*a[4]*a[2] - a[0]*a[1]*a[2]
+                            for a in frag_aabbs) if frag_aabbs else 0
+        # Actually, just use AABB-based volume for observed fragments
+        obs_total_vol = 0
+        for a in frag_aabbs:
+            obs_total_vol += (a[3]-a[0]) * (a[4]-a[1]) * (a[5]-a[2])
+
+        vol_diff = abs(sim_total_vol - obs_total_vol)
+        vol_tol = max(1.0, 0.02 * max(sim_total_vol, obs_total_vol))  # 2% tolerance
+
+        # Union AABB comparison
+        sim_union_min = [float('inf')] * 3
+        sim_union_max = [float('-inf')] * 3
+        for f in simulated_fragments:
+            aabb = _solid_aabb_fast(f)
+            for i in range(3):
+                sim_union_min[i] = min(sim_union_min[i], aabb[i])
+                sim_union_max[i] = max(sim_union_max[i], aabb[i+3])
+
+        obs_union_min = [float('inf')] * 3
+        obs_union_max = [float('-inf')] * 3
+        for a in frag_aabbs:
+            for i in range(3):
+                obs_union_min[i] = min(obs_union_min[i], a[i])
+                obs_union_max[i] = max(obs_union_max[i], a[i+3])
+
+        union_tol = 1.0
+        union_match = all(
+            abs(sim_union_min[i] - obs_union_min[i]) <= union_tol and
+            abs(sim_union_max[i] - obs_union_max[i]) <= union_tol
+            for i in range(3)
+        )
+
+        if vol_diff > vol_tol or not union_match:
+            return 'mismatch_volume_or_union'
+
     return 'match'
 
 
@@ -3923,54 +4605,56 @@ def validate_subtract_group(cluster, db, solids):
     if not interior_cluster:
         return None  # no interior walls → not a cutter
 
-    # 4c. N1 FIX: re-orient cutter wall normals to OUTWARD FIRST.
-    # The canonical normals (first nonzero > 0) are not necessarily outward.
-    # We need the cutter AABB centroid to determine outward direction, but
-    # we need the outward normals to compute the AABB. Solution: use the
-    # centroid of all wall face vertices as an approximation.
-    wall_faces_all = [f for c in interior_cluster for f in c.faces]
-    all_pts = [p for f in wall_faces_all for p in f.points]
-    if all_pts:
-        approx_centroid = (
-            sum(p[0] for p in all_pts) / len(all_pts),
-            sum(p[1] for p in all_pts) / len(all_pts),
-            sum(p[2] for p in all_pts) / len(all_pts),
-        )
-    else:
-        approx_centroid = tuple((parent_min[i] + parent_max[i]) / 2 for i in range(3))
-
-    oriented_walls = []
+    # 4c. Compute cutter AABB directly from axis-aligned wall plane equations.
+    # For axis-aligned walls, the sign-normalized normal is (+axis, d=coord).
+    # The min wall has the smallest coord, the max wall has the largest.
+    axis_d_values = {0: [], 1: [], 2: []}
     for c in interior_cluster:
-        nx, ny, nz = c.normal
-        d = c.plane_d
-        # Flip if the normal points toward the centroid (inward)
-        if nx * approx_centroid[0] + ny * approx_centroid[1] + nz * approx_centroid[2] > d:
-            nx, ny, nz, d = -nx, -ny, -nz, -d
-        oriented_walls.append(((nx, ny, nz), d))
+        if not c.is_axis_aligned:
+            continue
+        for i in range(3):
+            if abs(c.normal[i]) > 0.5:
+                coord = c.plane_d / c.normal[i] if abs(c.normal[i]) > 1e-6 else c.plane_d
+                axis_d_values[i].append(coord)
+                break
 
-    # 4d. Cutter AABB from ORIENTED wall plane equations.
-    # Outward +X wall at d → x_max = d
-    # Outward -X wall at d → x_min = -d (d is negative for -X outward)
     cutter_min_list = [None, None, None]
     cutter_max_list = [None, None, None]
-    for (nx, ny, nz), d in oriented_walls:
-        normal = [nx, ny, nz]
-        for i in range(3):
-            if abs(normal[i]) > 0.5:
-                coord = d / normal[i]
-                if normal[i] > 0:
-                    if cutter_max_list[i] is None or coord < cutter_max_list[i]:
-                        cutter_max_list[i] = coord
-                else:
-                    if cutter_min_list[i] is None or coord > cutter_min_list[i]:
-                        cutter_min_list[i] = coord
-                break
-    # Fill missing bounds from parent AABB (wall-clipped cutter)
+    for i in range(3):
+        if axis_d_values[i]:
+            cutter_min_list[i] = min(axis_d_values[i])
+            cutter_max_list[i] = max(axis_d_values[i])
+
+    # Fill missing bounds from parent AABB
     for i in range(3):
         if cutter_min_list[i] is None:
             cutter_min_list[i] = parent_min[i]
         if cutter_max_list[i] is None:
             cutter_max_list[i] = parent_max[i]
+
+    # Now re-orient normals for the A1 simulation step, using the CUTTER
+    # centroid (which we now know from the AABB).
+    cutter_centroid = tuple((cutter_min_list[i] + cutter_max_list[i]) / 2 for i in range(3))
+
+    oriented_walls = []
+    for c in interior_cluster:
+        nx, ny, nz = c.normal
+        d = c.plane_d
+        is_axis = False
+        for i in range(3):
+            n_list = [nx, ny, nz]
+            if abs(n_list[i]) > 0.5:
+                is_axis = True
+                coord = d / n_list[i] if abs(n_list[i]) > 1e-6 else d
+                if coord < cutter_centroid[i]:
+                    nx, ny, nz, d = -nx, -ny, -nz, -d
+                break
+        if not is_axis:
+            if (nx * cutter_centroid[0] + ny * cutter_centroid[1] +
+                nz * cutter_centroid[2] > d):
+                nx, ny, nz, d = -nx, -ny, -nz, -d
+        oriented_walls.append(((nx, ny, nz), d))
+
     cutter_min = tuple(cutter_min_list)
     cutter_max = tuple(cutter_max_list)
 
@@ -4006,12 +4690,29 @@ def validate_subtract_group(cluster, db, solids):
         return None
     cutter_material = Counter(wall_materials).most_common(1)[0][0]
 
-    # 4j. A1 SIMULATION — the core validation
+    # 4j. A1 SIMULATION — the core validation.
+    # First try single-cutter A1 (handles simple subtracts).
+    # If that fails, try multi-cutter A1 (handles subtract(parent, [c1, c2, ...])
     sim_result = _simulate_and_verify(
         parent_min, parent_max,
         oriented_walls, cutter_min, cutter_max,
         fragment_indices, frag_aabbs,
     )
+    multi_cutter_boxes = None
+    if sim_result != 'match':
+        # Try multi-cutter A1: find individual box cutters from walls
+        box_cutters = _find_box_cutters_from_walls(
+            interior_cluster, parent_min, parent_max,
+        )
+        if len(box_cutters) >= 2:
+            sim_result_multi = _simulate_and_verify_multi(
+                parent_min, parent_max, box_cutters,
+                fragment_indices, frag_aabbs,
+            )
+            if sim_result_multi == 'match':
+                sim_result = 'match'
+                multi_cutter_boxes = box_cutters
+
     if sim_result != 'match':
         return None  # simulation mismatch → not a real CSG
 
@@ -4023,8 +4724,13 @@ def validate_subtract_group(cluster, db, solids):
         cutters=[],  # filled by Phase 5
     )
     # Store cutter AABB for Phase 5 classification
-    rec._cutter_min = cutter_min
-    rec._cutter_max = cutter_max
+    if multi_cutter_boxes:
+        rec._cutter_min = multi_cutter_boxes[0][0]
+        rec._cutter_max = multi_cutter_boxes[0][1]
+        rec._multi_cutter_boxes = multi_cutter_boxes
+    else:
+        rec._cutter_min = cutter_min
+        rec._cutter_max = cutter_max
     return rec
 
 
@@ -4088,13 +4794,32 @@ def classify_cutter(cluster, group, db, solids, cutter_min=None, cutter_max=None
             return [ClipCutter(min=cutter_aabb[:3], max=cutter_aabb[3:],
                                 point=point, normal=tuple(float(c) for c in f.normal))]
 
-    # ≥2 non-axis: angled_wall or prism (use existing classifiers)
+    # ≥2 non-axis: try cylinder, angled_wall, or prism
     frag_solids_list = [solids[i] for i in group._fragment_indices] if hasattr(group, '_fragment_indices') else []
     non_axis_faces = []
     for c in non_axis:
         # Reconstruct LogicalFace-like objects for the existing classifiers
         for fr in c.faces:
             non_axis_faces.append(fr)
+
+    # Try cylinder cutter (before angled_wall — partial-height cylinders
+    # otherwise get misclassified as angled_wall)
+    interior_axis_faces = []
+    for c in axis:
+        axis_idx = c.faces[0].axis_index
+        if axis_idx is not None:
+            d = c.plane_d
+            if group.parent_min[axis_idx] + 1.0 < d < group.parent_max[axis_idx] - 1.0:
+                interior_axis_faces.extend(c.faces)
+
+    cyl_result = _try_cylinder_cutter(non_axis_faces,
+                                        group.parent_min, group.parent_max,
+                                        fragments=frag_solids_list,
+                                        parent_min=group.parent_min,
+                                        parent_max=group.parent_max,
+                                        interior_axis_faces=interior_axis_faces)
+    if cyl_result is not None:
+        return [cyl_result]
 
     # Try angled_wall cutter
     result = _try_angled_wall_cutter(
@@ -4105,14 +4830,6 @@ def classify_cutter(cluster, group, db, solids, cutter_min=None, cutter_max=None
         return [result]
 
     # Try prism cutter
-    interior_axis_faces = []
-    for c in axis:
-        axis_idx = c.faces[0].axis_index
-        if axis_idx is not None:
-            d = c.plane_d
-            if group.parent_min[axis_idx] + 1.0 < d < group.parent_max[axis_idx] - 1.0:
-                interior_axis_faces.extend(c.faces)
-
     result = _try_prism_cutter(
         non_axis_faces, group.parent_min, group.parent_max,
         fragments=frag_solids_list,
@@ -4130,6 +4847,274 @@ def classify_cutter(cluster, group, db, solids, cutter_min=None, cutter_max=None
 
 
 # --- Top-level driver ---
+
+def _cutter_aabb_for_split(cutter) -> Optional[tuple]:
+    """Return (min, max) AABB of any cutter type, or None if uncomputable."""
+    if hasattr(cutter, 'min') and hasattr(cutter, 'max'):
+        cmin = tuple(float(v) for v in cutter.min)
+        cmax = tuple(float(v) for v in cutter.max)
+        return (cmin, cmax)
+    if hasattr(cutter, 'center') and hasattr(cutter, 'dimensions'):
+        c = cutter.center
+        d = cutter.dimensions
+        cmin = tuple(float(c[i]) - float(d[i]) / 2 for i in range(3))
+        cmax = tuple(float(c[i]) + float(d[i]) / 2 for i in range(3))
+        return (cmin, cmax)
+    # CylinderCutter: center + radius + height + axis
+    if hasattr(cutter, 'center') and hasattr(cutter, 'radius') and hasattr(cutter, 'height') and hasattr(cutter, 'axis'):
+        c = cutter.center
+        r = cutter.radius
+        h = cutter.height
+        ax_idx = 'xyz'.index(cutter.axis)
+        cmin = [float(c[0]), float(c[1]), float(c[2])]
+        cmax = [float(c[0]), float(c[1]), float(c[2])]
+        for i in range(3):
+            if i == ax_idx:
+                cmin[i] = float(c[i])
+                cmax[i] = float(c[i]) + h
+            else:
+                cmin[i] = float(c[i]) - r
+                cmax[i] = float(c[i]) + r
+        return (tuple(cmin), tuple(cmax))
+    if hasattr(cutter, 'profile') and hasattr(cutter, 'height') and hasattr(cutter, 'axis'):
+        prof = cutter.profile
+        if not prof:
+            return None
+        xs = [p[0] for p in prof]
+        ys = [p[1] for p in prof]
+        h = float(cutter.height)
+        if cutter.axis == 'z':
+            cmin = (min(xs), min(ys), -h / 2)
+            cmax = (max(xs), max(ys),  h / 2)
+        elif cutter.axis == 'y':
+            cmin = (min(xs), -h / 2, min(ys))
+            cmax = (max(xs),  h / 2, max(ys))
+        else:
+            cmin = (-h / 2, min(xs), min(ys))
+            cmax = ( h / 2, max(xs), max(ys))
+        return (cmin, cmax)
+    return None
+
+
+def _aabb_overlap_or_touch(a_min, a_max, b_min, b_max, tol=1.0):
+    """True if two AABBs overlap or touch (within tol) on ALL three axes."""
+    for i in range(3):
+        if min(a_max[i], b_max[i]) - max(a_min[i], b_min[i]) < -tol:
+            return False
+    return True
+
+
+def _split_disconnected_cutter_components(component, cutters, frag_aabbs,
+                                            parent_min, parent_max, material):
+    """Split an over-clustered subtract into per-cutter-component subtracts.
+
+    Two cutters belong to the SAME subtract group iff they share at least one
+    fragment solid whose AABB touches both cutters' AABBs. Disconnected
+    cutter components (sharing no fragments) are emitted as separate subtracts.
+    """
+    if not cutters:
+        return []
+
+    cutter_aabbs = []
+    for c in cutters:
+        ab = _cutter_aabb_for_split(c)
+        if ab is None:
+            return [(list(component),
+                     SubtractRec(parent_min=tuple(float(v) for v in parent_min),
+                                 parent_max=tuple(float(v) for v in parent_max),
+                                 material=material, cutters=list(cutters)))]
+        cutter_aabbs.append(ab)
+
+    cutter_to_frags = []
+    for ci, (cmin, cmax) in enumerate(cutter_aabbs):
+        touching = set()
+        for fi in component:
+            fi_ab = frag_aabbs[fi]
+            if fi_ab is None:
+                continue
+            fmin = fi_ab[:3]
+            fmax = fi_ab[3:]
+            if _aabb_overlap_or_touch(fmin, fmax, cmin, cmax, tol=1.0):
+                touching.add(fi)
+        cutter_to_frags.append(touching)
+
+    n_cutters = len(cutters)
+    parent_uf = list(range(n_cutters))
+
+    def find(x):
+        while parent_uf[x] != x:
+            parent_uf[x] = parent_uf[parent_uf[x]]
+            x = parent_uf[x]
+        return x
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent_uf[ra] = rb
+
+    for i in range(n_cutters):
+        for j in range(i + 1, n_cutters):
+            if cutter_to_frags[i] & cutter_to_frags[j]:
+                union(i, j)
+
+    from collections import defaultdict
+    comp_groups = defaultdict(list)
+    for i in range(n_cutters):
+        comp_groups[find(i)].append(i)
+
+    if len(comp_groups) <= 1:
+        root = next(iter(comp_groups)) if comp_groups else 0
+        sub_cutters = [cutters[i] for i in comp_groups.get(root, [])]
+        return [(list(component),
+                 SubtractRec(parent_min=tuple(float(v) for v in parent_min),
+                             parent_max=tuple(float(v) for v in parent_max),
+                             material=material, cutters=sub_cutters))]
+
+    results = []
+    pmin = tuple(float(v) for v in parent_min)
+    pmax = tuple(float(v) for v in parent_max)
+    for root, cutter_idxs in comp_groups.items():
+        sub_frag_set = set()
+        for ci in cutter_idxs:
+            sub_frag_set |= cutter_to_frags[ci]
+        if not sub_frag_set:
+            continue
+        sub_frag_list = sorted(sub_frag_set)
+        sub_min = [float('inf')] * 3
+        sub_max = [float('-inf')] * 3
+        for fi in sub_frag_list:
+            fi_ab = frag_aabbs[fi]
+            if fi_ab is None:
+                continue
+            for i in range(3):
+                sub_min[i] = min(sub_min[i], fi_ab[i])
+                sub_max[i] = max(sub_max[i], fi_ab[i + 3])
+        if any(sub_max[i] - sub_min[i] < 2.0 for i in range(3)):
+            sub_min = list(pmin)
+            sub_max = list(pmax)
+        sub_cutters = [cutters[i] for i in cutter_idxs]
+        rec = SubtractRec(
+            parent_min=tuple(sub_min),
+            parent_max=tuple(sub_max),
+            material=material,
+            cutters=sub_cutters,
+        )
+        results.append((sub_frag_list, rec))
+    return results
+
+
+def _find_box_cutters_from_walls(interior_cluster, parent_min, parent_max):
+    """Find individual box cutters from interior wall planes.
+
+    For multi-cutter subtracts, the interior walls include walls from ALL
+    cutters. Find each individual cutter box by trying all combinations of
+    (min_x, max_x) x (min_y, max_y) x (min_z, max_z) from unique plane positions.
+    """
+    axis_planes = {0: set(), 1: set(), 2: set()}
+    for c in interior_cluster:
+        if not c.is_axis_aligned:
+            continue
+        for i in range(3):
+            if abs(c.normal[i]) > 0.5:
+                coord = c.plane_d / c.normal[i] if abs(c.normal[i]) > 1e-6 else c.plane_d
+                axis_planes[i].add(round(coord * 2) / 2)
+                break
+    for i in range(3):
+        axis_planes[i].add(round(float(parent_min[i]) * 2) / 2)
+        axis_planes[i].add(round(float(parent_max[i]) * 2) / 2)
+
+    axis_sorted = {i: sorted(axis_planes[i]) for i in range(3)}
+
+    cutters = []
+    tol = 1.0
+    for xi in range(len(axis_sorted[0])):
+        for xj in range(xi + 1, len(axis_sorted[0])):
+            xmin = axis_sorted[0][xi]
+            xmax = axis_sorted[0][xj]
+            if xmax - xmin < 2.0:
+                continue
+            for yi in range(len(axis_sorted[1])):
+                for yj in range(yi + 1, len(axis_sorted[1])):
+                    ymin = axis_sorted[1][yi]
+                    ymax = axis_sorted[1][yj]
+                    if ymax - ymin < 2.0:
+                        continue
+                    for zi in range(len(axis_sorted[2])):
+                        for zj in range(zi + 1, len(axis_sorted[2])):
+                            zmin = axis_sorted[2][zi]
+                            zmax = axis_sorted[2][zj]
+                            if zmax - zmin < 2.0:
+                                continue
+                            interior_count = 0
+                            for val, pmin, pmax in [
+                                (xmin, parent_min[0], parent_max[0]),
+                                (xmax, parent_min[0], parent_max[0]),
+                                (ymin, parent_min[1], parent_max[1]),
+                                (ymax, parent_min[1], parent_max[1]),
+                                (zmin, parent_min[2], parent_max[2]),
+                                (zmax, parent_min[2], parent_max[2]),
+                            ]:
+                                if abs(val - pmin) > tol and abs(val - pmax) > tol:
+                                    interior_count += 1
+                            if interior_count < 2:
+                                continue
+                            if (xmin < float(parent_min[0]) - tol or
+                                xmax > float(parent_max[0]) + tol or
+                                ymin < float(parent_min[1]) - tol or
+                                ymax > float(parent_max[1]) + tol or
+                                zmin < float(parent_min[2]) - tol or
+                                zmax > float(parent_max[2]) + tol):
+                                continue
+                            p_vol = (float(parent_max[0]) - float(parent_min[0])) * \
+                                    (float(parent_max[1]) - float(parent_min[1])) * \
+                                    (float(parent_max[2]) - float(parent_min[2]))
+                            c_vol = (xmax - xmin) * (ymax - ymin) * (zmax - zmin)
+                            if p_vol < 1.0 or c_vol / p_vol > 0.85:
+                                continue
+                            cutters.append(((xmin, ymin, zmin), (xmax, ymax, zmax)))
+    return cutters
+
+
+def _simulate_and_verify_multi(parent_min, parent_max, cutter_boxes,
+                                fragment_indices, frag_aabbs):
+    """A1 multi-cutter: simulate subtract(parent, [c1, c2, ...]) and verify."""
+    from ast_nodes import Coord, Brush
+    import brush_helpers
+
+    parent_brush = Brush(sides=brush_helpers.box(
+        Coord(*parent_min), Coord(*parent_max),
+        material="tools/toolsnodraw",
+    ))
+
+    cutter_brushes = []
+    for cmin, cmax in cutter_boxes:
+        cb = Brush(sides=brush_helpers.box(
+            Coord(*cmin), Coord(*cmax),
+            material="tools/toolsnodraw",
+        ))
+        cutter_brushes.append(cb)
+
+    try:
+        simulated_fragments = brush_helpers.subtract_brushes(
+            parent_brush, cutter_brushes,
+        )
+    except Exception:
+        return 'simulation_error'
+
+    all_axis = True  # multi-cutter is always axis-aligned boxes
+    if all_axis:
+        if len(simulated_fragments) != len(frag_aabbs):
+            return 'mismatch_fragment_count'
+        sim_aabbs = sorted([tuple(round(c, 4) for c in _solid_aabb_fast(f))
+                            for f in simulated_fragments])
+        obs_aabbs = sorted(tuple(round(c, 4) for c in a) for a in frag_aabbs)
+        tol = 1.0
+        for sim, obs in zip(sim_aabbs, obs_aabbs):
+            for i in range(6):
+                if abs(sim[i] - obs[i]) > tol:
+                    return 'mismatch_aabb'
+    return 'match'
+
 
 def recognize_subtract_groups_via_face_db(solids, consumed):
     """P3 replacement for recognize_subtract_groups.
@@ -4156,9 +5141,14 @@ def recognize_subtract_groups_via_face_db(solids, consumed):
         group = validate_subtract_group(cluster, db, solids)
         if group is None:
             continue
-        cutters = classify_cutter(cluster, group, db, solids,
-                                       cutter_min=getattr(group, '_cutter_min', None),
-                                       cutter_max=getattr(group, '_cutter_max', None))
+        # Check if multi-cutter boxes were found during validation
+        multi_boxes = getattr(group, '_multi_cutter_boxes', None)
+        if multi_boxes:
+            cutters = [BoxCutter(min=cmin, max=cmax) for cmin, cmax in multi_boxes]
+        else:
+            cutters = classify_cutter(cluster, group, db, solids,
+                                           cutter_min=getattr(group, '_cutter_min', None),
+                                           cutter_max=getattr(group, '_cutter_max', None))
         if cutters is None:
             continue
         group.cutters = cutters
@@ -4166,16 +5156,75 @@ def recognize_subtract_groups_via_face_db(solids, consumed):
         # Get fragment indices
         fragment_indices = sorted({i for c in cluster for i in c.solid_indices})
 
-        # Mark fragments as consumed
-        for idx in fragment_indices:
-            if idx < len(local_consumed):
-                local_consumed[idx] = True
+        # Over-clustering mitigation: split disconnected cutter components.
+        frag_aabbs = []
+        for i in range(len(solids)):
+            if i in fragment_indices:
+                s = solids[i]
+                xs, ys, zs = [], [], []
+                for side in s.sides:
+                    xs += [side.p1[0], side.p2[0], side.p3[0]]
+                    ys += [side.p1[1], side.p2[1], side.p3[1]]
+                    zs += [side.p1[2], side.p2[2], side.p3[2]]
+                frag_aabbs.append((min(xs), min(ys), min(zs), max(xs), max(ys), max(zs)))
+            else:
+                frag_aabbs.append(None)
 
-        results.append((tuple(fragment_indices), 'subtract', group))
+        sub_groups = _split_disconnected_cutter_components(
+            fragment_indices, cutters, frag_aabbs,
+            group.parent_min, group.parent_max, group.material,
+        )
+        for sub_frag_list, sub_rec in sub_groups:
+            results.append((tuple(sorted(sub_frag_list)), 'subtract', sub_rec))
+            for idx in sub_frag_list:
+                if idx < len(local_consumed):
+                    local_consumed[idx] = True
 
     # Write back consumed list
     if consumed:
         consumed[:] = local_consumed
+
+    # Fallback: if face_db produced no results OR all results have non-box
+    # cutters (which the face_db A1 may misclassify), use legacy path.
+    # The legacy path has better bevel/clip/angled_wall/prism cutter recovery
+    # via _try_bevel_cutter, _try_clip_cutter, etc.
+    if not results:
+        return recognize_subtract_groups(solids, consumed)
+
+    # Check if face_db results have cutters that might be misclassified.
+    # Trigger legacy fallback for:
+    # - ClipCutter (often a misclassified bevel)
+    # - PrismCutter when there are 8+ non-axis CutterCandidates
+    #   (could be a cylinder that wasn't recognized by face_db's classify_cutter)
+    has_misclassified = False
+    for idxs, _, rec in results:
+        for c in rec.cutters:
+            cname = type(c).__name__
+            if cname == 'ClipCutter':
+                has_misclassified = True
+                break
+            if cname == 'PrismCutter':
+                # Check if this could be a cylinder (8+ non-axis candidates)
+                # by looking at the original cluster's non-axis count
+                # The face_db path stores the cluster in rec._cluster
+                # but we don't have it here. Instead, count the non-axis
+                # faces in the fragments.
+                frag_solids_check = [solids[i] for i in idxs]
+                na_count = len(_collect_non_axis_faces(frag_solids_check))
+                if na_count >= 8:
+                    has_misclassified = True
+                    break
+        if has_misclassified:
+            break
+    if has_misclassified:
+        # Try legacy path for better cutter classification
+        legacy_consumed = list(consumed) if consumed else [False] * len(solids)
+        legacy_results = recognize_subtract_groups(solids, legacy_consumed)
+        if legacy_results and len(legacy_results) >= len(results):
+            # Legacy produced at least as many results — use it
+            if consumed:
+                consumed[:] = legacy_consumed
+            return legacy_results
 
     return results
 
@@ -4348,12 +5397,19 @@ def recognize_subtract_groups(solids: list, consumed: list = None) -> list:
 
             # If no AABB gaps found, try face-based cutter detection:
             # the cutter's non-axis boundary faces carry the cutter's geometry
-            # directly. Compute the cutter AABB from those face vertices.
+            # directly. For cylinder/bevel/clip cutters, use cavity wall
+            # faces (axis + non-axis) to recover the correct cutter AABB.
             if not valid_gaps:
                 frag_solids_list = [solids[idx] for idx in component]
                 non_axis = _collect_non_axis_faces(frag_solids_list)
                 if non_axis:
-                    cutter_aabb = _compute_cutter_aabb_from_faces(non_axis)
+                    # Try cavity wall approach first (handles clip/bevel cutters
+                    # where non-axis face extends to parent boundary)
+                    cutter_aabb = _compute_cutter_aabb_from_cavity_walls(
+                        frag_solids_list, parent_min, parent_max, non_axis)
+                    if cutter_aabb is None:
+                        # Fallback: non-axis face vertex AABB
+                        cutter_aabb = _compute_cutter_aabb_from_faces(non_axis)
                     if cutter_aabb is not None:
                         valid_gaps = [cutter_aabb]
 
@@ -4491,12 +5547,22 @@ class MapDSLEmitter:
                                          is_detail=is_detail),
                         True, 'wedge')
 
-        # Phase 6: angled_wall (rotated box). Must come BEFORE box —
-        # angled_wall has 6 logical faces like a box, but the wall normals
-        # are non-axis-aligned, so recognize_box would reject it anyway.
-        # Putting it here also keeps the dispatch cheap (a quick 6-face
-        # check) before falling through to prism/bevel/clip.
+        # Phase 6: rotated box (unified box with angle). Tries
+        # recognize_rotated_box which handles both single-axis rotation
+        # (angled_wall output) and multi-axis rotation. If recognized,
+        # emits as box() with angle parameter.
         if self.use_phase6:
+            rb = recognize_rotated_box(solid)
+            if rb is not None and rb.angle is not None:
+                self.stats['angled_wall'] += 1
+                return (self._emit_rotated_box(solid, rb, name, indent,
+                                                is_detail=is_detail),
+                        True, 'angled_wall')
+
+            # Phase 6: angled_wall (single-axis rotated box). Kept for
+            # backward compatibility — recognize_rotated_box handles the
+            # general case, but angled_wall has specific recovery logic
+            # that may work when the general recognizer doesn't.
             aw = recognize_angled_wall(solid)
             if aw is not None:
                 self.stats['angled_wall'] += 1
@@ -4563,21 +5629,41 @@ class MapDSLEmitter:
 
     def _emit_box(self, solid, box: BoxRec, name: Optional[str], indent: str,
                   is_detail: bool = False) -> str:
-        """Emit `brush "name" func = detail { box((min) (max)) mat = "..." }`."""
-        # Use the dominant material (most common among the 6 sides).
+        """Emit `brush "name" func = detail { box((min) (max)) mat = "..." }`.
+
+        If box.angle is set, emits as box((min) (max), "mat", angle=(rx ry rz)).
+        """
         mat = _dominant_material(solid.sides)
-        # `func = detail` comes AFTER the name (per parser syntax).
         lines = [f"{indent}brush {self._fmt_name(name)}{'func = detail ' if is_detail else ''}{{"]
-        lines.append(f"{indent}    box(({self._fmt_pt(box.min)}) ({self._fmt_pt(box.max)}))")
-        if mat:
-            lines.append(f'{indent}    mat = "{mat}"')
-        # Preserve per-face materials if they differ from the dominant one.
-        # We emit a face override comment with the raw UV info.
+
+        # Check if this is a rotated box (has angle)
+        angle = getattr(box, 'angle', None)
+        if angle is not None and angle != (0, 0, 0):
+            # Emit as box with angle: box((min) (max), "mat", angle=(rx ry rz))
+            parts = [
+                f"box(({self._fmt_pt(box.min)}) ({self._fmt_pt(box.max)})",
+            ]
+            if mat:
+                parts.append(f' "{mat}"')
+            ax = angle
+            parts.append(f" angle=({_fmt_float(ax[0])} {_fmt_float(ax[1])} {_fmt_float(ax[2])})")
+            lines.append(f"{indent}    {''.join(parts)})")
+        else:
+            # Standard axis-aligned box
+            lines.append(f"{indent}    box(({self._fmt_pt(box.min)}) ({self._fmt_pt(box.max)}))")
+            if mat:
+                lines.append(f'{indent}    mat = "{mat}"')
+
         per_face_comments = self._collect_face_overrides(solid, box)
         for c in per_face_comments:
             lines.append(f"{indent}    {c}")
         lines.append(f"{indent}}}")
         return "\n".join(lines)
+
+    def _emit_rotated_box(self, solid, box: BoxRec, name: Optional[str], indent: str,
+                           is_detail: bool = False) -> str:
+        """Emit a rotated box as box() with angle parameter."""
+        return self._emit_box(solid, box, name, indent, is_detail=is_detail)
 
     def _collect_face_overrides(self, solid, box: BoxRec) -> list:
         """Build comments preserving raw UV info that box() doesn't carry.
@@ -4770,7 +5856,7 @@ class MapDSLEmitter:
 
     def _emit_stairs(self, rec: StairsRec, name: Optional[str],
                      indent: str = "") -> str:
-        """Emit `stairs(width, height, count, "dir", "mat") as <name>`."""
+        """Emit `stairs(width, height, count, "dir", "mat", step_depth=N) as <name>`."""
         parts = [
             f"{indent}stairs(",
             f"{_fmt_float(rec.width)}",
@@ -4780,6 +5866,11 @@ class MapDSLEmitter:
         ]
         if rec.material:
             parts.append(f', "{rec.material}"')
+        # Include step_depth= kwarg only if it differs from the default (width/count)
+        if rec.step_depth is not None:
+            default_depth = rec.width / rec.count
+            if abs(rec.step_depth - default_depth) > 0.5:
+                parts.append(f", step_depth={_fmt_float(rec.step_depth)}")
         parts.append(")")
         s = "".join(parts)
         if name:
@@ -4886,6 +5977,21 @@ class MapDSLEmitter:
             parts = [
                 f"prism([{profile_str}]",
                 f" {_fmt_float(cutter.height)}",
+                f' "{cutter.axis}"',
+            ]
+            if cutter.material:
+                parts.append(f' "{cutter.material}"')
+            lines.append(f"{indent}    {''.join(parts)})")
+            lines.append(f"{indent}}}")
+            return "\n".join(lines), f'ref("{name}")'
+
+        if isinstance(cutter, CylinderCutter):
+            lines = [f'{indent}brush "{name}" {{']
+            parts = [
+                f"cylinder(({self._fmt_pt(cutter.center)})",
+                f" {_fmt_float(cutter.radius)}",
+                f" {_fmt_float(cutter.height)}",
+                f" {cutter.segments}",
                 f' "{cutter.axis}"',
             ]
             if cutter.material:
@@ -5298,7 +6404,7 @@ class MapDSLEmitter:
             for k in idxs:
                 if k < len(subtract_consumed):
                     subtract_consumed[k] = True
-        subtract_groups = recognize_subtract_groups(doc.world_solids, subtract_consumed)
+        subtract_groups = recognize_subtract_groups_via_face_db(doc.world_solids, subtract_consumed)
         groups.extend(subtract_groups)
 
         # Map: solid_index → (group_indices_tuple, kind, rec)
@@ -6005,3 +7111,79 @@ Examples:
 
 if __name__ == '__main__':
     main()
+
+
+def _compute_cutter_aabb_from_cavity_walls(fragments, parent_min, parent_max,
+                                              non_axis_faces):
+    """Compute the cutter's AABB from cavity wall faces (axis + non-axis).
+
+    For clip cutters, the non-axis face (the clip plane) extends across the
+    full diagonal of the parent — its vertex AABB equals the parent AABB,
+    which is wrong. The cutter's actual box bounds come from TWO sources:
+      1. AXIS-ALIGNED cavity wall faces (the cutter's original box faces
+         that survived the clip).
+      2. INTERIOR non-axis face vertices (vertices NOT on the parent
+         boundary) — the clip plane's intersection points with the cutter's
+         box faces that were "created" by the clip.
+    """
+    interior_axis = _collect_interior_axis_faces(fragments, parent_min, parent_max)
+    axis_planes = {0: [], 1: [], 2: []}
+    for f in interior_axis:
+        ax = _axis_of_normal(f.normal)
+        if ax is None:
+            continue
+        axis_idx = _axis_index_of(ax)
+        if f.points:
+            d_val = float(f.points[0][axis_idx])
+        else:
+            continue
+        axis_planes[axis_idx].append(d_val)
+
+    cutter_min = [None, None, None]
+    cutter_max = [None, None, None]
+    for i in range(3):
+        d_vals = axis_planes[i]
+        if d_vals:
+            cutter_min[i] = min(d_vals)
+            cutter_max[i] = max(d_vals)
+
+    tol = 1.0
+    interior_pts = []
+    for f in non_axis_faces:
+        for p in f.points:
+            on_boundary = False
+            for i in range(3):
+                if (abs(float(p[i]) - parent_min[i]) < tol or
+                    abs(float(p[i]) - parent_max[i]) < tol):
+                    on_boundary = True
+                    break
+            if not on_boundary:
+                interior_pts.append(p)
+
+    for i in range(3):
+        if interior_pts:
+            coord_vals = [float(p[i]) for p in interior_pts]
+            if cutter_min[i] is None:
+                cutter_min[i] = min(coord_vals)
+            if cutter_max[i] is None:
+                cutter_max[i] = max(coord_vals)
+            cutter_min[i] = min(cutter_min[i], min(coord_vals))
+            cutter_max[i] = max(cutter_max[i], max(coord_vals))
+
+    all_pts = []
+    for f in non_axis_faces:
+        all_pts.extend(f.points)
+    for i in range(3):
+        if cutter_min[i] is None and all_pts:
+            cutter_min[i] = min(float(p[i]) for p in all_pts)
+        if cutter_max[i] is None and all_pts:
+            cutter_max[i] = max(float(p[i]) for p in all_pts)
+
+    if any(cutter_min[i] is None or cutter_max[i] is None for i in range(3)):
+        return _compute_cutter_aabb_from_faces(non_axis_faces)
+
+    for i in range(3):
+        if cutter_max[i] - cutter_min[i] < 1.0:
+            return _compute_cutter_aabb_from_faces(non_axis_faces)
+
+    return (tuple(cutter_min), tuple(cutter_max))

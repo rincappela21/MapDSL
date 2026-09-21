@@ -1,0 +1,22 @@
+// Test: subtract_multi_cylinder_3_sep
+// three separate non-overlapping cylinders
+mapversion = "1"
+grid = "1"
+
+brush "parent" {
+    box((0 0 0) (512 512 256))
+    mat = "dev/dev_measurewall01a"
+}
+brush "cut1" {
+    cylinder((128 128 0) 56 256 12 "z")
+    mat = "tools/toolsnodraw"
+}
+brush "cut2" {
+    cylinder((384 128 0) 56 256 12 "z")
+    mat = "tools/toolsnodraw"
+}
+brush "cut3" {
+    cylinder((256 384 0) 56 256 12 "z")
+    mat = "tools/toolsnodraw"
+}
+subtract(ref("parent"), [ref("cut1") ref("cut2") ref("cut3")])

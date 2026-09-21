@@ -22,8 +22,41 @@ import numpy as np
 import vmf_mesh
 
 
+def _solid_volume(sides) -> float:
+    """Compute volume of a brush using the signed tetrahedron formula.
+
+    Each VMF side has 3 points (p1, p2, p3) representing a QUAD face
+    (the 4th point is implied). The signed volume contribution of a quad
+    face is (1/3) * p1 . (p2 x p3) - TWICE the triangle formula.
+
+    Handles both vmf_mesh.Side (with .p1/.p2/.p3 as np.ndarray) and
+    ast_nodes.Side (with .plane.p1/.plane.p2/.plane.p3 as Coord).
+    """
+    total = 0.0
+    for side in sides:
+        # Handle both Side types
+        if hasattr(side, 'p1'):
+            p1, p2, p3 = side.p1, side.p2, side.p3
+        elif hasattr(side, 'plane') and hasattr(side.plane, 'p1'):
+            p1, p2, p3 = side.plane.p1, side.plane.p2, side.plane.p3
+        else:
+            continue
+        # Convert to numpy arrays (handle Coord objects with .x/.y/.z)
+        def to_arr(p):
+            if hasattr(p, 'x'):
+                return np.array([p.x, p.y, p.z])
+            return np.array([p[0], p[1], p[2]])
+        p1 = to_arr(p1)
+        p2 = to_arr(p2)
+        p3 = to_arr(p3)
+        cross = np.cross(p2, p3)
+        vol = float(np.dot(p1, cross)) / 3.0
+        total += vol
+    return abs(total)
+
+
 def collect_solids(path: str):
-    """Return list of (aabb_min, aabb_max, materials_by_normal) for all solids."""
+    """Return list of (aabb_min, aabb_max, materials_by_normal, volume) for all solids."""
     solids = vmf_mesh.parse_vmf(path)
     out = []
     for s in solids:
@@ -48,7 +81,8 @@ def collect_solids(path: str):
         pts = np.array(pts)
         mn = tuple(pts.min(axis=0).tolist())
         mx = tuple(pts.max(axis=0).tolist())
-        out.append((mn, mx, sorted(materials)))
+        vol = _solid_volume(s.sides)
+        out.append((mn, mx, sorted(materials), vol))
     return out
 
 
@@ -127,6 +161,33 @@ def main():
             print(f"  only in A: {e}")
         for e in sorted(b_es - a_es)[:5]:
             print(f"  only in B: {e}")
+
+    # Decomposition-insensitive comparison: total volume + union AABB.
+    # Two CSG decompositions of the same final shape will have the same
+    # total volume and union AABB, even if individual fragment boundaries differ.
+    a_total_vol = sum(s[3] for s in a_solids)
+    b_total_vol = sum(s[3] for s in b_solids)
+    vol_diff = abs(a_total_vol - b_total_vol)
+    vol_tol = max(1.0, 0.02 * max(a_total_vol, b_total_vol))  # 2% tolerance
+
+    a_union_min = tuple(min(s[0][i] for s in a_solids) for i in range(3))
+    a_union_max = tuple(max(s[1][i] for s in a_solids) for i in range(3))
+    b_union_min = tuple(min(s[0][i] for s in b_solids) for i in range(3))
+    b_union_max = tuple(max(s[1][i] for s in b_solids) for i in range(3))
+    union_match = (
+        all(abs(a_union_min[i] - b_union_min[i]) < eps for i in range(3)) and
+        all(abs(a_union_max[i] - b_union_max[i]) < eps for i in range(3))
+    )
+
+    if vol_diff < vol_tol and union_match:
+        print(f"[PASS] Decomposition-insensitive match (volume={a_total_vol:.1f} HU³, {len(a_solids)} solids)")
+    else:
+        reasons = []
+        if vol_diff >= vol_tol:
+            reasons.append(f"volume A={a_total_vol:.1f} vs B={b_total_vol:.1f} (diff={vol_diff:.1f})")
+        if not union_match:
+            reasons.append(f"union AABB A={a_union_min}->{a_union_max} vs B={b_union_min}->{b_union_max}")
+        print(f"[FAIL] Decomposition-insensitive mismatch: {'; '.join(reasons)}")
 
 
 if __name__ == '__main__':

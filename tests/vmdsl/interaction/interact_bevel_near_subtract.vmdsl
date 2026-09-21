@@ -1,0 +1,16 @@
+// Test: interact_bevel_near_subtract
+mapversion = "1"
+grid = "1"
+
+brush "wall" {
+    box((0 0 0) (512 512 256))
+    mat = "dev/dev_measurewall01a"
+}
+brush "cut" {
+    box((128 128 32) (384 384 224))
+    mat = "tools/toolsnodraw"
+}
+subtract(ref("wall"), ref("cut")) as carved
+brush "decor" {
+    chamfer((0 0 256) (128 128 280), "top+north", 32, "dev/dev_measurewall01a")
+}

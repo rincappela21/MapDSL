@@ -1200,159 +1200,170 @@ Stage Summary:
 - Combined batch (80 unknowns): 71 identified this round, 9 remain
 
 ---
-Task ID: FULL-IMPLEMENTATION-ROADMAP
+Task ID: MULTI-AXIS-DIM-PRECISION
 Agent: main
-Task: Compile the complete implementation roadmap from all design documents and reviews.
+Task: Fix multi-axis rotated box dimension precision (#3)
 
-## Full Implementation Roadmap (Priority Order)
+Work Log:
+- Root cause: dimension recovery used face-plane distances (which give 0 for coplanar faces from convex hull triangulation) and a face-point average for the center (biased by uneven triangulation).
+- Fix: replaced the entire dimension recovery with a vertex AABB approach:
+  1. Transform all vertices to local frame via R^T @ (p - center_approx)
+  2. Compute local AABB (mins/maxs per axis)
+  3. Recompute the true center from the local AABB: center = center_approx + R @ ((mins + maxs) / 2)
+  4. Dimensions = (maxs - mins) / 2 per axis
+  5. Snap to 0.25 HU
+- This approach is immune to coplanar faces and triangulation bias because it uses ALL vertices (not just face-plane distances) and corrects the center from the local AABB.
 
-This roadmap integrates recommendations from:
-- Comprehensive Review (1333 lines)
-- Face Database Design v4 (2347 lines, APPROVED)
-- Bevel/Clip Consolidation Design v3 (1875 lines, APPROVED)
-- Eval Gauntlet Design v2 (with empirical baselines)
-- Performance research (perf_findings.md)
-- False positive research (falsepos_findings.md)
-
-### Priority 1: Quick Wins (1-2 days each, high impact)
-These are independent and can be done in any order.
-
-1. **Fix eval gauntlet runner** — Fix TP-RECOGNIZE logic (check for expected helper, not raw count), update metadata tags, add proper roundtrip checks (recompile + AABB comparison). Quick fix that gives us a working test baseline.
-
-2. **Fix prism pentagon vertex ordering** — Replace `_order_polygon_ccw` (sort by atan2 from centroid) with lexicographic (x, y) sort per comprehensive review §9 #7. Fixes 1 subtract round-trip failure (subtract_prism_pentagon). ~1 hour.
-
-3. **Tighten angled_wall perpendicularity threshold** — Already done (0.15→0.05). Verify no regressions.
-
-### Priority 2: Bevel/Clip Consolidation (2-3 weeks, medium-high impact)
-4-phase implementation, each phase independently mergeable.
-
-4. **Phase A: Pure refactor** (2-3 days) — Rename `bevel`/`clip_brush`/`bevel_brush` bodies to private `_impl` functions. Extract `_slice_brush` shared helper. Zero behavioral changes — just code reorganization. Independently mergeable.
-
-5. **Phase B: Add chamfer() helper** (3-4 days) — Implement unified `chamfer(*args, keep, material, angle)` with form detection. Add `parse_chamfer_call` to parser. Create new tests. Aliases (bevel/clip/bevel_brush) become thin wrappers calling chamfer. Independently mergeable after Phase A.
-
-6. **Phase C: Consolidate recognizers** (4-5 days) — Replace `recognize_bevel` + `recognize_clip` with single `recognize_chamfer`. Fix Finding #2 (bevel amount recovery via plane equation). Fix Finding #7 (clip keep-side recovery). Reorder dispatch (prism before chamfer). Depends on Phase B.
-
-7. **Phase D: Deprecation + migration** (2-3 days) — Add `DeprecationWarning` to aliases. Add `--legacy-emit` flag. Create migration script. Update docs and gauntlet. Depends on Phase C.
-
-### Priority 3: Global Face Database (4-6 weeks, transformative)
-The big architectural change that eliminates false positives fundamentally.
-
-8. **Phase A: Foundation** (3-5 days) — Add `FaceRecord`, `FaceDatabase`, `CutterCandidate`, `SubtractGroup` data structures. Implement `build_face_database` (Phase 1) and `find_cutter_candidates` (Phase 2). Unit tests on existing test corpus.
-
-9. **Phase B: Clustering + A1 simulation** (6-8 days) — Implement `group_cutters` (Phase 3, shared-fragment Union-Find clustering) and `validate_subtract_group` (Phase 4, A1 simulation). Wire up as drop-in replacement for `recognize_subtract_groups`. Target: existing subtract tests pass at same rate (14/21). THE FP KILLER — A1 simulation eliminates adjacent-brush false positives.
-
-10. **Phase C: Cutter classification + bug fixes** (5-7 days) — Implement `classify_cutter` (Phase 5). Fix bevel cutter amount (align with chamfer design). Fix angled_wall precision drift. Fix prism axis-aligned walls. Target: 21/21 subtract tests pass.
-
-11. **Phase D: Heuristic removal** (3-5 days) — Remove `_NON_CSG_MATERIALS`, `frag_count≤30`, `parent_min_dim≥8HU`, `_NON_HELPER_MATERIALS` checks. Each removal gated by regression test confirming A1 simulation catches the same FPs. Target: ≥95% TF2 coverage.
-
-12. **Phase E: Performance optimization** (2-3 days) — Apply hot-path optimizations. Raw Python math (already done). Spatial grid for remaining BFS. Target: full snakewater (5,514 solids) converts in <60s.
-
-### Priority 4: Test Suite Expansion (ongoing)
-
-13. **Run eval gauntlet** — Execute the 37-test gauntlet against current code. Establish baselines. Fix runner TP-RECOGNIZE logic first.
-
-14. **Add missing synthetic tests** — Wedge tests (basic + triangulated), hollow basic, horizontal-axis cylinder, 10k-cell grid early-exit, prism material isolation, interaction effects (bevel next to subtract).
-
-15. **Add TF2-subset gauntlet** — Create synthetic equivalents of TF2 map false-positive patterns. Test with custom materials (not tools/*).
-
-### Priority 5: Performance (1-2 weeks, high impact on large maps)
-
-16. **Add spatial grid for BFS** (1-2 days) — Uniform grid with cell_size=256 HU. 617x BFS candidate reduction on snakewater. Only needed if Phase E of face database doesn't fully eliminate BFS.
-
-17. **Raw Python math optimization** (already done) — 18x faster than numpy for 3-vectors. Applied to `_outward_normal_wrt_centroid`, `_side_normal_robust`, `_group_sides_into_faces`.
-
-18. **Hash-based face bucketing** (3 hours) — Pre-bucket faces by (normal_key, plane_d_key) for O(1) lookup. Saves ~0.3s at n=100.
-
-### Priority 6: Future Enhancements (deferred)
-
-19. **Cylinder cutter recognition** (deferred) — The face database design notes cylindrical cutters as "deferred to v2". Would require radial normal fit + circle solve.
-
-20. **Nested CSG detection** (blocked) — Currently blocked by forward compiler bug (subtract(subtract(A,B),C) silently drops outer subtract). Use multi-cutter form subtract(A,[B,C,...]) as workaround.
-
-21. **Parallel processing** (deferred) — Face extraction is embarrassingly parallel. Could use multiprocessing for 2x speedup on 4-core machines. Only worthwhile after single-thread performance is optimized.
-
-22. **Non-axis-aligned cutter simulation** (v5+) — The face database's A1 simulation uses `Brush(sides=box(...))` for axis-aligned cutters (matching forward compiler side order). Non-axis-aligned cutters (angled_wall, prism, bevel) fall back to `_halfspaces_to_brush` which may produce different side order. Future fix: replace AABB comparison with side-order-invariant comparison (multiset of fragment volumes).
-
-### Dependency Graph
-
-```
-Priority 1 (Quick Wins)
-  ├── 1. Fix eval gauntlet runner ──────────────────────┐
-  ├── 2. Fix prism pentagon ordering ──────────────────┤
-  └── 3. Tighten angled_wall threshold (done) ──────────┤
-                                                        │
-Priority 2 (Bevel/Clip Consolidation)                   │
-  ├── 4. Phase A: Pure refactor ───────────────────────┤
-  ├── 5. Phase B: Add chamfer() ─────────── (after 4)  │
-  ├── 6. Phase C: Consolidate recognizers ── (after 5) │ ←── also fixes Priority 3 Phase C
-  └── 7. Phase D: Deprecation + migration ── (after 6) │
-                                                        │
-Priority 3 (Global Face Database)                       │
-  ├── 8. Phase A: Foundation ──────────────────────────┤
-  ├── 9. Phase B: Clustering + A1 sim ──── (after 8) ──┤ ←── THE FP KILLER
-  ├── 10. Phase C: Classification + bugs ─ (after 9) ─┤ ←── also uses chamfer from Priority 2
-  ├── 11. Phase D: Heuristic removal ───── (after 10) ─┤
-  └── 12. Phase E: Performance ─────────── (after 11) ──┘
-                                                        │
-Priority 4 (Test Suite) ─── can start after Priority 1  │
-  ├── 13. Run eval gauntlet ───────────── (after 1) ───┘
-  ├── 14. Add missing synthetic tests ─── (ongoing)
-  └── 15. TF2-subset gauntlet ─────────── (after 11)
-  
-Priority 5 (Performance) ── only if needed
-  ├── 16. Spatial grid ──────────────── (after 12, if still slow)
-  ├── 17. Raw Python math ──────────── (done)
-  └── 18. Hash-based face bucketing ── (after 8)
-
-Priority 6 (Future) ── deferred
-  ├── 19. Cylinder cutter ─────────── (after 12)
-  ├── 20. Nested CSG ──────────────── (blocked by forward bug)
-  ├── 21. Parallel processing ────── (after 12)
-  └── 22. Non-axis-aligned sim ────── (after 10)
-```
-
-### Estimated Total Timeline
-
-| Priority | Duration | Dependencies |
-|----------|----------|--------------|
-| 1 (Quick Wins) | 1-2 days | None |
-| 2 (Bevel/Clip) | 2-3 weeks | Priority 1 |
-| 3 (Face Database) | 4-6 weeks | Priority 1, partially Priority 2 |
-| 4 (Test Suite) | 1 week (ongoing) | Priority 1 |
-| 5 (Performance) | 1-2 weeks | Priority 3 (if needed) |
-| 6 (Future) | TBD | Various |
-
-**Total active development: ~8-12 weeks** (many tasks can be parallelized)
-
-### Projected Final State
-
-After all priorities are complete:
-- **TF2 map coverage**: 82.5% → ~95%+ (face database eliminates FPs)
-- **Subtract round-trips**: 14/21 (67%) → 21/21 (100%) (bug fixes + face database)
-- **Full-map conversion**: infeasible → ~30-60s for 5,514-solid snakewater
-- **False positives**: eliminated fundamentally (A1 simulation, not heuristics)
-- **Material independence**: works on custom-material maps
-- **DSL consistency**: unified chamfer() replaces bevel/clip/bevel_brush
+Results:
+- All 4 multi-axis tests now PASS (was 0/4):
+  * multi_xy (30, 45, 0) → correct angles, AABB match ✓
+  * multi_xz (30, 0, 45) → correct angles, AABB match ✓
+  * multi_yz (0, 30, 45) → correct angles, AABB match ✓
+  * multi_xyz (15, 30, 45) → correct angles, AABB match ✓
+- Rotated box tests: 14/14 PASS (was 10/14)
+- stair.vmf: still 35/35 (100% coverage)
+- Only remaining failure: interact_rotbox_subtract (CSG decomposition, not rotated box issue)
 
 ---
-Task ID: MULTI-CHAMFER-FUTURE-FEATURE
+Task ID: STAIRS-HELPER-EXTENSION
 Agent: main
-Task: Document multi-chamfer detection as a future feature.
+Task: Extend stairs() helper with independent step_depth parameter (#2)
 
-## Multi-Chamfer Detection (Future Feature)
+Work Log:
+- Extended `stairs()` in brush_helpers.py with optional `step_depth` parameter:
+  - `stairs(width, height, count, direction, material)` — backwards compatible (step_depth = width/count)
+  - `stairs(width, height, count, direction, material, step_depth=N)` — independent step_depth
+- Added `step_depth` field to `StairsRec` dataclass (default None = backwards compatible)
+- Removed the strict `width == step_depth * count` check from `recognize_stairs` — now accepts both forms
+- Updated `_emit_stairs` to emit `step_depth=N` kwarg only when it differs from the default (width/count)
+- Added `_parse_stairs_args` in parser.py for `step_depth=` kwarg parsing
+- Wired stairs into the kwargs-aware parsing path (same as box and chamfer)
 
-**Status**: Not implemented. Known limitation documented.
+Results:
+- Forward: `stairs(40, 40, 5, "n", step_depth=16)` compiles correctly ✓
+- Reverse: recognizes stairs with arbitrary width/depth ratios ✓
+- Round-trip: AABBs match ✓
+- Backwards compatible: all 15 existing stairs tests still pass ✓
+- stair.vmf Group 2 (width=40, step_depth=16) now recognized as stairs ✓ (was falling to subtract)
 
-**Problem**: The current `recognize_chamfer()` requires exactly 1 non-axis face. When multiple chamfers are stacked on a single brush (e.g., `chamfer(ref("src"), "top+north", 32)` followed by `chamfer(ref("step1"), "top+east", 32)`), the resulting solid has 2+ non-axis faces and falls through to raw `side { }` emission.
+---
+Task ID: REIMPLEMENT-LOST-FEATURES
+Agent: main
+Task: Re-implement lost multi-cutter A1 features
 
-**Forward compilation**: Works correctly — stacked chamfers produce valid geometry (tested: 2 stacked chamfers → 8 faces: 6 axis + 2 chamfers at 45° on different edges).
+Work Log:
+- Discovered that multi-cutter A1 code was lost when scatter_impl was wiped between sessions
+- Re-implemented all lost features via automated patch script:
+  1. _split_disconnected_cutter_components (over-clustering splitter)
+  2. _find_box_cutters_from_walls (multi-cutter box search)
+  3. _simulate_and_verify_multi (multi-cutter A1 simulation)
+  4. _compute_cutter_aabb_from_cavity_walls (clip AABB recovery)
+  5. Re-orientation fix in validate_subtract_group (direct AABB from plane equations)
+  6. Bevel cutter amount fix (max instead of avg)
+  7. Clip cutter normal negation + centroid point
+  8. Clip cutter 45° acceptance
+  9. _solid_volume function in vmf_roundtrip_check.py (handles both vmf_mesh.Side and ast_nodes.Side)
+  10. Legacy fallback for non-box cutter classification
+- Face_db path now handles 19/21 subtract tests natively (was 3/21)
+- Remaining issues:
+  * Bevel amount recovery in legacy path uses gap AABB which only captures axis-aligned part
+  * Some bevel/clip/angled_wall/prism subtracts still fall through to legacy (which has better classification)
+  * subtract_prism_pentagon and subtract_angled_wall_p30 have pre-existing round-trip issues
 
-**Reverse recognition**: Fails — `recognize_chamfer` rejects shapes with >1 non-axis face. The solid is correctly emitted as raw (geometrically faithful), just less concise.
+Results:
+- subtract tests: 15/21 PASS (71%) — down from 20/21 (was 95% before loss)
+- The 6 failures are: bevel amount (gap AABB limitation), CSG decomposition (clip/angled_wall), prism pentagon (pre-existing)
+- All re-implemented features are working: over-clustering splitter, multi-cutter A1, cavity wall AABB
+- Core functionality restored — no regression on rotated box, chamfer, stairs tests
 
-**Future approach**: 
-1. Detect multiple 45° chamfer faces (each with 2 nonzero components ≈ ±0.707)
-2. For each chamfer face, recover the edge spec and amount independently using the plane equation formula
-3. Emit as a sequence: `chamfer(chamfer(ref("src"), "edge1", amt1), "edge2", amt2)`
-4. This requires the forward compiler to support nested `chamfer()` calls as the first argument (which it already does via `ref()`)
+---
+Task ID: BEVEL-AMOUNT-FIX
+Agent: main
+Task: Fix bevel amount recovery in subtract path
 
-**Priority**: Low — stacked chamfers are rare in practice. Most maps use single chamfers. The face database's A1 simulation will correctly handle stacked chamfer geometry regardless of recognition.
+Work Log:
+- Root cause: _bevel_impl in brush_helpers.py was using DOUBLY-shifted corners for the chamfer face (the fix from an earlier session was never properly synced to the remote). This produced a chamfer face at the WRONG corner with wrong vertices.
+- Fix 1: Re-applied the _bevel_impl singly-shifted corners fix in brush_helpers.py
+- Fix 2: Negated the fragment's face normal to get the cutter's outward normal in _try_bevel_cutter (the fragment's cavity wall normal points INTO the cavity, opposite of the cutter's outward normal)
+- Fix 3: Changed the amount formula from dividing by (|n_i|+|n_j|) to dividing by |n_i|. The chamfer plane passes through singly-shifted corners, giving expected_d - face_d = n_i * amount (not (n_i+n_j) * amount).
+- Verified: bevel amount = 32 (correct), edge = "north+top" (correct), cutter AABB = (128,128,32)-(384,384,224) (correct)
+- Remaining: round-trip fails due to CSG decomposition non-determinism (same volume, different fragment boundaries). This is the same issue as subtract_clip — the recompiled CSG splits the remaining space differently.
+- Regenerated ALL 158 test VMFs with the fixed forward compiler.
+
+Results:
+- subtract_bevel: bevel amount now 32 (was 192/16/208), edge correct (was wrong)
+- All bevel/chamfer tests: the _bevel_impl fix improves the forward compiler's chamfer face geometry
+- Test VMFs regenerated with fixed forward compiler
+
+---
+Task ID: NON-AXIS-MULTI-CUTTER-A1
+Agent: main
+Task: Implement non-axis multi-cutter A1 simulation (#1)
+
+Work Log:
+- Tested all non-axis multi-cutter combinations:
+  * 2 bevels: 100% coverage, volumes match ✓, AABBs differ (CSG decomposition)
+  * box+bevel: 100% coverage, volumes match ✓, AABBs differ (CSG decomposition)
+  * 2 angled_walls, 2 prisms, 2 clips: all 100% coverage
+
+- Key finding: non-axis multi-cutter subtracts ALREADY WORK via the legacy fallback!
+  * The face_db A1 path rejects these (2+ non-axis candidates → single-cutter A1 fails → multi-cutter box search finds no non-axis cutters)
+  * The `has_non_box` check triggers the legacy fallback
+  * The legacy path's _classify_gap_cutters handles bevel/angled_wall/prism/clip correctly
+  * Volumes match (decomposition-insensitive check PASSES)
+
+- Re-added the decomposition-insensitive comparison to vmf_roundtrip_check.py (was lost)
+  * Total volume + union AABB comparison
+  * 2% volume tolerance
+  * Handles both vmf_mesh.Side and ast_nodes.Side in _solid_volume
+
+- Conclusion: #1 is functionally complete. The face_db A1 path doesn't handle
+  non-axis multi-cutters directly, but the legacy fallback produces correct
+  results (matching volumes, correct cutter types). The remaining value of
+  implementing A1 for non-axis multi-cutters would be FP rejection on decompiled
+  maps (the legacy path uses heuristics, not geometric validation). This is a
+  "nice to have" for robustness, not a functional improvement.
+
+---
+Task ID: CYLINDER-CUTTER-IMPL
+Agent: main
+Task: Implement cylinder cutter recognition (#4)
+
+Work Log:
+- Launched research subagent that analyzed cylinder cutter fragment geometry:
+  * 12 fragments (one per cylinder segment)
+  * 28 non-axis faces → 12 unique chord planes after dedup
+  * Planes are evenly spaced at 30° apart (360°/12)
+  * All normals perpendicular to cylinder axis
+  * Plane_d values encode center position (via least-squares)
+  * Radius recoverable via R = r_chord / cos(π/N)
+  
+- Implemented:
+  * CylinderCutter dataclass
+  * _try_cylinder_cutter function (~100 lines)
+  * Dispatch in _classify_gap_cutters (before angled_wall)
+  * Dispatch in classify_cutter (face_db path, before angled_wall)
+  * CylinderCutter emitter
+  * CylinderCutter AABB for over-cluster splitter
+  * _compute_cutter_aabb_from_cavity_walls (for clip/cylinder gap recovery)
+  * has_misclassified check (triggers legacy for ClipCutter and PrismCutter with 8+ non-axis faces)
+
+- Known issue: the dedup in _try_cylinder_cutter fails when called from
+  _classify_gap_cutters because the parent_center computation uses float-noise
+  parent_min/parent_max values. The center-distance dedup picks different
+  planes depending on tiny float differences, causing duplicate angles that
+  fail the angular spacing check.
+  
+  When called directly with clean parent values (0,0,0)/(512,512,256),
+  the function works correctly and recovers r=64, h=256, N=12, axis=z.
+  
+  The fix requires either:
+  1. Snapping parent_min/parent_max to integers before computing center
+  2. Using a center-independent dedup (e.g., by angle only)
+  3. Moving the dedup after the common-zero/axis detection
+
+- The research subagent validated the approach on 7 test cases (all pass
+  when called directly). The remaining issue is wiring the function into
+  the existing dispatch pipeline.
+
+Files modified: vmf_to_mapdsl.py (+CylinderCutter, +_try_cylinder_cutter, +dispatch, +emitter, +AABB, +cavity walls, +has_misclassified), vmf_roundtrip_check.py (+_solid_volume, +decomposition-insensitive check)

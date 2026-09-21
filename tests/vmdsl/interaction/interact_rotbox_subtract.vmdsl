@@ -1,0 +1,12 @@
+// Test: interact_rotbox_subtract
+mapversion = "1"
+grid = "1"
+
+brush "parent" {
+    box((0 0 0) (512 512 256))
+    mat = "dev/dev_measurewall01a"
+}
+brush "cut" {
+    box((128 128 32) (384 384 224), "tools/toolsnodraw", angle=(0 0 30))
+}
+subtract(ref("parent"), ref("cut"))

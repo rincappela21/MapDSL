@@ -1,0 +1,7 @@
+// Test: rotbox_multi_xy
+mapversion = "1"
+grid = "1"
+
+brush "test" {
+    box((-64 -32 0) (64 32 128), "dev/dev_measurewall01a", angle=(30 45 0))
+}
