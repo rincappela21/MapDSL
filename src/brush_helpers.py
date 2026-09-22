@@ -235,10 +235,95 @@ def cube(center: Coord, size: float, material="concrete/concretefloor023a") -> l
     )
 
 
+def _apply_rotation_to_sides(sides: list, angle: tuple, center=None) -> list[Side]:
+    """Apply Euler rotation (rx,ry,rz) to a list of Side objects around a center.
+
+    Uses ConvexHull to rebuild the geometry after rotation.
+    If center is None, uses the geometric center of the sides.
+    """
+    if angle is None or angle == (0, 0, 0) or angle == (0.0, 0.0, 0.0):
+        return sides
+
+    import math
+    import numpy as _np
+    from scipy.spatial import ConvexHull
+
+    # Collect all vertices
+    pts = []
+    for s in sides:
+        pts.append((s.plane.p1.x, s.plane.p1.y, s.plane.p1.z))
+        pts.append((s.plane.p2.x, s.plane.p2.y, s.plane.p2.z))
+        pts.append((s.plane.p3.x, s.plane.p3.y, s.plane.p3.z))
+    if not pts:
+        return sides
+
+    # Compute center if not provided
+    if center is None:
+        n = len(pts)
+        center = (
+            sum(p[0] for p in pts) / n,
+            sum(p[1] for p in pts) / n,
+            sum(p[2] for p in pts) / n,
+        )
+    cx, cy, cz = center
+
+    # Parse angle
+    if hasattr(angle, 'x'):
+        rx_deg, ry_deg, rz_deg = angle.x, angle.y, angle.z
+    else:
+        rx_deg, ry_deg, rz_deg = angle[0], angle[1], angle[2]
+
+    rx = math.radians(rx_deg)
+    ry = math.radians(ry_deg)
+    rz = math.radians(rz_deg)
+    cx_r, sx_r = math.cos(rx), math.sin(rx)
+    cy_r, sy_r = math.cos(ry), math.sin(ry)
+    cz_r, sz_r = math.cos(rz), math.sin(rz)
+
+    # R = Rz @ Ry @ Rx
+    R = _np.array([
+        [cz_r * cy_r, cz_r * sy_r * sx_r - sz_r * cx_r, cz_r * sy_r * cx_r + sz_r * sx_r],
+        [sz_r * cy_r, sz_r * sy_r * sx_r + cz_r * cx_r, sz_r * sy_r * cx_r - cz_r * sx_r],
+        [-sy_r,       cy_r * sx_r,                      cy_r * cx_r],
+    ])
+
+    # Rotate points around center
+    mat = sides[0].material if sides and hasattr(sides[0], 'material') else "concrete/concretefloor023a"
+
+    rotated = []
+    for x, y, z in pts:
+        v = _np.array([x - cx, y - cy, z - cz])
+        rv = R @ v
+        rotated.append((cx + rv[0], cy + rv[1], cz + rv[2]))
+
+    # Build convex hull
+    pts_arr = _np.array(rotated, dtype=float)
+    try:
+        hull = ConvexHull(pts_arr)
+    except Exception:
+        return sides
+
+    new_sides = []
+    for simplex in hull.simplices:
+        v0 = pts_arr[simplex[0]]
+        v1 = pts_arr[simplex[1]]
+        v2 = pts_arr[simplex[2]]
+        new_sides.append(Side(
+            plane=Plane(
+                Coord(v0[0], v0[1], v0[2]),
+                Coord(v2[0], v2[1], v2[2]),
+                Coord(v1[0], v1[1], v1[2]),
+            ),
+            material=mat,
+        ))
+    return new_sides
+
+
 # ─── Wedge / Ramp ────────────────────────────────────────────────────────────
 
 def wedge(min_coord: Coord, max_coord: Coord, direction: str = "n",
-          material="concrete/concretefloor023a") -> list[Side]:
+          material="concrete/concretefloor023a",
+          angle: tuple = None) -> list[Side]:
     """Create a 5-sided wedge (ramp).
 
     direction: which way the ramp slopes UP toward.
@@ -454,13 +539,15 @@ def cylinder(center: Coord, radius: float, height: float, segments: int = 8,
             v1[0], v1[1], v1[2],
             material,
         ))
-    return sides
+    return _apply_rotation_to_sides(sides, angle)
+
 
 # ─── Stairs ──────────────────────────────────────────────────────────────────
 
 def stairs(width: float, height: float, count: int, direction: str = "n",
             material="concrete/concretefloor023a",
-            step_depth: float = None) -> list[Brush]:
+            step_depth: float = None,
+            angle: tuple = None) -> list[Brush]:
     """Generate a staircase as a list of Brush objects (one per step).
 
     Each step is a wedge that rises by height/count.
@@ -536,13 +623,16 @@ def stairs(width: float, height: float, count: int, direction: str = "n",
 
         brushes.append(Brush(name=f"step_{i}", sides=step_sides))
 
+    if angle is not None:
+        brushes = [Brush(name=b.name, sides=_apply_rotation_to_sides(b.sides, angle)) for b in brushes]
     return brushes
 
 
 # ─── Hollow ──────────────────────────────────────────────────────────────────
 
 def hollow(min_coord: Coord, max_coord: Coord, wall_thickness: float,
-           material="concrete/concretefloor023a") -> list[Brush]:
+           material="concrete/concretefloor023a",
+           angle: tuple = None) -> list[Brush]:
     """Create a hollow box (room) from a solid box.
 
     Returns 6 brushes: 4 walls + floor + ceiling.
@@ -566,6 +656,8 @@ def hollow(min_coord: Coord, max_coord: Coord, wall_thickness: float,
     # West wall (x=x1)
     brushes.append(Brush(name="wall_w", sides=make_box_sides(x1, y1, z1, x1 + t, y2, z2, material)))
 
+    if angle is not None:
+        brushes = [Brush(name=b.name, sides=_apply_rotation_to_sides(b.sides, angle)) for b in brushes]
     return brushes
 
 
@@ -649,32 +741,47 @@ def array_brush(brush: Brush, count: int, dx: float, dy: float, dz: float) -> li
 # ─── Phase 5 §5: Additional brush helpers ────────────────────────────────────
 
 def rotate_brush(brush: Brush, axis: str = "z", angle_deg: float = 0) -> Brush:
-    """Rotate a brush around the given axis by `angle_deg` degrees.
+    """Rotate a brush around its CENTER by `angle_deg` degrees.
 
     axis: 'x', 'y', or 'z' (rotation around that world axis).
+    The brush is rotated around its geometric center, not the world origin.
     """
     import math
     angle = math.radians(angle_deg)
     cos_a = math.cos(angle)
     sin_a = math.sin(angle)
+
+    # Compute brush centroid (center of all plane points)
+    n_pts = 0
+    cx, cy, cz = 0.0, 0.0, 0.0
+    for side in brush.sides:
+        p = side.plane
+        cx += p.p1.x + p.p2.x + p.p3.x
+        cy += p.p1.y + p.p2.y + p.p3.y
+        cz += p.p1.z + p.p2.z + p.p3.z
+        n_pts += 3
+    if n_pts > 0:
+        cx, cy, cz = cx / n_pts, cy / n_pts, cz / n_pts
+
     new_sides = []
     for side in brush.sides:
         p = side.plane
         if axis == "z":
-            # Rotate around Z: x' = x*cos - y*sin, y' = x*sin + y*cos
+            # Rotate around Z (relative to center): translate to origin, rotate, translate back
             def rot(px, py, pz):
-                return Coord(px * cos_a - py * sin_a,
-                             px * sin_a + py * cos_a, pz)
+                dx, dy = px - cx, py - cy
+                return Coord(cx + dx * cos_a - dy * sin_a,
+                             cy + dx * sin_a + dy * cos_a, pz)
         elif axis == "x":
-            # Rotate around X: y' = y*cos - z*sin, z' = y*sin + z*cos
             def rot(px, py, pz):
-                return Coord(px, py * cos_a - pz * sin_a,
-                             py * sin_a + pz * cos_a)
+                dy, dz = py - cy, pz - cz
+                return Coord(px, cy + dy * cos_a - dz * sin_a,
+                             cz + dy * sin_a + dz * cos_a)
         elif axis == "y":
-            # Rotate around Y: z' = z*cos - x*sin, x' = z*sin + x*cos
             def rot(px, py, pz):
-                return Coord(pz * sin_a + px * cos_a, py,
-                             pz * cos_a - px * sin_a)
+                dx, dz = px - cx, pz - cz
+                return Coord(cx + dz * sin_a + dx * cos_a, py,
+                             cz + dz * cos_a - dx * sin_a)
         else:
             raise ValueError(f"unknown axis: {axis}")
         new_sides.append(Side(
@@ -689,16 +796,51 @@ def rotate_brush(brush: Brush, axis: str = "z", angle_deg: float = 0) -> Brush:
     return Brush(name=brush.name, sides=new_sides, func=brush.func, grid=brush.grid)
 
 
-def scale_brush(brush: Brush, factor: float) -> Brush:
-    """Scale a brush by `factor` (uniform). Origin stays at world origin."""
+def scale_brush(brush: Brush, factor=None, fy=None, fz=None) -> Brush:
+    """Scale a brush around its CENTER.
+
+    Can be called as:
+        scale_brush(brush, 2.0)           # uniform scale by 2x
+        scale_brush(brush, 2.0, 1.0, 0.5) # per-axis: x=2x, y=1x, z=0.5x
+    The brush is scaled relative to its geometric center, not the world origin.
+    """
+    # Normalize arguments: support both uniform and per-axis
+    if fy is None:
+        # Uniform scale: factor applies to all axes
+        if isinstance(factor, (int, float)):
+            sx = sy = sz = float(factor)
+        elif hasattr(factor, 'x'):
+            sx, sy, sz = float(factor.x), float(factor.y), float(factor.z)
+        elif isinstance(factor, (tuple, list)):
+            sx, sy, sz = float(factor[0]), float(factor[1]), float(factor[2])
+        else:
+            sx = sy = sz = 1.0
+    else:
+        sx = float(factor) if factor is not None else 1.0
+        sy = float(fy) if fy is not None else 1.0
+        sz = float(fz) if fz is not None else 1.0
+
+    # Compute brush centroid
+    n_pts = 0
+    cx, cy, cz = 0.0, 0.0, 0.0
+    for side in brush.sides:
+        p = side.plane
+        cx += p.p1.x + p.p2.x + p.p3.x
+        cy += p.p1.y + p.p2.y + p.p3.y
+        cz += p.p1.z + p.p2.z + p.p3.z
+        n_pts += 3
+    if n_pts > 0:
+        cx, cy, cz = cx / n_pts, cy / n_pts, cz / n_pts
+
     new_sides = []
     for side in brush.sides:
         p = side.plane
+        # Scale relative to center: translate to origin, scale, translate back
         new_sides.append(Side(
             plane=Plane(
-                Coord(p.p1.x * factor, p.p1.y * factor, p.p1.z * factor),
-                Coord(p.p2.x * factor, p.p2.y * factor, p.p2.z * factor),
-                Coord(p.p3.x * factor, p.p3.y * factor, p.p3.z * factor),
+                Coord(cx + (p.p1.x - cx) * sx, cy + (p.p1.y - cy) * sy, cz + (p.p1.z - cz) * sz),
+                Coord(cx + (p.p2.x - cx) * sx, cy + (p.p2.y - cy) * sy, cz + (p.p2.z - cz) * sz),
+                Coord(cx + (p.p3.x - cx) * sx, cy + (p.p3.y - cy) * sy, cz + (p.p3.z - cz) * sz),
             ),
             material=side.material,
             uaxis=side.uaxis, vaxis=side.vaxis,
@@ -1734,7 +1876,8 @@ def _split_concave_profile(pts_2d: list) -> list:
 
 
 def prism(profile: list, height: float = 64.0, axis: str = "z",
-          material="concrete/concretewall001a") -> list[Side]:
+          material="concrete/concretewall001a",
+          angle: tuple = None) -> list[Side]:
     """Extrude a 2D polygon profile along an axis to create a prism.
 
     Args:
@@ -1835,7 +1978,7 @@ def prism(profile: list, height: float = 64.0, axis: str = "z",
         sides.append(make_side(b0[0],b0[1],b0[2], b1[0],b1[1],b1[2], t1[0],t1[1],t1[2], material))
         sides.append(make_side(b0[0],b0[1],b0[2], t1[0],t1[1],t1[2], t0[0],t0[1],t0[2], material))
 
-    return sides
+    return _apply_rotation_to_sides(sides, angle)
 
 
 def _slice_brush(brush: Brush, nx: float, ny: float, nz: float, d: float,

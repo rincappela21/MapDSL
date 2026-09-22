@@ -742,18 +742,9 @@ class Parser:
                 return []
             return result
 
-        # box() with optional angle= kwarg
-        if helper_name == 'box':
-            args, kwargs = self._parse_box_args()
-            if helper_name not in brush_helpers.HELPERS:
-                self.error(f"unknown brush helper: {helper_name}")
-            resolved_args = [self._resolve_ref(a) for a in args]
-            fn = brush_helpers.HELPERS[helper_name]
-            result = fn(*resolved_args, **kwargs)
-            return result
-
-        # cylinder() with optional angle= kwarg (Q2: rotated cylinders)
-        if helper_name == 'cylinder':
+        # Helpers that support angle= and material= kwargs
+        _KWARG_HELPERS = {'box', 'cylinder', 'wedge', 'prism', 'angled_wall'}
+        if helper_name in _KWARG_HELPERS:
             args, kwargs = self._parse_box_args()
             if helper_name not in brush_helpers.HELPERS:
                 self.error(f"unknown brush helper: {helper_name}")
@@ -926,6 +917,12 @@ class Parser:
             if t.type == TokenType.LPAREN:
                 coord = self._parse_coord_with_arith()
                 args.append(coord)
+            elif t.type == TokenType.LBRACKET:
+                # Profile list [(x y), ...] or brush ref list [ref("name"), ...]
+                if self.peek(1).type == TokenType.IDENT and self.peek(1).value == 'ref':
+                    args.append(self._parse_brush_ref_list())
+                else:
+                    args.append(self._parse_coord_list())
             elif t.type == TokenType.NUMBER:
                 args.append(float(self.advance().value))
             elif t.type == TokenType.STRING:
