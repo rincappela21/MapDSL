@@ -752,6 +752,16 @@ class Parser:
             result = fn(*resolved_args, **kwargs)
             return result
 
+        # cylinder() with optional angle= kwarg (Q2: rotated cylinders)
+        if helper_name == 'cylinder':
+            args, kwargs = self._parse_box_args()
+            if helper_name not in brush_helpers.HELPERS:
+                self.error(f"unknown brush helper: {helper_name}")
+            resolved_args = [self._resolve_ref(a) for a in args]
+            fn = brush_helpers.HELPERS[helper_name]
+            result = fn(*resolved_args, **kwargs)
+            return result
+
         args = self._parse_helper_args()
 
         # Call the appropriate helper function

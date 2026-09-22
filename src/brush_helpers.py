@@ -320,56 +320,140 @@ def wedge(min_coord: Coord, max_coord: Coord, direction: str = "n",
 # ─── Cylinder ────────────────────────────────────────────────────────────────
 
 def cylinder(center: Coord, radius: float, height: float, segments: int = 8,
-             axis: str = "z", material="concrete/concretefloor023a") -> list[Side]:
-    """Create an N-sided cylinder along the given axis.
+             axis: str = "z", material="concrete/concretefloor023a",
+             angle: tuple = None) -> list[Side]:
+    """Create an N-sided cylinder along the given axis, optionally rotated.
 
     axis: 'x', 'y', or 'z' (default 'z' = vertical cylinder).
+    angle: optional (rx, ry, rz) in degrees. When provided, the cylinder
+          is rotated around its CENTER (not world origin) by the given
+          Euler angles. Rotation order is ZYX (Rz @ Ry @ Rx).
     """
+    # Build the cylinder along the given axis, centered at origin
+    # (we'll translate after rotation if angle is provided)
     sides = []
-    cx, cy, cz = center.x, center.y, center.z
     n = int(segments)
+    cx, cy, cz = center.x, center.y, center.z
 
-    for i in range(n):
-        a1 = (i / n) * 2 * math.pi
-        a2 = ((i + 1) / n) * 2 * math.pi
+    # If no angle, use the fast path (build in-place at the center)
+    if angle is None or angle == (0, 0, 0) or angle == (0.0, 0.0, 0.0):
+        for i in range(n):
+            a1 = (i / n) * 2 * math.pi
+            a2 = ((i + 1) / n) * 2 * math.pi
+
+            if axis == "z":
+                x1 = cx + radius * math.cos(a1)
+                y1 = cy + radius * math.sin(a1)
+                x2 = cx + radius * math.cos(a2)
+                y2 = cy + radius * math.sin(a2)
+                sides.append(make_side(x1, y1, cz, x1, y1, cz + height, x2, y2, cz + height, material))
+            elif axis == "x":
+                y1 = cy + radius * math.cos(a1)
+                z1 = cz + radius * math.sin(a1)
+                y2 = cy + radius * math.cos(a2)
+                z2 = cz + radius * math.sin(a2)
+                sides.append(make_side(cx, y1, z1, cx + height, y1, z1, cx + height, y2, z2, material))
+            elif axis == "y":
+                x1 = cx + radius * math.cos(a1)
+                z1 = cz + radius * math.sin(a1)
+                x2 = cx + radius * math.cos(a2)
+                z2 = cz + radius * math.sin(a2)
+                sides.append(make_side(x1, cy, z1, x1, cy + height, z1, x2, cy + height, z2, material))
+            else:
+                raise ValueError(f"cylinder axis must be 'x', 'y', or 'z', got {axis!r}")
 
         if axis == "z":
-            x1 = cx + radius * math.cos(a1)
-            y1 = cy + radius * math.sin(a1)
-            x2 = cx + radius * math.cos(a2)
-            y2 = cy + radius * math.sin(a2)
-            sides.append(make_side(x1, y1, cz, x1, y1, cz + height, x2, y2, cz + height, material))
+            sides.append(make_side(cx + radius, cy, cz, cx, cy + radius, cz, cx - radius, cy, cz, material))
+            sides.append(make_side(cx + radius, cy, cz + height, cx - radius, cy, cz + height, cx, cy + radius, cz + height, material))
         elif axis == "x":
-            y1 = cy + radius * math.cos(a1)
-            z1 = cz + radius * math.sin(a1)
-            y2 = cy + radius * math.cos(a2)
-            z2 = cz + radius * math.sin(a2)
-            sides.append(make_side(cx, y1, z1, cx + height, y1, z1, cx + height, y2, z2, material))
+            sides.append(make_side(cx, cy + radius, cz, cx, cy, cz + radius, cx, cy - radius, cz, material))
+            sides.append(make_side(cx + height, cy + radius, cz, cx + height, cy - radius, cz, cx + height, cy, cz + radius, material))
         elif axis == "y":
-            x1 = cx + radius * math.cos(a1)
-            z1 = cz + radius * math.sin(a1)
-            x2 = cx + radius * math.cos(a2)
-            z2 = cz + radius * math.sin(a2)
-            sides.append(make_side(x1, cy, z1, x1, cy + height, z1, x2, cy + height, z2, material))
+            sides.append(make_side(cx + radius, cy, cz, cx - radius, cy, cz, cx, cy, cz + radius, material))
+            sides.append(make_side(cx + radius, cy + height, cz, cx, cy + height, cz + radius, cx - radius, cy + height, cz, material))
+
+        return sides
+
+    # --- Rotated cylinder path ---
+    # Build the cylinder centered at ORIGIN along the given axis,
+    # then rotate all points and translate to the target center.
+    import numpy as _np
+    from scipy.spatial import ConvexHull
+
+    # Build vertices: N side vertices at z=0 and z=height, plus cap centers
+    # We build along the default axis first, then rotate.
+    all_pts = []
+    for i in range(n):
+        a = (i / n) * 2 * math.pi
+        if axis == "z":
+            x, y, z = radius * math.cos(a), radius * math.sin(a), 0.0
+        elif axis == "x":
+            x, y, z = 0.0, radius * math.cos(a), radius * math.sin(a)
+        elif axis == "y":
+            x, y, z = radius * math.cos(a), 0.0, radius * math.sin(a)
         else:
             raise ValueError(f"cylinder axis must be 'x', 'y', or 'z', got {axis!r}")
+        all_pts.append([x, y, z])
+        # Top vertex
+        if axis == "z":
+            all_pts.append([x, y, height])
+        elif axis == "x":
+            all_pts.append([height, y, z])
+        elif axis == "y":
+            all_pts.append([x, height, z])
 
+    # Add cap center points (to ensure caps are present in the hull)
     if axis == "z":
-        sides.append(make_side(cx + radius, cy, cz, cx, cy + radius, cz, cx - radius, cy, cz, material))
-        sides.append(make_side(cx + radius, cy, cz + height, cx - radius, cy, cz + height, cx, cy + radius, cz + height, material))
+        all_pts.append([0, 0, 0])
+        all_pts.append([0, 0, height])
     elif axis == "x":
-        # Caps: winding must give INWARD normal (per MapDSL convention).
-        # Back cap at x=cx, outward direction is -X, so normal should be +X (inward).
-        # Front cap at x=cx+height, outward direction is +X, so normal should be -X (inward).
-        # Swap p2/p3 from the natural ordering to flip the winding.
-        sides.append(make_side(cx, cy + radius, cz, cx, cy, cz + radius, cx, cy - radius, cz, material))
-        sides.append(make_side(cx + height, cy + radius, cz, cx + height, cy - radius, cz, cx + height, cy, cz + radius, material))
+        all_pts.append([0, 0, 0])
+        all_pts.append([height, 0, 0])
     elif axis == "y":
-        # Back cap at y=cy, outward = -Y, inward normal = +Y.
-        # Front cap at y=cy+height, outward = +Y, inward normal = -Y.
-        sides.append(make_side(cx + radius, cy, cz, cx - radius, cy, cz, cx, cy, cz + radius, material))
-        sides.append(make_side(cx + radius, cy + height, cz, cx, cy + height, cz + radius, cx - radius, cy + height, cz, material))
+        all_pts.append([0, 0, 0])
+        all_pts.append([0, height, 0])
 
+    # Parse angle
+    if hasattr(angle, 'x'):
+        rx_deg, ry_deg, rz_deg = angle.x, angle.y, angle.z
+    else:
+        rx_deg, ry_deg, rz_deg = angle[0], angle[1], angle[2]
+
+    rx = math.radians(rx_deg)
+    ry = math.radians(ry_deg)
+    rz = math.radians(rz_deg)
+    cx_r, sx_r = math.cos(rx), math.sin(rx)
+    cy_r, sy_r = math.cos(ry), math.sin(ry)
+    cz_r, sz_r = math.cos(rz), math.sin(rz)
+
+    # R = Rz @ Ry @ Rx
+    R = _np.array([
+        [cz_r * cy_r, cz_r * sy_r * sx_r - sz_r * cx_r, cz_r * sy_r * cx_r + sz_r * sx_r],
+        [sz_r * cy_r, sz_r * sy_r * sx_r + cz_r * cx_r, sz_r * sy_r * cx_r - cz_r * sx_r],
+        [-sy_r,       cy_r * sx_r,                      cy_r * cx_r],
+    ])
+
+    # Rotate all points and translate to center
+    rotated_pts = []
+    for pt in all_pts:
+        v = _np.array(pt)
+        rv = R @ v
+        rotated_pts.append((cx + rv[0], cy + rv[1], cz + rv[2]))
+
+    # Build convex hull → triangulated faces
+    pts = _np.array(rotated_pts, dtype=float)
+    hull = ConvexHull(pts)
+    sides = []
+    for simplex in hull.simplices:
+        v0 = pts[simplex[0]]
+        v1 = pts[simplex[1]]
+        v2 = pts[simplex[2]]
+        sides.append(make_side(
+            v0[0], v0[1], v0[2],
+            v2[0], v2[1], v2[2],
+            v1[0], v1[1], v1[2],
+            material,
+        ))
     return sides
 
 # ─── Stairs ──────────────────────────────────────────────────────────────────

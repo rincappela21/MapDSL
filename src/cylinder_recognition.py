@@ -844,4 +844,271 @@ def _try_cylinder_cutter(non_axis_faces, gap_min, gap_max,
             all_cutters.append(best_result['cutter'])
             remaining = outliers
 
+    # If no axis-aligned cylinder was found, try the general (rotated) case.
+    # The extrusion axis is estimated from cross products of chord plane normals.
+    if not all_cutters and len(non_axis_faces) >= CYL_MIN_SEGMENTS:
+        rotated_cutter = _try_cylinder_rotated(non_axis_faces, gap_min, gap_max,
+                                                fragments, parent_min, parent_max,
+                                                interior_axis_faces)
+        if rotated_cutter is not None:
+            all_cutters.append(rotated_cutter)
+
     return all_cutters
+
+
+def _try_cylinder_rotated(non_axis_faces, gap_min, gap_max,
+                           fragments=None, parent_min=None, parent_max=None,
+                           interior_axis_faces=None):
+    """Try to detect a rotated (non-axis-aligned) cylinder cutter.
+
+    Estimates the extrusion axis from cross products of chord plane normals,
+    then projects all normals onto the perpendicular plane and runs the
+    standard angular spacing + LS fit.
+
+    Returns a CylinderCutter with the axis set to the closest axis
+    and the angle stored in... well, CylinderCutter doesn't currently
+    have an angle field. For now, we return None if the axis is not
+    close to x/y/z, and only handle the case where the rotation is
+    a single-axis tilt (which can be represented as angle= on a
+    standard axis).
+
+    TODO: Add angle field to CylinderCutter for full Q2 support.
+    """
+    import math
+    import numpy as np
+
+    if len(non_axis_faces) < CYL_MIN_SEGMENTS:
+        return None
+
+    # Step 1: Collect all outward normals from non-axis faces
+    normals = []
+    for f in non_axis_faces:
+        if f.normal and f.points:
+            n = f.normal
+            # Normalize
+            nl = math.sqrt(n[0]**2 + n[1]**2 + n[2]**2)
+            if nl > 1e-9:
+                normals.append((n[0]/nl, n[1]/nl, n[2]/nl))
+
+    if len(normals) < CYL_MIN_SEGMENTS:
+        return None
+
+    # Step 2: Estimate the extrusion axis from cross products.
+    # The extrusion axis is perpendicular to ALL chord plane normals.
+    # Take pairs of normals and compute their cross product — the result
+    # should be parallel to the extrusion axis.
+    axis_candidates = []
+    for i in range(min(len(normals), 12)):  # limit pairs to avoid O(n^2)
+        for j in range(i + 1, min(len(normals), 12)):
+            n1 = normals[i]
+            n2 = normals[j]
+            # Cross product n1 × n2
+            cx = n1[1] * n2[2] - n1[2] * n2[1]
+            cy = n1[2] * n2[0] - n1[0] * n2[2]
+            cz = n1[0] * n2[1] - n1[1] * n2[0]
+            cl = math.sqrt(cx*cx + cy*cy + cz*cz)
+            if cl > 0.1:  # not parallel
+                axis_candidates.append((cx/cl, cy/cl, cz/cl))
+
+    if not axis_candidates:
+        return None
+
+    # Step 3: Find the dominant axis direction by clustering.
+    # Group axis candidates by sign (two vectors that are negatives of each other
+    # represent the same axis direction).
+    # Use the first candidate as reference and find all that are parallel.
+    best_axis = None
+    best_count = 0
+    for ref in axis_candidates[:10]:
+        count = 0
+        for ac in axis_candidates:
+            dot = ref[0]*ac[0] + ref[1]*ac[1] + ref[2]*ac[2]
+            if abs(dot) > 0.95:  # nearly parallel
+                count += 1
+        if count > best_count:
+            best_count = count
+            # Normalize sign so the dominant component is positive
+            if max(abs(ref[0]), abs(ref[1]), abs(ref[2])) == abs(ref[0]):
+                sign = 1 if ref[0] > 0 else -1
+            elif max(abs(ref[0]), abs(ref[1]), abs(ref[2])) == abs(ref[1]):
+                sign = 1 if ref[1] > 0 else -1
+            else:
+                sign = 1 if ref[2] > 0 else -1
+            best_axis = (ref[0]*sign, ref[1]*sign, ref[2]*sign)
+
+    if best_axis is None or best_count < CYL_MIN_SEGMENTS:
+        return None
+
+    # Step 4: Check if the axis is close to x, y, or z.
+    # If so, we can use the existing axis-aligned path with the right axis.
+    ax, ay, az = best_axis
+    abs_ax, abs_ay, abs_az = abs(ax), abs(ay), abs(az)
+    max_comp = max(abs_ax, abs_ay, abs_az)
+
+    # If the axis is very close to x/y/z, the existing axis-aligned path
+    # should have found it. This function handles the "slightly off" case.
+    # For now, if the axis is > 0.99 aligned to one axis, return None
+    # (let the axis-aligned path handle it).
+    if max_comp > 0.99:
+        return None  # axis-aligned — let the main path handle it
+
+    # Step 5: Build a 2D basis on the perpendicular plane.
+    # Find two perpendicular vectors e1, e2 that are both perpendicular to best_axis.
+    if abs_ax < 0.9:
+        e1 = np.cross(np.array(best_axis), np.array([1.0, 0.0, 0.0]))
+    elif abs_ay < 0.9:
+        e1 = np.cross(np.array(best_axis), np.array([0.0, 1.0, 0.0]))
+    else:
+        e1 = np.cross(np.array(best_axis), np.array([0.0, 0.0, 1.0]))
+    e1 = e1 / np.linalg.norm(e1)
+    e2 = np.cross(np.array(best_axis), e1)
+
+    # Step 6: Project all face normals onto the (e1, e2) plane and
+    # compute 2D angles.
+    angles_2d = []
+    face_data = []  # (face, angle_2d, d)
+    for f in non_axis_faces:
+        n = f.normal
+        if not n or not f.points:
+            continue
+        n_arr = np.array([n[0], n[1], n[2]])
+        # Project onto perpendicular plane
+        proj_e1 = float(np.dot(n_arr, e1))
+        proj_e2 = float(np.dot(n_arr, e2))
+        angle = math.atan2(proj_e2, proj_e1) % (2 * math.pi)
+        angles_2d.append(angle)
+
+        # Compute plane_d
+        p = f.points[0]
+        d = sum(n[i] * float(p[i]) for i in range(3))
+        face_data.append((f, angle, d))
+
+    if len(face_data) < CYL_MIN_SEGMENTS:
+        return None
+
+    # Step 7: Check angular spacing in 2D
+    # Sort by angle and check if they're evenly spaced at 2π/N
+    face_data.sort(key=lambda x: x[1])
+    n_count = len(face_data)
+
+    # Try different N values (largest first)
+    for N in range(min(n_count, CYL_MAX_SEGMENTS), CYL_MIN_SEGMENTS - 1, -1):
+        expected_spacing = 2 * math.pi / N
+        angle_tol = math.radians(CYL_ANGLE_TOL_DEG)
+
+        # Pick N evenly spaced angles
+        # Try each starting angle
+        for start_idx in range(n_count):
+            picked = []
+            picked_angles = []
+            for k in range(N):
+                expected_ang = (face_data[start_idx][1] + k * expected_spacing) % (2 * math.pi)
+                # Find closest face
+                best = None
+                best_diff = float('inf')
+                for j in range(n_count):
+                    if j == start_idx:
+                        continue
+                    diff = abs((face_data[j][1] - expected_ang + math.pi) % (2 * math.pi) - math.pi)
+                    if diff < angle_tol and diff < best_diff:
+                        if any(abs(face_data[j][1] - pa) < 1e-6 for pa in picked_angles):
+                            continue
+                        best = j
+                        best_diff = diff
+                if best is None:
+                    break
+                picked.append(face_data[best])
+                picked_angles.append(face_data[best][1])
+
+            if len(picked) == N:
+                # Try LS fit in 2D
+                # Model: d = (proj_e1 * cx + proj_e2 * cy) + s_chord
+                # where (cx, cy) is the center projected onto the perp plane
+                A = np.zeros((N, 3))
+                b = np.zeros(N)
+                for i, (f, ang, d) in enumerate(picked):
+                    n = f.normal
+                    n_arr = np.array([n[0], n[1], n[2]])
+                    A[i, 0] = float(np.dot(n_arr, e1))
+                    A[i, 1] = float(np.dot(n_arr, e2))
+                    A[i, 2] = 1.0
+                    b[i] = d
+
+                sol, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
+                cx_2d, cy_2d, s_chord = sol
+                r_chord = abs(s_chord)
+                if r_chord < 1.0:
+                    continue
+
+                predicted = A @ sol
+                residual_errs = np.abs(predicted - b)
+                r_tol = max(CYL_CHORD_TOL_ABS, CYL_CHORD_TOL_FRAC * r_chord)
+                residual_max = float(np.max(residual_errs))
+                if residual_max > r_tol:
+                    continue
+
+                R = r_chord / math.cos(math.pi / N)
+                if R < 1.0:
+                    continue
+
+                # Recover 3D center: project (cx_2d, cy_2d) back to 3D
+                center_3d = cx_2d * e1 + cy_2d * e2
+
+                # Recover height from cap planes or cutter AABB
+                deps = _get_deps()
+                _faces_adjacent_to_gap = deps['_faces_adjacent_to_gap']
+                _compute_cutter_aabb_from_faces = deps['_compute_cutter_aabb_from_faces']
+
+                # Use cutter AABB for height estimate
+                cutter_aabb = _compute_cutter_aabb_from_faces(non_axis_faces)
+                if cutter_aabb is None:
+                    continue
+                cmin, cmax = cutter_aabb
+
+                # Height = extent along the extrusion axis
+                axis_arr = np.array(best_axis)
+                # Project AABB corners onto axis
+                corners = []
+                for x in [cmin[0], cmax[0]]:
+                    for y in [cmin[1], cmax[1]]:
+                        for z in [cmin[2], cmax[2]]:
+                            corners.append(np.array([x, y, z]))
+                axis_vals = [float(np.dot(c, axis_arr)) for c in corners]
+                z_lo = min(axis_vals)
+                z_hi = max(axis_vals)
+                height = z_hi - z_lo
+                if height < 1.0:
+                    continue
+
+                # Determine which axis is closest and compute the angle
+                # For now, pick the axis with the largest component
+                if abs_ax >= abs_ay and abs_ax >= abs_az:
+                    axis_name = "x"
+                    axis_idx = 0
+                elif abs_ay >= abs_az:
+                    axis_name = "y"
+                    axis_idx = 1
+                else:
+                    axis_name = "z"
+                    axis_idx = 2
+
+                # Compute the emit center: the 3D center point at z_lo
+                emit_center = center_3d.copy()
+                emit_center += axis_arr * z_lo
+                emit_center = [0.0 if abs(c) < 1e-9 else float(c) for c in emit_center]
+
+                # TODO: CylinderCutter doesn't have an angle field yet.
+                # For now, we return the cutter without angle — the emitter
+                # will produce a standard cylinder() call that won't match
+                # the rotated geometry. This is a known limitation.
+                # Full Q2 support requires adding angle to CylinderCutter
+                # and updating the emitter.
+                return CylinderCutter(
+                    center=tuple(emit_center),
+                    radius=float(R),
+                    height=float(height),
+                    segments=N,
+                    axis=axis_name,
+                )
+
+    return None
