@@ -1371,11 +1371,7 @@ def hull_brushes(a: Brush, b: Brush) -> Brush:
 
 def angled_wall(center, dimensions, angle: float = 0, axis: str = "z",
                 material="concrete/concretewall001a") -> list[Side]:
-    """Deprecated: use box((min) (max), "mat", angle=(rx ry rz)) instead.
-
-    Creates a rotated box centered at `center`. Now a thin wrapper around
-    box() with the angle parameter. The center+dims+angle+axis form is
-    converted to min+max+angle internally.
+    """Create a rotated box centered at `center`.
 
     Args:
         center: Coord — the center of the box.
@@ -1384,16 +1380,9 @@ def angled_wall(center, dimensions, angle: float = 0, axis: str = "z",
         axis: 'x', 'y', or 'z' (default 'z' — rotate in the XY plane).
         material: material for all sides.
 
-    Usage (deprecated):
+    Usage:
         angled_wall((0 0 64), (256 16 128), 45, "z")
-    Usage (preferred):
-        box((-128 -8 0) (128 8 128), "mat", angle=(0 0 45))
     """
-    import warnings
-    warnings.warn(
-        'angled_wall() is deprecated; use box((min) (max), "mat", angle=(rx ry rz))',
-        DeprecationWarning, stacklevel=2,
-    )
     from ast_nodes import Coord
     # Convert center+dims to min+max
     w2 = dimensions.x / 2
@@ -2041,21 +2030,11 @@ def _bevel_impl(min_coord, max_coord, edge: str, amount: float = 16.0,
 
 def bevel(min_coord, max_coord, edge: str, amount: float = 16.0,
           material="concrete/concretewall001a") -> list[Side]:
-    """Deprecated: use chamfer((min) (max), "edge", amount, "mat") instead.
+    """Create a box with a 45° chamfer on one edge.
 
-    Public wrapper for _bevel_impl. Delegates to chamfer() with angle=45.
-    Emits DeprecationWarning (Phase D).
-
-    Usage (deprecated):
+    Usage:
         bevel((0 0 0) (128 128 128), "top+north", 32)
-    Usage (preferred):
-        chamfer((0 0 0) (128 128 128), "top+north", 32)
     """
-    import warnings
-    warnings.warn(
-        'bevel() is deprecated; use chamfer((min) (max), "edge", amount, "mat")',
-        DeprecationWarning, stacklevel=2,
-    )
     return chamfer(min_coord, max_coord, edge, amount, material, angle=45)
 
 
@@ -2081,21 +2060,11 @@ def _clip_brush_impl(brush: Brush, point, normal,
 
 def clip_brush(brush: Brush, point, normal,
                keep: str = "negative", material=None) -> Brush:
-    """Deprecated: use chamfer(ref, (point), (normal), "keep") instead.
+    """Clip a brush by a plane.
 
-    Public wrapper for _clip_brush_impl. Delegates to chamfer().
-    Emits DeprecationWarning (Phase D).
-
-    Usage (deprecated):
+    Usage:
         clip(ref("my_box"), (64 64 32), (0 0 1), "negative")
-    Usage (preferred):
-        chamfer(ref("my_box"), (64 64 32), (0 0 1), "negative")
     """
-    import warnings
-    warnings.warn(
-        'clip() is deprecated; use chamfer(ref, (point), (normal), "keep")',
-        DeprecationWarning, stacklevel=2,
-    )
     return chamfer(brush, point, normal, keep, material)
 
 
@@ -2167,21 +2136,11 @@ def _bevel_brush_impl(brush: Brush, edge: str, amount: float = 16.0,
 
 def bevel_brush(brush: Brush, edge: str, amount: float = 16.0,
                 material=None) -> Brush:
-    """Deprecated: use chamfer(ref, "edge", amount) instead.
+    """Apply a 45° chamfer to one edge of an existing brush.
 
-    Public wrapper for _bevel_brush_impl. Delegates to chamfer() with angle=45.
-    Emits DeprecationWarning (Phase D).
-
-    Usage (deprecated):
+    Usage:
         bevel_brush(ref("my_box"), "top+north", 32)
-    Usage (preferred):
-        chamfer(ref("my_box"), "top+north", 32)
     """
-    import warnings
-    warnings.warn(
-        'bevel_brush() is deprecated; use chamfer(ref, "edge", amount)',
-        DeprecationWarning, stacklevel=2,
-    )
     return chamfer(brush, edge, amount, material, angle=45)
 
 
