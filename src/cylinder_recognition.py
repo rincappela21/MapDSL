@@ -1165,15 +1165,24 @@ def _try_cylinder_rotated(non_axis_faces, gap_min, gap_max,
     if len(non_axis_faces) < CYL_MIN_SEGMENTS:
         return None
 
-    # Step 1: Collect all outward normals from non-axis faces
+    # Step 1: Collect all outward normals from non-axis faces.
+    # CRITICAL: Filter to only include faces that are likely cylinder side faces.
+    # Fragment faces include parent box walls (axis-aligned) and cylinder side faces
+    # (non-axis-aligned). The cross-product axis estimation only works on cylinder
+    # side faces — mixing in box wall faces produces wrong axis directions.
     normals = []
     for f in non_axis_faces:
         if f.normal and f.points:
             n = f.normal
-            # Normalize
             nl = math.sqrt(n[0]**2 + n[1]**2 + n[2]**2)
             if nl > 1e-9:
-                normals.append((n[0]/nl, n[1]/nl, n[2]/nl))
+                n_unit = (n[0]/nl, n[1]/nl, n[2]/nl)
+                # Skip axis-aligned faces (box walls) — they're not cylinder side faces.
+                # Use 0.99 threshold to keep cylinder side faces that are nearly axis-aligned
+                # due to small tilt angles.
+                if abs(n_unit[0]) > 0.99 or abs(n_unit[1]) > 0.99 or abs(n_unit[2]) > 0.99:
+                    continue
+                normals.append(n_unit)
 
     if len(normals) < CYL_MIN_SEGMENTS:
         return None
@@ -1230,11 +1239,10 @@ def _try_cylinder_rotated(non_axis_faces, gap_min, gap_max,
     abs_ax, abs_ay, abs_az = abs(ax), abs(ay), abs(az)
     max_comp = max(abs_ax, abs_ay, abs_az)
 
-    # If the axis is very close to x/y/z, the existing axis-aligned path
-    # should have found it. This function handles the "slightly off" case.
-    # For now, if the axis is > 0.99 aligned to one axis, return None
-    # (let the axis-aligned path handle it).
-    if max_comp > 0.99:
+    # If the axis is very close to x/y/z, the axis-aligned path should have found it.
+    # Use a tighter threshold (0.999) so that small tilts (7°+) are still detected
+    # as "rotated" rather than being rejected as "axis-aligned".
+    if max_comp > 0.999:
         return None  # axis-aligned — let the main path handle it
 
     # Step 5: Build a 2D basis on the perpendicular plane.
@@ -1271,177 +1279,206 @@ def _try_cylinder_rotated(non_axis_faces, gap_min, gap_max,
     if len(face_data) < CYL_MIN_SEGMENTS:
         return None
 
-    # Step 7: Check angular spacing in 2D
-    # Sort by angle and check if they're evenly spaced at 2π/N
-    face_data.sort(key=lambda x: x[1])
-    n_count = len(face_data)
+    # Step 7: Project normals onto 2D and find regular N-gon subset.
+    # Build 2D-projected items for the greedy picker.
+    # Only include non-axis-aligned faces (cylinder side faces, not box walls).
+    # Also dedup by normal direction — the same cylinder side face appears on
+    # multiple fragments with the same normal but different plane_d values.
+    # We keep the entry whose plane_d is closest to the parent center.
+    items_by_angle = {}  # rounded_angle -> list of (n_2d, d)
+    for f in non_axis_faces:
+        n = f.normal
+        if not n or not f.points:
+            continue
+        n_arr = np.array([n[0], n[1], n[2]])
+        nl = np.linalg.norm(n_arr)
+        if nl < 1e-9:
+            continue
+        n_arr = n_arr / nl
+        # Skip axis-aligned faces (box walls)
+        if abs(n_arr[0]) > 0.99 or abs(n_arr[1]) > 0.99 or abs(n_arr[2]) > 0.99:
+            continue
+        # Skip faces whose normal is mostly along the axis (caps)
+        axis_component = abs(float(np.dot(n_arr, np.array(best_axis))))
+        if axis_component > 0.9:
+            continue
+        proj_e1 = float(np.dot(n_arr, e1))
+        proj_e2 = float(np.dot(n_arr, e2))
+        n_2d = (proj_e1, proj_e2, 0.0)
+        p = f.points[0]
+        d = sum(n[i] * float(p[i]) for i in range(3))
+        # Round angle to nearest 5° for grouping
+        angle_deg = round(math.degrees(math.atan2(proj_e2, proj_e1)) / 5) * 5
+        if angle_deg not in items_by_angle:
+            items_by_angle[angle_deg] = []
+        items_by_angle[angle_deg].append((n_2d, d))
 
-    # Try different N values (largest first)
-    for N in range(min(n_count, CYL_MAX_SEGMENTS), CYL_MIN_SEGMENTS - 1, -1):
-        expected_spacing = 2 * math.pi / N
-        angle_tol = math.radians(CYL_ANGLE_TOL_DEG)
+    # For each angle, try ALL entries — the greedy picker will try each combination.
+    # The cylinder side face has d = n·c + s_chord. Fragment interior faces at the
+    # same angle have different d values. We need to try each one.
+    items_2d = []
+    for angle_deg in sorted(items_by_angle.keys()):
+        for item in items_by_angle[angle_deg]:
+            items_2d.append(item)
 
-        # Pick N evenly spaced angles
-        # Try each starting angle
-        for start_idx in range(n_count):
-            picked = []
-            picked_angles = []
-            for k in range(N):
-                expected_ang = (face_data[start_idx][1] + k * expected_spacing) % (2 * math.pi)
-                # Find closest face
-                best = None
-                best_diff = float('inf')
-                for j in range(n_count):
-                    if j == start_idx:
-                        continue
-                    diff = abs((face_data[j][1] - expected_ang + math.pi) % (2 * math.pi) - math.pi)
-                    if diff < angle_tol and diff < best_diff:
-                        if any(abs(face_data[j][1] - pa) < 1e-6 for pa in picked_angles):
+    if len(items_2d) < CYL_MIN_SEGMENTS:
+        return None
+
+    # Try outlier removal first, then greedy picker as fallback.
+    # For the greedy picker, we need to handle duplicate angles — the same
+    # cylinder side face angle appears on multiple fragments with different
+    # d values. We try each combination of (angle, d) and validate with LS fit.
+    chosen, N = _cylinder_remove_outliers(items_2d, [0, 1])
+    if chosen is None:
+        # Greedy picker with LS validation — handles duplicate angles by
+        # trying all entries at each expected angle position.
+        n_count = len(items_2d)
+        for N_try in range(min(n_count, CYL_MAX_SEGMENTS), CYL_MIN_SEGMENTS - 1, -1):
+            expected_spacing = 2 * math.pi / N_try
+            angle_tol = math.radians(CYL_ANGLE_TOL_DEG)
+            for start_idx in range(n_count):
+                picked = [items_2d[start_idx]]
+                picked_angles = [math.atan2(items_2d[start_idx][0][1], items_2d[start_idx][0][0])]
+                for k in range(1, N_try):
+                    expected_ang = (picked_angles[0] + k * expected_spacing) % (2 * math.pi)
+                    # Find ALL faces near this angle, then try each one
+                    candidates = []
+                    for j in range(n_count):
+                        if j == start_idx:
                             continue
-                        best = j
-                        best_diff = diff
-                if best is None:
-                    break
-                picked.append(face_data[best])
-                picked_angles.append(face_data[best][1])
+                        ang_j = math.atan2(items_2d[j][0][1], items_2d[j][0][0])
+                        diff = abs((ang_j - expected_ang + math.pi) % (2 * math.pi) - math.pi)
+                        if diff < angle_tol:
+                            if any(abs(ang_j - pa) < 1e-6 for pa in picked_angles):
+                                continue
+                            candidates.append((j, diff))
+                    if not candidates:
+                        break
+                    # Try each candidate and pick the one that gives the best
+                    # incremental LS fit (lowest residual so far)
+                    best_j = None
+                    best_fit_resid = float('inf')
+                    for j, _ in candidates:
+                        trial = picked + [items_2d[j]]
+                        if len(trial) >= 3:
+                            A_t = np.zeros((len(trial), 3))
+                            b_t = np.zeros(len(trial))
+                            for ii, (nn, dd) in enumerate(trial):
+                                A_t[ii, 0] = nn[0]
+                                A_t[ii, 1] = nn[1]
+                                A_t[ii, 2] = 1.0
+                                b_t[ii] = dd
+                            sol_t, _, _, _ = np.linalg.lstsq(A_t, b_t, rcond=None)
+                            predicted_t = A_t @ sol_t
+                            resid_t = float(np.max(np.abs(predicted_t - b_t)))
+                            if resid_t < best_fit_resid:
+                                best_fit_resid = resid_t
+                                best_j = j
+                        elif best_j is None:
+                            best_j = j
+                    if best_j is None:
+                        break
+                    picked.append(items_2d[best_j])
+                    picked_angles.append(math.atan2(items_2d[best_j][0][1], items_2d[best_j][0][0]))
+                if len(picked) == N_try:
+                    fit = _cylinder_fit_subset(picked, [0, 1], N_try, math, np)
+                    if fit is not None:
+                        chosen = picked
+                        N = N_try
+                        break
+            if chosen is not None:
+                break
 
-            if len(picked) == N:
-                # Try LS fit in 2D
-                # Model: d = (proj_e1 * cx + proj_e2 * cy) + s_chord
-                # where (cx, cy) is the center projected onto the perp plane
-                A = np.zeros((N, 3))
-                b = np.zeros(N)
-                for i, (f, ang, d) in enumerate(picked):
-                    n = f.normal
-                    n_arr = np.array([n[0], n[1], n[2]])
-                    A[i, 0] = float(np.dot(n_arr, e1))
-                    A[i, 1] = float(np.dot(n_arr, e2))
-                    A[i, 2] = 1.0
-                    b[i] = d
+    if chosen is None:
+        return None
 
-                sol, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
-                cx_2d, cy_2d, s_chord = sol
-                r_chord = abs(s_chord)
-                if r_chord < 1.0:
-                    continue
+    # LS fit in 2D — use n[0]/n[1] directly (already projected)
+    N = len(chosen)
+    A = np.zeros((N, 3))
+    b = np.zeros(N)
+    for i, (n, d) in enumerate(chosen):
+        A[i, 0] = n[0]  # = n·e1
+        A[i, 1] = n[1]  # = n·e2
+        A[i, 2] = 1.0
+        b[i] = d
 
-                predicted = A @ sol
-                residual_errs = np.abs(predicted - b)
-                r_tol = max(CYL_CHORD_TOL_ABS, CYL_CHORD_TOL_FRAC * r_chord)
-                residual_max = float(np.max(residual_errs))
-                if residual_max > r_tol:
-                    continue
+    sol, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
+    cx_2d, cy_2d, s_chord = sol
+    r_chord = abs(s_chord)
+    if r_chord < 1.0:
+        return None
 
-                R = r_chord / math.cos(math.pi / N)
-                if R < 1.0:
-                    continue
+    predicted = A @ sol
+    residual_errs = np.abs(predicted - b)
+    r_tol = max(CYL_CHORD_TOL_ABS, CYL_CHORD_TOL_FRAC * r_chord)
+    residual_max = float(np.max(residual_errs))
+    if residual_max > r_tol:
+        return None
 
-                # Recover 3D center: project (cx_2d, cy_2d) back to 3D
-                center_3d = cx_2d * e1 + cy_2d * e2
+    R = r_chord / math.cos(math.pi / N)
+    if R < 1.0:
+        return None
 
-                # Recover height from cap planes or cutter AABB
-                deps = _get_deps()
-                _faces_adjacent_to_gap = deps['_faces_adjacent_to_gap']
+    # Recover 3D center
+    center_3d = cx_2d * e1 + cy_2d * e2
 
-                # Height = extent along the extrusion axis.
-                # Project ALL face vertices directly onto the axis (not AABB corners)
-                axis_arr = np.array(best_axis)
-                axis_vals = []
-                for f in non_axis_faces:
-                    if f.points:
-                        for p in f.points:
-                            axis_vals.append(float(np.dot(np.array([float(p[0]), float(p[1]), float(p[2])]), axis_arr)))
-                if not axis_vals:
-                    continue
-                z_lo = min(axis_vals)
-                z_hi = max(axis_vals)
-                height = z_hi - z_lo
-                if height < 1.0:
-                    continue
+    # Height from the AABB of the cutter (gap_min, gap_max).
+    # The cutter AABB is the bounding box of all cylinder side face vertices.
+    # We project the AABB corners onto the axis to get the extent.
+    deps_h = _get_deps()
+    _compute_cutter_aabb_from_faces = deps_h['_compute_cutter_aabb_from_faces']
+    cutter_aabb = _compute_cutter_aabb_from_faces(non_axis_faces)
+    if cutter_aabb is None:
+        return None
+    cmin, cmax = cutter_aabb
+    axis_arr = np.array(best_axis)
+    # Project all 8 AABB corners onto axis
+    axis_vals = []
+    for x in [cmin[0], cmax[0]]:
+        for y in [cmin[1], cmax[1]]:
+            for z in [cmin[2], cmax[2]]:
+                axis_vals.append(float(np.dot(np.array([x, y, z]), axis_arr)))
+    z_lo = min(axis_vals)
+    z_hi = max(axis_vals)
+    height = z_hi - z_lo
+    if height < 1.0:
+        return None
 
-                # Determine which axis is closest and compute the angle
-                # For now, pick the axis with the largest component
-                if abs_ax >= abs_ay and abs_ax >= abs_az:
-                    axis_name = "x"
-                    axis_idx = 0
-                elif abs_ay >= abs_az:
-                    axis_name = "y"
-                    axis_idx = 1
-                else:
-                    axis_name = "z"
-                    axis_idx = 2
+    # Determine closest axis and compute Euler angles (same as standalone)
+    if abs_ax >= abs_ay and abs_ax >= abs_az:
+        axis_name = "x"
+        ry = math.degrees(math.asin(max(-1, min(1, -az))))
+        cos_ry = math.cos(math.radians(ry))
+        if abs(cos_ry) > 1e-6:
+            rz = math.degrees(math.atan2(ay, ax / cos_ry if abs(ax) > 1e-9 else cos_ry))
+        else:
+            rz = 0.0
+        angle_tuple = (0.0, ry, rz)
+    elif abs_ay >= abs_az:
+        axis_name = "y"
+        rx = math.degrees(math.asin(max(-1, min(1, az))))
+        rz = math.degrees(math.asin(max(-1, min(1, ax))))
+        angle_tuple = (rx, 0.0, rz)
+    else:
+        axis_name = "z"
+        ry = math.degrees(math.asin(max(-1, min(1, ax))))
+        cos_ry = math.cos(math.radians(ry))
+        if abs(cos_ry) > 1e-6:
+            rx = math.degrees(math.atan2(-ay, az / cos_ry if abs(az) > 1e-9 else cos_ry))
+        else:
+            rx = 0.0
+        angle_tuple = (rx, ry, 0.0)
 
-                # Compute Euler angles (rx, ry, rz) to rotate the standard
-                # axis vector to the estimated axis direction.
-                # We use ZYX convention: R = Rz(rz) @ Ry(ry) @ Rx(rx)
-                # The standard axis vectors are: x=(1,0,0), y=(0,1,0), z=(0,0,1)
-                # We need R @ standard_axis = best_axis
-                #
-                # For axis="z": R @ (0,0,1) = (ax, ay, az)
-                #   R[:,2] = (ax, ay, az) (third column of R)
-                #   From the rotation matrix:
-                #     R[0,2] = cz*sy*cx + sz*sx = ax
-                #     R[1,2] = sz*sy*cx - cz*sx = ay
-                #     R[2,2] = cy*cx = az
-                #   Since az = cos(ry)*cos(rx), and for small rotations
-                #   rx ≈ atan2(ay, az) and ry ≈ -atan2(ax, sqrt(ay^2+az^2))
-                #
-                # Simpler approach: compute rx and ry from the axis direction,
-                # leaving rz=0 (we handle the in-plane rotation by the cylinder's
-                # own segment angles, which are recovered by the LS fit).
-                angle_tuple = None
-                if axis_name == "z":
-                    # Standard axis is (0,0,1). We need (ax,ay,az).
-                    # rx = rotation around X, ry = rotation around Y
-                    # R @ (0,0,1) = (-sin(ry), cos(ry)*sin(rx), cos(ry)*cos(rx))
-                    # So: ax = -sin(ry), ay = cos(ry)*sin(rx), az = cos(ry)*cos(rx)
-                    # ry = -asin(ax) (or atan2(-ax, sqrt(ay^2+az^2)))
-                    # rx = atan2(ay, az)
-                    ry = math.degrees(math.asin(max(-1, min(1, -ax))))
-                    # After ry rotation, project back to get rx
-                    cos_ry = math.cos(math.radians(ry))
-                    if abs(cos_ry) > 1e-6:
-                        rx = math.degrees(math.atan2(ay, az / cos_ry if abs(az) > 1e-9 else cos_ry))
-                    else:
-                        rx = 0.0
-                    angle_tuple = (rx, ry, 0.0)
-                elif axis_name == "x":
-                    # Standard axis is (1,0,0). We need (ax,ay,az).
-                    # R @ (1,0,0) = (cos(ry)*cos(rz), cos(ry)*sin(rz), -sin(ry))
-                    # So: ax = cos(ry)*cos(rz), ay = cos(ry)*sin(rz), az = -sin(ry)
-                    # ry = -asin(az), rz = atan2(ay, ax)
-                    ry = math.degrees(math.asin(max(-1, min(1, -az))))
-                    cos_ry = math.cos(math.radians(ry))
-                    if abs(cos_ry) > 1e-6:
-                        rz = math.degrees(math.atan2(ay, ax / cos_ry if abs(ax) > 1e-9 else cos_ry))
-                    else:
-                        rz = 0.0
-                    angle_tuple = (0.0, ry, rz)
-                elif axis_name == "y":
-                    # Standard axis is (0,1,0). We need (ax,ay,az).
-                    # R @ (0,1,0) = (cz*sy*sx - sz*cx, sz*sy*sx + cz*cx, cy*sx)
-                    # This is complex. Simpler: ry=0, compute rx and rz.
-                    # For a y-axis cylinder tilted, the main rotations are rx and rz.
-                    # ay = cos(rx)*cos(rz) (approximate), az = sin(rx), ax = -sin(rz)
-                    # rx = asin(az), rz = -asin(ax)
-                    rx = math.degrees(math.asin(max(-1, min(1, az))))
-                    rz = math.degrees(math.asin(max(-1, min(1, -ax))))
-                    angle_tuple = (rx, 0.0, rz)
+    # Compute emit center: start cap center
+    center_param = float(np.dot(center_3d, axis_arr))
+    emit_center = center_3d + axis_arr * (z_lo - center_param)
+    emit_center = [0.0 if abs(c) < 1e-9 else float(c) for c in emit_center]
 
-                # Compute the emit center: the start cap center.
-                # center_3d is the point on the axis line closest to origin.
-                # z_lo is the axis parameter of the start cap.
-                center_param = float(np.dot(center_3d, axis_arr))
-                emit_center = center_3d + axis_arr * (z_lo - center_param)
-                emit_center = [0.0 if abs(c) < 1e-9 else float(c) for c in emit_center]
-
-                return CylinderCutter(
-                    center=tuple(emit_center),
-                    radius=float(R),
-                    height=float(height),
-                    segments=N,
-                    axis=axis_name,
-                    angle=angle_tuple,
-                )
-
-    return None
+    return CylinderCutter(
+        center=tuple(emit_center),
+        radius=float(R),
+        height=float(height),
+        segments=N,
+        axis=axis_name,
+        angle=angle_tuple,
+    )
