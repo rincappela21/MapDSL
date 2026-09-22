@@ -742,22 +742,26 @@ def _try_bevel_cutter(faces: list, gap_min: tuple, gap_max: tuple,
         face_min = list(gap_min)
         face_max = list(gap_max)
 
-    # Axis i: chamfered — the cutter extends to the chamfer face's bound
-    # on the chamfered side, NOT to the parent boundary.
-    # The chamfer is on the max side if the face extends beyond gap_max,
-    # OR if the gap doesn't reach parent_max (the chamfer is between gap and parent).
-    if face_max[i] > gap_max[i] + 0.5:
-        # Chamfer extends beyond gap → cutter extends to face bound
-        cutter_max[i] = face_max[i]
-        cutter_ni = 1
-    elif face_min[i] < gap_min[i] - 0.5:
-        cutter_min[i] = face_min[i]
-        cutter_ni = -1
-    elif abs(gap_max[i] - parent_max[i]) > 1.0 and abs(gap_min[i] - parent_min[i]) > 1.0:
-        # Gap doesn't reach either parent boundary on this axis.
-        # The chamfer is on the side where the face normal points.
-        cutter_ni = 1 if normal[i] > 0 else -1
-        # Don't extend the cutter — the gap already has the right bound
+    # Axis i: chamfered — recover the cutter's actual boundary from the
+    # chamfer face's vertices, NOT by extending to the parent boundary.
+    # The chamfer face has 4 vertices: 2 at the cutter's full boundary
+    # (un-shifted) and 2 at the shifted position (inset by `amount`).
+    # The un-shifted vertices are at the EXTREME of the face on axis i.
+    if face.points:
+        i_vals = sorted({round(float(p[i]), 1) for p in face.points})
+        if len(i_vals) >= 2:
+            # The cutter's boundary on axis i is the extreme value
+            # in the direction of the cutter's outward normal.
+            if normal[i] > 0:
+                cutter_max[i] = i_vals[-1]
+                cutter_min[i] = min(i_vals[0], cutter_min[i])
+                cutter_ni = 1
+            else:
+                cutter_min[i] = i_vals[0]
+                cutter_max[i] = max(i_vals[-1], cutter_max[i])
+                cutter_ni = -1
+        else:
+            cutter_ni = 1 if normal[i] > 0 else -1
     elif abs(gap_max[i] - parent_max[i]) > 1.0:
         cutter_max[i] = parent_max[i]
         cutter_ni = 1
@@ -770,15 +774,20 @@ def _try_bevel_cutter(faces: list, gap_min: tuple, gap_max: tuple,
             cutter_max[i] = parent_max[i]
         else:
             cutter_min[i] = parent_min[i]
-    # Axis j: chamfered
-    if face_max[j] > gap_max[j] + 0.5:
-        cutter_max[j] = face_max[j]
-        cutter_nj = 1
-    elif face_min[j] < gap_min[j] - 0.5:
-        cutter_min[j] = face_min[j]
-        cutter_nj = -1
-    elif abs(gap_max[j] - parent_max[j]) > 1.0 and abs(gap_min[j] - parent_min[j]) > 1.0:
-        cutter_nj = 1 if normal[j] > 0 else -1
+    # Axis j: chamfered — same approach
+    if face.points:
+        j_vals = sorted({round(float(p[j]), 1) for p in face.points})
+        if len(j_vals) >= 2:
+            if normal[j] > 0:
+                cutter_max[j] = j_vals[-1]
+                cutter_min[j] = min(j_vals[0], cutter_min[j])
+                cutter_nj = 1
+            else:
+                cutter_min[j] = j_vals[0]
+                cutter_max[j] = max(j_vals[-1], cutter_max[j])
+                cutter_nj = -1
+        else:
+            cutter_nj = 1 if normal[j] > 0 else -1
     elif abs(gap_max[j] - parent_max[j]) > 1.0:
         cutter_max[j] = parent_max[j]
         cutter_nj = 1
