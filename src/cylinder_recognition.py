@@ -371,139 +371,162 @@ def recognize_cylinder_rotated(solid) -> Optional[CylinderRec]:
     if len(face_data) < CYL_MIN_SEGMENTS:
         return None
 
-    # Sort by angle and check angular spacing
-    face_data.sort(key=lambda x: x[0])
-    n_count = len(face_data)
+    # Try to find a regular N-gon subset using outlier removal.
+    # The face_data may include non-cylinder faces (parent box walls), so
+    # we need to try different subsets and validate with LS fit.
+    # Convert face_data to (normal, plane_d) items for _cylinder_remove_outliers
+    boundary_items = [(fd[2], fd[1]) for fd in face_data]  # (normal, d)
 
-    # Try different N values
-    for N in range(min(n_count, CYL_MAX_SEGMENTS), CYL_MIN_SEGMENTS - 1, -1):
-        expected_spacing = 2 * math.pi / N
-        angle_tol = math.radians(CYL_ANGLE_TOL_DEG)
+    # Use perp_axes = [0, 1] since we're working in the 2D (e1, e2) basis.
+    # But _cylinder_remove_outliers expects perp_axes to index into the normal
+    # tuple. We need to project the normals onto e1/e2 first, then pass
+    # 2D normals.
+    items_2d = []
+    for fd in face_data:
+        n_arr = np.array(fd[2])
+        n_2d = (float(np.dot(n_arr, e1)), float(np.dot(n_arr, e2)), 0.0)
+        items_2d.append((n_2d, fd[1]))
 
-        for start_idx in range(n_count):
-            picked = []
-            picked_angles = []
-            for k in range(N):
-                expected_ang = (face_data[start_idx][0] + k * expected_spacing) % (2 * math.pi)
-                best = None
-                best_diff = float('inf')
-                for j in range(n_count):
-                    if j == start_idx:
-                        continue
-                    diff = abs((face_data[j][0] - expected_ang + math.pi) % (2 * math.pi) - math.pi)
-                    if diff < angle_tol and diff < best_diff:
-                        if any(abs(face_data[j][0] - pa) < 1e-6 for pa in picked_angles):
+    chosen, N = _cylinder_remove_outliers(items_2d, [0, 1])
+    if chosen is None:
+        # Fallback: greedy picker with LS validation (handles clean ConvexHull output)
+        items_2d.sort(key=lambda x: math.atan2(x[0][1], x[0][0]))
+        n_count = len(items_2d)
+        for N_try in range(min(n_count, CYL_MAX_SEGMENTS), CYL_MIN_SEGMENTS - 1, -1):
+            expected_spacing = 2 * math.pi / N_try
+            angle_tol = math.radians(CYL_ANGLE_TOL_DEG)
+            for start_idx in range(n_count):
+                picked = [items_2d[start_idx]]
+                picked_angles = [math.atan2(items_2d[start_idx][0][1], items_2d[start_idx][0][0])]
+                for k in range(1, N_try):
+                    expected_ang = (picked_angles[0] + k * expected_spacing) % (2 * math.pi)
+                    best_j = None
+                    best_diff = float('inf')
+                    for j in range(n_count):
+                        if j == start_idx:
                             continue
-                        best = j
-                        best_diff = diff
-                if best is None:
-                    break
-                picked.append(face_data[best])
-                picked_angles.append(face_data[best][0])
+                        ang_j = math.atan2(items_2d[j][0][1], items_2d[j][0][0])
+                        diff = abs((ang_j - expected_ang + math.pi) % (2 * math.pi) - math.pi)
+                        if diff < angle_tol and diff < best_diff:
+                            if any(abs(ang_j - pa) < 1e-6 for pa in picked_angles):
+                                continue
+                            best_j = j
+                            best_diff = diff
+                    if best_j is None:
+                        break
+                    picked.append(items_2d[best_j])
+                    picked_angles.append(math.atan2(items_2d[best_j][0][1], items_2d[best_j][0][0]))
+                if len(picked) == N_try:
+                    fit = _cylinder_fit_subset(picked, [0, 1], N_try, math, np)
+                    if fit is not None:
+                        chosen = picked
+                        N = N_try
+                        break
+            if chosen is not None:
+                break
 
-            if len(picked) == N:
-                # LS fit in 2D
-                A = np.zeros((N, 3))
-                b = np.zeros(N)
-                for i, (ang, d, n) in enumerate(picked):
-                    n_arr = np.array([n[0], n[1], n[2]])
-                    A[i, 0] = float(np.dot(n_arr, e1))
-                    A[i, 1] = float(np.dot(n_arr, e2))
-                    A[i, 2] = 1.0
-                    b[i] = d
+    if chosen is None:
+        return None
 
-                sol, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
-                cx_2d, cy_2d, s_chord = sol
-                r_chord = abs(s_chord)
-                if r_chord < 1.0:
-                    continue
+    # LS fit in 2D using the chosen subset.
+    # The chosen items have 2D-projected normals (n·e1, n·e2, 0.0),
+    # so we use n[0] and n[1] directly (no re-projection needed).
+    N = len(chosen)
+    if N < CYL_MIN_SEGMENTS:
+        return None
 
-                predicted = A @ sol
-                residual_errs = np.abs(predicted - b)
-                r_tol = max(CYL_CHORD_TOL_ABS, CYL_CHORD_TOL_FRAC * r_chord)
-                residual_max = float(np.max(residual_errs))
-                if residual_max > r_tol:
-                    continue
+    A = np.zeros((N, 3))
+    b = np.zeros(N)
+    for i, (n, d) in enumerate(chosen):
+        A[i, 0] = n[0]  # = n·e1
+        A[i, 1] = n[1]  # = n·e2
+        A[i, 2] = 1.0
+        b[i] = d
 
-                R = r_chord / math.cos(math.pi / N)
-                if R < 1.0:
-                    continue
+    sol, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
+    cx_2d, cy_2d, s_chord = sol
+    r_chord = abs(s_chord)
+    if r_chord < 1.0:
+        return None
 
-                # Recover center and height
-                center_3d = cx_2d * e1 + cy_2d * e2
+    predicted = A @ sol
+    residual_errs = np.abs(predicted - b)
+    r_tol = max(CYL_CHORD_TOL_ABS, CYL_CHORD_TOL_FRAC * r_chord)
+    residual_max = float(np.max(residual_errs))
+    if residual_max > r_tol:
+        return None
 
-                # Compute AABB for height estimate
-                deps2 = _get_deps()
-                _np_pt = deps2['_np_pt']
-                all_pts = []
-                for side in solid.sides:
-                    if hasattr(side, 'p1'):
-                        for p in [side.p1, side.p2, side.p3]:
-                            all_pts.append(_np_pt(p))
-                    elif hasattr(side, 'plane') and side.plane:
-                        for p in [side.plane.p1, side.plane.p2, side.plane.p3]:
-                            all_pts.append(_np_pt(p))
-                if not all_pts:
-                    continue
-                pts_arr = np.array(all_pts)
-                pts_min = pts_arr.min(axis=0)
-                pts_max = pts_arr.max(axis=0)
+    R = r_chord / math.cos(math.pi / N)
+    if R < 1.0:
+        return None
 
-                axis_arr = np.array(best_axis)
-                corners = []
-                for x in [pts_min[0], pts_max[0]]:
-                    for y in [pts_min[1], pts_max[1]]:
-                        for z in [pts_min[2], pts_max[2]]:
-                            corners.append(np.array([x, y, z]))
-                axis_vals = [float(np.dot(c, axis_arr)) for c in corners]
-                z_lo = min(axis_vals)
-                z_hi = max(axis_vals)
-                height = z_hi - z_lo
-                if height < 1.0:
-                    continue
+    # Recover center and height
+    center_3d = cx_2d * e1 + cy_2d * e2
 
-                # Determine closest axis and compute Euler angles
-                if abs_ax >= abs_ay and abs_ax >= abs_az:
-                    axis_name = "x"
-                    ry = math.degrees(math.asin(max(-1, min(1, -az))))
-                    cos_ry = math.cos(math.radians(ry))
-                    if abs(cos_ry) > 1e-6:
-                        rz = math.degrees(math.atan2(ay, ax / cos_ry if abs(ax) > 1e-9 else cos_ry))
-                    else:
-                        rz = 0.0
-                    angle_tuple = (0.0, ry, rz)
-                elif abs_ay >= abs_az:
-                    axis_name = "y"
-                    rx = math.degrees(math.asin(max(-1, min(1, az))))
-                    rz = math.degrees(math.asin(max(-1, min(1, ax))))
-                    angle_tuple = (rx, 0.0, rz)
-                else:
-                    axis_name = "z"
-                    ry = math.degrees(math.asin(max(-1, min(1, ax))))
-                    cos_ry = math.cos(math.radians(ry))
-                    if abs(cos_ry) > 1e-6:
-                        rx = math.degrees(math.atan2(-ay, az / cos_ry if abs(az) > 1e-9 else cos_ry))
-                    else:
-                        rx = 0.0
-                    angle_tuple = (rx, ry, 0.0)
+    # Compute height from actual vertex projections onto the axis.
+    deps2 = _get_deps()
+    _np_pt = deps2['_np_pt']
+    all_pts = []
+    for side in solid.sides:
+        if hasattr(side, 'p1'):
+            for p in [side.p1, side.p2, side.p3]:
+                all_pts.append(_np_pt(p))
+        elif hasattr(side, 'plane') and side.plane:
+            for p in [side.plane.p1, side.plane.p2, side.plane.p3]:
+                all_pts.append(_np_pt(p))
+    if not all_pts:
+        return None
 
-                # Compute emit center at z_lo
-                emit_center = center_3d + axis_arr * z_lo
-                emit_center = [0.0 if abs(c) < 1e-9 else float(c) for c in emit_center]
+    axis_arr = np.array(best_axis)
+    axis_vals = [float(np.dot(p if isinstance(p, np.ndarray) else _np_pt(p), axis_arr))
+                 for p in all_pts]
+    z_lo = min(axis_vals)
+    z_hi = max(axis_vals)
+    height = z_hi - z_lo
+    if height < 1.0:
+        return None
 
-                mat = _dominant_material(solid.sides)
+    # Determine closest axis and compute Euler angles
+    if abs_ax >= abs_ay and abs_ax >= abs_az:
+        axis_name = "x"
+        ry = math.degrees(math.asin(max(-1, min(1, -az))))
+        cos_ry = math.cos(math.radians(ry))
+        if abs(cos_ry) > 1e-6:
+            rz = math.degrees(math.atan2(ay, ax / cos_ry if abs(ax) > 1e-9 else cos_ry))
+        else:
+            rz = 0.0
+        angle_tuple = (0.0, ry, rz)
+    elif abs_ay >= abs_az:
+        axis_name = "y"
+        rx = math.degrees(math.asin(max(-1, min(1, az))))
+        rz = math.degrees(math.asin(max(-1, min(1, ax))))
+        angle_tuple = (rx, 0.0, rz)
+    else:
+        axis_name = "z"
+        ry = math.degrees(math.asin(max(-1, min(1, ax))))
+        cos_ry = math.cos(math.radians(ry))
+        if abs(cos_ry) > 1e-6:
+            rx = math.degrees(math.atan2(-ay, az / cos_ry if abs(az) > 1e-9 else cos_ry))
+        else:
+            rx = 0.0
+        angle_tuple = (rx, ry, 0.0)
 
-                return CylinderRec(
-                    center=tuple(emit_center),
-                    radius=float(R),
-                    height=float(height),
-                    segments=N,
-                    axis=axis_name,
-                    material=mat,
-                    angle=angle_tuple,
-                )
+    # Compute emit center: the start cap center.
+    center_param = float(np.dot(center_3d, axis_arr))
+    emit_center = center_3d + axis_arr * (z_lo - center_param)
+    emit_center = [0.0 if abs(c) < 1e-9 else float(c) for c in emit_center]
 
-    return None
+    mat = _dominant_material(solid.sides)
+
+    return CylinderRec(
+        center=tuple(emit_center),
+        radius=float(R),
+        height=float(height),
+        segments=N,
+        axis=axis_name,
+        material=mat,
+        angle=angle_tuple,
+    )
 
 
 # ============================================================================
@@ -1319,23 +1342,17 @@ def _try_cylinder_rotated(non_axis_faces, gap_min, gap_max,
                 # Recover height from cap planes or cutter AABB
                 deps = _get_deps()
                 _faces_adjacent_to_gap = deps['_faces_adjacent_to_gap']
-                _compute_cutter_aabb_from_faces = deps['_compute_cutter_aabb_from_faces']
 
-                # Use cutter AABB for height estimate
-                cutter_aabb = _compute_cutter_aabb_from_faces(non_axis_faces)
-                if cutter_aabb is None:
-                    continue
-                cmin, cmax = cutter_aabb
-
-                # Height = extent along the extrusion axis
+                # Height = extent along the extrusion axis.
+                # Project ALL face vertices directly onto the axis (not AABB corners)
                 axis_arr = np.array(best_axis)
-                # Project AABB corners onto axis
-                corners = []
-                for x in [cmin[0], cmax[0]]:
-                    for y in [cmin[1], cmax[1]]:
-                        for z in [cmin[2], cmax[2]]:
-                            corners.append(np.array([x, y, z]))
-                axis_vals = [float(np.dot(c, axis_arr)) for c in corners]
+                axis_vals = []
+                for f in non_axis_faces:
+                    if f.points:
+                        for p in f.points:
+                            axis_vals.append(float(np.dot(np.array([float(p[0]), float(p[1]), float(p[2])]), axis_arr)))
+                if not axis_vals:
+                    continue
                 z_lo = min(axis_vals)
                 z_hi = max(axis_vals)
                 height = z_hi - z_lo
@@ -1411,9 +1428,11 @@ def _try_cylinder_rotated(non_axis_faces, gap_min, gap_max,
                     rz = math.degrees(math.asin(max(-1, min(1, -ax))))
                     angle_tuple = (rx, 0.0, rz)
 
-                # Compute the emit center: the 3D center point at z_lo
-                emit_center = center_3d.copy()
-                emit_center += axis_arr * z_lo
+                # Compute the emit center: the start cap center.
+                # center_3d is the point on the axis line closest to origin.
+                # z_lo is the axis parameter of the start cap.
+                center_param = float(np.dot(center_3d, axis_arr))
+                emit_center = center_3d + axis_arr * (z_lo - center_param)
                 emit_center = [0.0 if abs(c) < 1e-9 else float(c) for c in emit_center]
 
                 return CylinderCutter(
