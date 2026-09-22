@@ -1,0 +1,520 @@
+#!/usr/bin/env python3
+"""Prism recognition for MapDSL reverse converter.
+
+Extracted from vmf_to_mapdsl.py for modularity. Contains:
+- PrismRec: standalone prism recognition result
+- PrismCutter: prism-as-CSG-cutter result
+- recognize_prism: standalone prism brush recognizer (extruded convex polygon)
+- _try_prism_cutter: prism cutter recognizer (half-plane intersection)
+- Prism helper functions (_convex_hull_2d, _order_polygon_ccw)
+
+Dependencies on vmf_to_mapdsl.py:
+- _axis_of_normal, _axis_index_of: axis classification
+- _group_sides_into_faces: logical-face grouping
+- _opposite_pair_separation: distance between opposite cap planes
+- _dominant_material: material selection
+- _NON_HELPER_MATERIALS: reject invisible collision/trigger materials
+- _faces_adjacent_to_gap: gap-adjacent face filter
+
+These are imported lazily to avoid circular imports.
+"""
+from __future__ import annotations
+from dataclasses import dataclass
+from typing import Optional
+import math
+
+
+# ============================================================================
+# Data structures
+# ============================================================================
+
+@dataclass
+class PrismRec:
+    """Result of successful prism recognition."""
+    profile: list            # list of (x, y) tuples in 2D (perpendicular plane)
+    height: float
+    axis: str                # "x" | "y" | "z"
+    material: str
+
+
+@dataclass
+class PrismCutter:
+    """Prism cutter (Phase 7e).
+
+    The cutter is an extruded polygon — emitted as `prism([(x y), ...], height, "axis", "mat")`.
+    """
+    profile: list       # list of (x, y) tuples in 2D (perpendicular plane)
+    height: float
+    axis: str
+    material: str = "tools/toolsnodraw"
+
+
+# ============================================================================
+# Lazy imports from vmf_to_mapdsl (to avoid circular imports)
+# ============================================================================
+
+_deps = None
+
+def _get_deps():
+    """Lazily import dependency functions from vmf_to_mapdsl."""
+    global _deps
+    if _deps is None:
+        import vmf_to_mapdsl as v2m
+        _deps = {
+            '_axis_of_normal': v2m._axis_of_normal,
+            '_axis_index_of': v2m._axis_index_of,
+            '_group_sides_into_faces': v2m._group_sides_into_faces,
+            '_opposite_pair_separation': v2m._opposite_pair_separation,
+            '_dominant_material': v2m._dominant_material,
+            '_NON_HELPER_MATERIALS': v2m._NON_HELPER_MATERIALS,
+            '_faces_adjacent_to_gap': v2m._faces_adjacent_to_gap,
+        }
+    return _deps
+
+
+# ============================================================================
+# Geometry helpers (prism-specific)
+# ============================================================================
+
+def _convex_hull_2d(points: list) -> Optional[list]:
+    """Andrew's monotone-chain 2D convex hull. Returns hull vertices in
+    CCW order, or None if degenerate."""
+    pts = sorted(set((round(x, 6), round(y, 6)) for x, y in points))
+    if len(pts) < 3:
+        return None
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower = []
+    for p in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0:
+            lower.pop()
+        lower.append(p)
+    upper = []
+    for p in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0:
+            upper.pop()
+        upper.append(p)
+    # Concatenate, dropping the last point of each (it's the first of the other).
+    hull = lower[:-1] + upper[:-1]
+    if len(hull) < 3:
+        return None
+    return hull
+
+
+def _order_polygon_ccw(points: list) -> list:
+    """Order 2D polygon points CCW starting from the lowest-x point.
+
+    Historical helper — no longer used by recognize_prism (the convex hull
+    already returns CCW points in deterministic order). Kept for reference
+    and any future caller that needs atan2-based ordering.
+    """
+    pts = list(points)
+    cx = sum(p[0] for p in pts) / len(pts)
+    cy = sum(p[1] for p in pts) / len(pts)
+    return sorted(pts, key=lambda p: math.atan2(p[1] - cy, p[0] - cx))
+
+
+# ============================================================================
+# Standalone prism recognizer
+# ============================================================================
+
+def recognize_prism(solid) -> Optional[PrismRec]:
+    """Recognize a convex prism (extruded polygon).
+
+    Forward helper: prism([(x y), ...], height, axis, mat) extrudes a 2D
+    polygon along `axis` by `height`. The brush has N+2 logical faces:
+    2 caps (axis-aligned along `axis`) + N side walls (perpendicular to
+    cap axis). Caps may be triangulated (multiple triangles per cap if
+    N>3 — fan triangulation gives N-2 triangles per cap).
+
+    This recognizer handles convex profiles only. Concave profiles are
+    split into multiple sub-brushes by the forward helper, so they appear
+    as separate solids in the VMF — each sub-brush is convex.
+
+    Returns PrismRec on success, None on miss.
+    """
+    deps = _get_deps()
+    _group_sides_into_faces = deps['_group_sides_into_faces']
+    _axis_of_normal = deps['_axis_of_normal']
+    _axis_index_of = deps['_axis_index_of']
+    _opposite_pair_separation = deps['_opposite_pair_separation']
+    _dominant_material = deps['_dominant_material']
+    _NON_HELPER_MATERIALS = deps['_NON_HELPER_MATERIALS']
+
+    faces = _group_sides_into_faces(solid.sides)
+    # Need at least 5 logical faces (triangular prism = 3 walls + 2 caps).
+    # Reject >32 (avoid pathological inputs).
+    if len(faces) < 5 or len(faces) > 32:
+        return None
+
+    # Find the cap axis by trying each candidate (x, y, z). For a prism,
+    # exactly 2 faces have normals along ±cap_axis. Other faces are walls.
+    cap_pair = None
+    wall_faces = None
+    cap_axis_idx = None
+    for trial_axis in range(3):
+        caps = []
+        walls = []
+        for f in faces:
+            ax = _axis_of_normal(f.normal)
+            if ax is not None and _axis_index_of(ax) == trial_axis:
+                caps.append(f)
+            else:
+                walls.append(f)
+        if len(caps) == 2:
+            # Check they're opposite (one +axis, one -axis).
+            ax_a = _axis_of_normal(caps[0].normal)
+            ax_b = _axis_of_normal(caps[1].normal)
+            if ax_a is None or ax_b is None:
+                continue
+            if ax_a == ax_b:
+                continue  # both same sign — not opposite; not a prism
+            # Verify walls are perpendicular to cap axis.
+            ok = True
+            for w in walls:
+                if abs(w.normal[trial_axis]) > 0.05:
+                    ok = False
+                    break
+            if not ok:
+                continue
+            if len(walls) < 3:
+                continue
+            # Phase C: reject bevel-like shapes. A beveled box has 6 axis
+            # faces + 1 chamfer, which the prism recognizer might accept
+            # as a prism (2 caps + 5 "walls"). But a real prism has ≥3
+            # NON-axis-aligned walls (polygon sides). If fewer than 3 walls
+            # are non-axis-aligned, it's a chamfered box, not a prism.
+            non_axis_walls = [w for w in walls if _axis_of_normal(w.normal) is None]
+            if len(non_axis_walls) < 3:
+                continue
+            cap_pair = caps
+            wall_faces = walls
+            cap_axis_idx = trial_axis
+            break
+    if cap_pair is None or cap_axis_idx is None:
+        return None
+    cap_axis_name = "xyz"[cap_axis_idx]
+
+    # If the prism has exactly 4 walls (rectangular profile), it's a box —
+    # skip (recognize_box should catch it).
+    if len(wall_faces) == 4:
+        return None
+
+    # The 2 cap planes' separation = height (using opposite-pair formula
+    # d1 + d2 to handle boxes offset from the origin correctly).
+    height = _opposite_pair_separation(cap_pair)
+    if height < 1.0:
+        return None
+
+    # Build the 2D profile. Each wall face has a plane that intersects the
+    # cap plane in a line. The profile vertices are the intersections of
+    # adjacent wall planes (with each other AND with the cap plane).
+    #
+    # Simpler approach: collect ALL plane points from the wall faces, drop
+    # the cap-axis component (project onto the perpendicular plane), and
+    # compute the convex hull of those 2D points. That hull = the profile.
+    perp_axes = [i for i in range(3) if i != cap_axis_idx]
+    pts_2d = []
+    for w in wall_faces:
+        for p in w.points:
+            pts_2d.append((float(p[perp_axes[0]]), float(p[perp_axes[1]])))
+    if len(pts_2d) < 3:
+        return None
+    # Round to avoid float noise creating duplicate "unique" points.
+    pts_2d_unique = list({(round(x, 3), round(y, 3)) for x, y in pts_2d})
+    if len(pts_2d_unique) < 3:
+        return None
+
+    # Compute convex hull of the 2D points. For a clean prism the points
+    # all lie on the boundary, so the hull = the profile polygon.
+    try:
+        hull_pts = _convex_hull_2d(pts_2d_unique)
+    except Exception:
+        return None
+    if hull_pts is None or len(hull_pts) < 3:
+        return None
+    # Convexity: _convex_hull_2d returns only the hull, so by construction
+    # it's convex. But verify all original points are on/inside the hull
+    # (a sanity check that this is actually a convex prism, not a
+    # non-convex shape that happened to merge into too few faces).
+    if len(hull_pts) != len(pts_2d_unique):
+        # Some points are interior — the profile is non-convex or the
+        # walls don't all live on the hull boundary. Skip.
+        return None
+
+    # The convex hull already returns CCW-ordered points starting from the
+    # lexicographically smallest (x, y) point. This is deterministic and
+    # matches the forward compiler's processing order. The old _order_polygon_ccw
+    # (atan2 sort from centroid) produced a different starting point, causing
+    # the fragmenter to split differently on round-trip (pentagon vertex
+    # ordering bug). Using the hull's output directly fixes this.
+    profile = hull_pts  # already CCW from _convex_hull_2d
+
+    # False-positive rejection: minimum size check.
+    # On decompiled maps, tiny triangular clip brushes (e.g., 8×24×200 HU
+    # player clips) match the prism pattern but are not real prisms.
+    # Require: area >= 256 HU², min_side >= 16 HU, height >= 16 HU.
+    # Also check aspect ratio (max_side/min_side <= 8) to reject elongated
+    # slivers that pass the area check but are just thin walls.
+    if len(profile) >= 3:
+        # Compute profile area, minimum and maximum side lengths
+        area = 0.0
+        min_side = float('inf')
+        max_side = 0.0
+        n_pts = len(profile)
+        for i in range(n_pts):
+            x1, y1 = profile[i]
+            x2, y2 = profile[(i + 1) % n_pts]
+            area += (x2 - x1) * (y2 + y1)
+            side_len = ((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5
+            if side_len < min_side:
+                min_side = side_len
+            if side_len > max_side:
+                max_side = side_len
+        area = abs(area) / 2
+        if area < 256 or min_side < 16 or height < 16:
+            return None
+        # Aspect ratio check: reject elongated slivers
+        if min_side > 0 and max_side / min_side > 8:
+            return None
+
+    mat = _dominant_material(solid.sides)
+    # Phase 1 FP rejection: reject non-helper materials.
+    # These materials (player clip, skip, trigger, etc.) are invisible
+    # collision volumes that happen to have the right shape but aren't
+    # real prism outputs.
+    if mat in _NON_HELPER_MATERIALS:
+        return None
+    return PrismRec(
+        profile=[(float(x), float(y)) for x, y in profile],
+        height=float(height),
+        axis=cap_axis_name,
+        material=mat,
+    )
+
+
+# ============================================================================
+# Prism cutter recognizer (Phase 7e)
+# ============================================================================
+
+def _try_prism_cutter(faces: list, gap_min: tuple, gap_max: tuple,
+                      fragments: list = None,
+                      parent_min: tuple = None,
+                      parent_max: tuple = None,
+                      interior_axis_faces: list = None):
+    """Phase 7e: Classify a gap as a prism cutter (extruded polygon).
+
+    Part A fix: also uses interior_axis_faces to recover axis-aligned walls
+    that _collect_non_axis_faces would have dropped. This allows recognition
+    of prisms with axis-aligned sides (e.g., triangular prisms with one side
+    aligned to X or Y).
+
+    The polygon profile is recovered by half-plane intersection of all
+    wall faces (both non-axis and interior axis-aligned).
+    """
+    deps = _get_deps()
+    _faces_adjacent_to_gap = deps['_faces_adjacent_to_gap']
+    _group_sides_into_faces = deps['_group_sides_into_faces']
+    _axis_of_normal = deps['_axis_of_normal']
+    _axis_index_of = deps['_axis_index_of']
+
+    # Step 1: Determine the extrusion axis from the NON-AXIS faces only.
+    # All non-axis wall faces share a common zero-axis (the extrusion axis).
+    non_axis_boundary = _faces_adjacent_to_gap(faces, gap_min, gap_max)
+    if len(non_axis_boundary) < 2:
+        return None  # need at least 2 non-axis faces to determine extrusion axis
+
+    zero_axes_per_face = []
+    for f in non_axis_boundary:
+        za = set(i for i, c in enumerate(f.normal) if abs(c) < 0.05)
+        zero_axes_per_face.append(za)
+    common_zero = set.intersection(*zero_axes_per_face) if zero_axes_per_face else set()
+    if len(common_zero) != 1:
+        return None
+
+    extrude_axis_idx = common_zero.pop()
+    extrude_axis = 'xyz'[extrude_axis_idx]
+
+    # Step 2: Filter interior axis faces to only include WALL faces (not caps).
+    # A wall face's normal is perpendicular to the extrusion axis, meaning
+    # the normal's component on the extrusion axis is ~0.
+    # Cap faces (normal parallel to extrusion axis) are NOT walls — they're
+    # the top/bottom of the prism.
+    wall_axis_faces = []
+    if interior_axis_faces is not None:
+        gap_boundary_axis = _faces_adjacent_to_gap(interior_axis_faces, gap_min, gap_max)
+        for f in gap_boundary_axis:
+            # Only include faces whose normal has ~0 component on the extrusion axis
+            if abs(f.normal[extrude_axis_idx]) < 0.05:
+                wall_axis_faces.append(f)
+
+    # Step 3: Combine non-axis and filtered axis wall faces.
+    boundary = list(non_axis_boundary) + wall_axis_faces
+    if len(boundary) < 3:
+        return None
+
+    # Do NOT deduplicate by normal direction here. Each wall face is a
+    # separate half-plane constraint, even if two faces are opposite pairs
+    # (they constrain opposite sides of the polygon). Deduplicating would
+    # lose half the constraints and produce a degenerate polygon.
+    # However, we DO need to deduplicate faces that are on the EXACT SAME
+    # plane (same normal + same plane_d), since the forward emitter
+    # triangulates faces and the grouping may produce duplicate logical
+    # faces from multiple fragments sharing the same wall.
+    # We deduplicate AFTER computing the half-plane lines (with sign
+    # normalization), since the same wall may appear with slightly different
+    # normals due to floating-point but the same line equation.
+    # This is done in the lines loop below.
+    unique_faces = boundary
+
+    # 2D plane (a, b) perpendicular to extrude_axis
+    if extrude_axis_idx == 2:
+        a_idx, b_idx = 0, 1
+    elif extrude_axis_idx == 0:
+        a_idx, b_idx = 1, 2
+    else:
+        a_idx, b_idx = 0, 2
+
+    # Recover cap planes from interior axis-aligned faces
+    cap_planes = []
+    if fragments is not None:
+        for frag in fragments:
+            if not hasattr(frag, 'sides') or not frag.sides:
+                continue
+            frag_faces = _group_sides_into_faces(frag.sides)
+            for f in frag_faces:
+                ax = _axis_of_normal(f.normal)
+                if ax is None:
+                    continue
+                axis_idx = _axis_index_of(ax)
+                if axis_idx != extrude_axis_idx:
+                    continue
+                if not f.points:
+                    continue
+                p = f.points[0]
+                d_val = float(p[axis_idx])
+                if parent_min is not None and parent_max is not None:
+                    if (abs(d_val - parent_min[axis_idx]) < 1.0 or
+                        abs(d_val - parent_max[axis_idx]) < 1.0):
+                        continue
+                cap_planes.append(d_val)
+
+    if not cap_planes:
+        height = gap_max[extrude_axis_idx] - gap_min[extrude_axis_idx]
+    else:
+        cap_min_d = min(cap_planes)
+        cap_max_d = max(cap_planes)
+        height = cap_max_d - cap_min_d
+        # If height is 0 (only 1 cap plane found, the other is on the parent
+        # boundary and was excluded), fall back to the gap AABB extent.
+        if height < 1.0:
+            height = gap_max[extrude_axis_idx] - gap_min[extrude_axis_idx]
+
+    if height < 1.0:
+        return None
+
+    # Each face defines a 2D half-plane. The normals point outward from the
+    # FRAGMENT (toward the cutter), so the cutter's interior is on the SAME
+    # side as the gap center. The Sutherland-Hodgman algorithm below keeps
+    # points on the NEGATIVE side (d1 = n·p - d ≤ 0). So we need to flip
+    # the sign when the gap center is on the POSITIVE side.
+    gap_center_a = (gap_min[a_idx] + gap_max[a_idx]) / 2
+    gap_center_b = (gap_min[b_idx] + gap_max[b_idx]) / 2
+
+    lines = []
+    seen_lines = set()  # deduplicate by normalized line equation
+    for f in unique_faces:
+        n_a = f.normal[a_idx]
+        n_b = f.normal[b_idx]
+        if abs(n_a) < 0.05 and abs(n_b) < 0.05:
+            continue
+        if f.points:
+            p = f.points[0]
+            d = n_a * float(p[a_idx]) + n_b * float(p[b_idx])
+            # Check which side the gap center is on
+            center_side = n_a * gap_center_a + n_b * gap_center_b - d
+            # Sutherland-Hodgman keeps the negative side (d1 ≤ 0).
+            # If center is on the positive side, flip so center goes to negative.
+            if center_side > 0:
+                n_a, n_b, d = -n_a, -n_b, -d
+            # Deduplicate by the normalized line equation.
+            # Round to avoid floating-point noise in the key.
+            line_key = (round(n_a, 2), round(n_b, 2), round(d, 1))
+            if line_key in seen_lines:
+                continue
+            seen_lines.add(line_key)
+            lines.append((n_a, n_b, d))
+
+    if len(lines) < 3:
+        return None
+
+    # Half-plane intersection (Sutherland-Hodgman)
+    # Start with a LARGE initial polygon (the parent AABB projected onto
+    # the 2D plane), NOT the gap AABB. The gap AABB is the intersection
+    # RESULT (the cutter's bounding box), not the starting region.
+    # If we start with the gap AABB, the diagonal clip lines have nothing
+    # to clip (the gap is already inside all half-planes).
+    if parent_min is not None and parent_max is not None:
+        a_min, a_max = parent_min[a_idx], parent_max[a_idx]
+        b_min, b_max = parent_min[b_idx], parent_max[b_idx]
+    else:
+        a_min, a_max = gap_min[a_idx], gap_max[a_idx]
+        b_min, b_max = gap_min[b_idx], gap_max[b_idx]
+    polygon = [(a_min, b_min), (a_max, b_min),
+               (a_max, b_max), (a_min, b_max)]
+
+    for n_a, n_b, d in lines:
+        new_polygon = []
+        n = len(polygon)
+        for i in range(n):
+            p1 = polygon[i]
+            p2 = polygon[(i + 1) % n]
+            d1 = n_a * p1[0] + n_b * p1[1] - d
+            d2 = n_a * p2[0] + n_b * p2[1] - d
+            tol = 0.5
+            if d1 <= tol:
+                new_polygon.append(p1)
+            if (d1 > tol) != (d2 > tol):
+                if abs(d1 - d2) < 1e-9:
+                    continue
+                t = d1 / (d1 - d2)
+                ip = (p1[0] + t * (p2[0] - p1[0]),
+                      p1[1] + t * (p2[1] - p1[1]))
+                new_polygon.append(ip)
+        polygon = new_polygon
+        if len(polygon) < 3:
+            return None
+
+    if len(polygon) < 3:
+        return None
+
+    # Ensure CCW winding
+    area = 0.0
+    n = len(polygon)
+    for i in range(n):
+        x1, y1 = polygon[i]
+        x2, y2 = polygon[(i + 1) % n]
+        area += (x2 - x1) * (y2 + y1)
+    if area > 0:
+        polygon.reverse()
+
+    # Remove duplicate consecutive vertices (Sutherland-Hodgman can produce
+    # duplicates when a clip line passes exactly through a vertex)
+    deduped = []
+    for p in polygon:
+        if not deduped or (abs(p[0] - deduped[-1][0]) > 0.01 or
+                           abs(p[1] - deduped[-1][1]) > 0.01):
+            deduped.append(p)
+    # Also check if first and last are duplicates
+    if len(deduped) > 1 and (abs(deduped[0][0] - deduped[-1][0]) < 0.01 and
+                              abs(deduped[0][1] - deduped[-1][1]) < 0.01):
+        deduped.pop()
+    polygon = deduped if len(deduped) >= 3 else polygon
+
+    return PrismCutter(
+        profile=[(float(p[0]), float(p[1])) for p in polygon],
+        height=float(height),
+        axis=extrude_axis,
+    )
