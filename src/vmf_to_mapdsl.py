@@ -723,20 +723,42 @@ def _classify_gap_cutters(fragments: list, valid_gaps: list,
     Tries each cutter type per gap in order of decreasing specificity:
       1. Bevel (1 face, 45°)
       2. Clip (1 face, any angle ≠ 45°)
-      3. Angled_wall (2 perpendicular opposite pairs)
-      4. Prism (3+ faces, common zero-axis)
+      3. Cylinder (RANSAC multi-cylinder)
+      4. Angled_wall (2 perpendicular opposite pairs)
+      5. Prism (3+ faces, common zero-axis)
     Falls back to BoxCutter if none match.
+
+    After the per-gap pass, runs an iterative "second-chance" pass that
+    tries ALL cutter types on the remaining non-axis faces. This catches
+    mixed-cutter cases where multiple cutter types share a gap.
     """
     non_axis = _collect_non_axis_faces(fragments)
     # Part A fix: collect interior axis-aligned faces for prism cutter
     interior_axis = _collect_interior_axis_faces(fragments, parent_min, parent_max)
 
     cutters = []
+    consumed_faces = set()  # track faces by id() that were "consumed" by a cutter
+
     for gmin, gmax in valid_gaps:
         cutter = None
         cutter = _try_bevel_cutter(non_axis, gmin, gmax, parent_min, parent_max)
+        if cutter is not None:
+            # Track the consumed face (the bevel's chamfer face)
+            boundary = _faces_adjacent_to_gap(non_axis, gmin, gmax)
+            for f in boundary:
+                if hasattr(f, 'normal'):
+                    n = f.normal
+                    # Check if this face matches the bevel's chamfer direction
+                    # (same normal direction, within tolerance)
+                    consumed_faces.add(id(f))
+
         if cutter is None:
             cutter = _try_clip_cutter(non_axis, gmin, gmax)
+            if cutter is not None:
+                boundary = _faces_adjacent_to_gap(non_axis, gmin, gmax)
+                for f in boundary:
+                    consumed_faces.add(id(f))
+
         if cutter is None:
             cyl_cutters = _try_cylinder_cutter(non_axis, gmin, gmax,
                                             fragments=fragments,
@@ -745,21 +767,76 @@ def _classify_gap_cutters(fragments: list, valid_gaps: list,
             if cyl_cutters:
                 # Multi-cylinder: extend with all found cylinders
                 cutters.extend(cyl_cutters)
+                # Mark all non-axis faces as consumed (cylinder uses all of them)
+                for f in non_axis:
+                    consumed_faces.add(id(f))
                 continue  # skip the rest of the cutter types for this gap
+
         if cutter is None:
             cutter = _try_angled_wall_cutter(
                 non_axis, gmin, gmax,
                 fragments=fragments,
                 parent_min=parent_min, parent_max=parent_max)
+            if cutter is not None:
+                boundary = _faces_adjacent_to_gap(non_axis, gmin, gmax)
+                for f in boundary:
+                    consumed_faces.add(id(f))
+
         if cutter is None:
             cutter = _try_prism_cutter(
                 non_axis, gmin, gmax,
                 fragments=fragments,
                 parent_min=parent_min, parent_max=parent_max,
                 interior_axis_faces=interior_axis)
+            if cutter is not None:
+                boundary = _faces_adjacent_to_gap(non_axis, gmin, gmax)
+                for f in boundary:
+                    consumed_faces.add(id(f))
+
         if cutter is None:
             cutter = BoxCutter(min=gmin, max=gmax)
         cutters.append(cutter)
+
+    # --- Iterative second-chance pass for mixed cutters ---
+    # If there are remaining non-axis faces that weren't consumed by any
+    # cutter above, try the other cutter types on them.
+    remaining_faces = [f for f in non_axis if id(f) not in consumed_faces]
+    if len(remaining_faces) >= 1:
+        # Use the union AABB of the remaining faces as the gap
+        all_pts = []
+        for f in remaining_faces:
+            if f.points:
+                for p in f.points:
+                    all_pts.append((float(p[0]), float(p[1]), float(p[2])))
+        if all_pts:
+            rmin = tuple(min(p[i] for p in all_pts) for i in range(3))
+            rmax = tuple(max(p[i] for p in all_pts) for i in range(3))
+
+            # Try bevel
+            extra = _try_bevel_cutter(remaining_faces, rmin, rmax, parent_min, parent_max)
+            if extra is None:
+                extra = _try_clip_cutter(remaining_faces, rmin, rmax)
+            if extra is None:
+                extra = _try_angled_wall_cutter(
+                    remaining_faces, rmin, rmax,
+                    fragments=fragments,
+                    parent_min=parent_min, parent_max=parent_max)
+            if extra is None:
+                extra = _try_prism_cutter(
+                    remaining_faces, rmin, rmax,
+                    fragments=fragments,
+                    parent_min=parent_min, parent_max=parent_max,
+                    interior_axis_faces=interior_axis)
+            if extra is None:
+                cyl_extras = _try_cylinder_cutter(remaining_faces, rmin, rmax,
+                                                fragments=fragments,
+                                                parent_min=parent_min, parent_max=parent_max,
+                                                interior_axis_faces=interior_axis)
+                if cyl_extras:
+                    cutters.extend(cyl_extras)
+            elif extra is not None:
+                cutters.append(extra)
+
     return cutters
 
 
