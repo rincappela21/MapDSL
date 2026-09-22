@@ -53,17 +53,19 @@ class CylinderRec:
     segments: int
     axis: str        # "x", "y", "z"
     material: str
+    angle: tuple = None  # (rx, ry, rz) in degrees, or None if axis-aligned
 
 
 @dataclass
 class CylinderCutter:
-    """Cylinder cutter — emitted as `cylinder((cx cy cz), r, h, n, "axis", "mat")`."""
+    """Cylinder cutter — emitted as `cylinder((cx cy cz), r, h, n, "axis", "mat", angle=(rx ry rz))`."""
     center: tuple
     radius: float
     height: float
     segments: int
     axis: str
     material: str = "tools/toolsnodraw"
+    angle: tuple = None  # (rx, ry, rz) in degrees, or None if axis-aligned
 
 
 # ============================================================================
@@ -242,6 +244,266 @@ def recognize_cylinder(solid) -> Optional[CylinderRec]:
         axis=axis_name,
         material=mat,
     )
+
+
+# ============================================================================
+# Rotated cylinder recognizer (standalone, Q2)
+# ============================================================================
+
+def recognize_cylinder_rotated(solid) -> Optional[CylinderRec]:
+    """Recognize a rotated (non-axis-aligned) cylinder brush.
+
+    A rotated cylinder built via ConvexHull has many triangulated faces
+    (typically 44+ for a 12-segment cylinder). We detect it by:
+    1. Computing all face normals
+    2. Finding the dominant axis direction via cross products
+    3. Projecting normals onto the perpendicular plane
+    4. Checking angular spacing + LS fit
+
+    Returns CylinderRec with axis set to closest standard axis, or None.
+    """
+    import math
+    import numpy as np
+
+    deps = _get_deps()
+    _side_normal_robust = deps['_side_normal_robust']
+    _dominant_material = deps['_dominant_material']
+
+    n_sides = len(solid.sides)
+    if n_sides < 14:  # rotated cylinders have many triangulated faces
+        return None
+
+    # Collect all face normals
+    normals = []
+    for side in solid.sides:
+        n = _side_normal_robust(side)
+        if n is not None:
+            normals.append(n)
+
+    if len(normals) < 12:
+        return None
+
+    # Estimate the extrusion axis from cross products
+    axis_candidates = []
+    for i in range(min(len(normals), 20)):
+        for j in range(i + 1, min(len(normals), 20)):
+            n1 = normals[i]
+            n2 = normals[j]
+            cx = n1[1] * n2[2] - n1[2] * n2[1]
+            cy = n1[2] * n2[0] - n1[0] * n2[2]
+            cz = n1[0] * n2[1] - n1[1] * n2[0]
+            cl = math.sqrt(cx*cx + cy*cy + cz*cz)
+            if cl > 0.1:
+                axis_candidates.append((cx/cl, cy/cl, cz/cl))
+
+    if not axis_candidates:
+        return None
+
+    # Find the dominant axis direction by clustering
+    best_axis = None
+    best_count = 0
+    for ref in axis_candidates[:15]:
+        count = 0
+        for ac in axis_candidates:
+            dot = ref[0]*ac[0] + ref[1]*ac[1] + ref[2]*ac[2]
+            if abs(dot) > 0.92:
+                count += 1
+        if count > best_count:
+            best_count = count
+            # Normalize sign
+            max_c = max(abs(ref[0]), abs(ref[1]), abs(ref[2]))
+            if abs(ref[0]) == max_c:
+                sign = 1 if ref[0] > 0 else -1
+            elif abs(ref[1]) == max_c:
+                sign = 1 if ref[1] > 0 else -1
+            else:
+                sign = 1 if ref[2] > 0 else -1
+            best_axis = (ref[0]*sign, ref[1]*sign, ref[2]*sign)
+
+    if best_axis is None or best_count < 6:
+        return None
+
+    ax, ay, az = best_axis
+    abs_ax, abs_ay, abs_az = abs(ax), abs(ay), abs(az)
+    max_comp = max(abs_ax, abs_ay, abs_az)
+
+    # If axis is very close to x/y/z, let the standard recognizer handle it
+    if max_comp > 0.99:
+        return None
+
+    # Build 2D basis on the perpendicular plane
+    if abs_ax < 0.9:
+        e1 = np.cross(np.array(best_axis), np.array([1.0, 0.0, 0.0]))
+    elif abs_ay < 0.9:
+        e1 = np.cross(np.array(best_axis), np.array([0.0, 1.0, 0.0]))
+    else:
+        e1 = np.cross(np.array(best_axis), np.array([0.0, 0.0, 1.0]))
+    e1_norm = np.linalg.norm(e1)
+    if e1_norm < 1e-9:
+        return None
+    e1 = e1 / e1_norm
+    e2 = np.cross(np.array(best_axis), e1)
+
+    # Project all face normals onto the perpendicular plane and compute 2D angles
+    face_data = []
+    for side in solid.sides:
+        n = _side_normal_robust(side)
+        if n is None:
+            continue
+        n_arr = np.array([n[0], n[1], n[2]])
+        proj_e1 = float(np.dot(n_arr, e1))
+        proj_e2 = float(np.dot(n_arr, e2))
+        # Skip faces whose normal is mostly along the axis (caps)
+        axis_component = abs(float(np.dot(n_arr, np.array(best_axis))))
+        if axis_component > 0.9:
+            continue
+        angle = math.atan2(proj_e2, proj_e1) % (2 * math.pi)
+        # Compute plane_d — handle both RichSide (p1/p2/p3) and Side (plane.p1)
+        if hasattr(side, 'p1'):
+            p1 = side.p1
+        elif hasattr(side, 'plane') and side.plane:
+            p1 = side.plane.p1
+        else:
+            continue
+        d = n[0]*float(p1[0]) + n[1]*float(p1[1]) + n[2]*float(p1[2])
+        face_data.append((angle, d, n))
+
+    if len(face_data) < CYL_MIN_SEGMENTS:
+        return None
+
+    # Sort by angle and check angular spacing
+    face_data.sort(key=lambda x: x[0])
+    n_count = len(face_data)
+
+    # Try different N values
+    for N in range(min(n_count, CYL_MAX_SEGMENTS), CYL_MIN_SEGMENTS - 1, -1):
+        expected_spacing = 2 * math.pi / N
+        angle_tol = math.radians(CYL_ANGLE_TOL_DEG)
+
+        for start_idx in range(n_count):
+            picked = []
+            picked_angles = []
+            for k in range(N):
+                expected_ang = (face_data[start_idx][0] + k * expected_spacing) % (2 * math.pi)
+                best = None
+                best_diff = float('inf')
+                for j in range(n_count):
+                    if j == start_idx:
+                        continue
+                    diff = abs((face_data[j][0] - expected_ang + math.pi) % (2 * math.pi) - math.pi)
+                    if diff < angle_tol and diff < best_diff:
+                        if any(abs(face_data[j][0] - pa) < 1e-6 for pa in picked_angles):
+                            continue
+                        best = j
+                        best_diff = diff
+                if best is None:
+                    break
+                picked.append(face_data[best])
+                picked_angles.append(face_data[best][0])
+
+            if len(picked) == N:
+                # LS fit in 2D
+                A = np.zeros((N, 3))
+                b = np.zeros(N)
+                for i, (ang, d, n) in enumerate(picked):
+                    n_arr = np.array([n[0], n[1], n[2]])
+                    A[i, 0] = float(np.dot(n_arr, e1))
+                    A[i, 1] = float(np.dot(n_arr, e2))
+                    A[i, 2] = 1.0
+                    b[i] = d
+
+                sol, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
+                cx_2d, cy_2d, s_chord = sol
+                r_chord = abs(s_chord)
+                if r_chord < 1.0:
+                    continue
+
+                predicted = A @ sol
+                residual_errs = np.abs(predicted - b)
+                r_tol = max(CYL_CHORD_TOL_ABS, CYL_CHORD_TOL_FRAC * r_chord)
+                residual_max = float(np.max(residual_errs))
+                if residual_max > r_tol:
+                    continue
+
+                R = r_chord / math.cos(math.pi / N)
+                if R < 1.0:
+                    continue
+
+                # Recover center and height
+                center_3d = cx_2d * e1 + cy_2d * e2
+
+                # Compute AABB for height estimate
+                deps2 = _get_deps()
+                _np_pt = deps2['_np_pt']
+                all_pts = []
+                for side in solid.sides:
+                    if hasattr(side, 'p1'):
+                        for p in [side.p1, side.p2, side.p3]:
+                            all_pts.append(_np_pt(p))
+                    elif hasattr(side, 'plane') and side.plane:
+                        for p in [side.plane.p1, side.plane.p2, side.plane.p3]:
+                            all_pts.append(_np_pt(p))
+                if not all_pts:
+                    continue
+                pts_arr = np.array(all_pts)
+                pts_min = pts_arr.min(axis=0)
+                pts_max = pts_arr.max(axis=0)
+
+                axis_arr = np.array(best_axis)
+                corners = []
+                for x in [pts_min[0], pts_max[0]]:
+                    for y in [pts_min[1], pts_max[1]]:
+                        for z in [pts_min[2], pts_max[2]]:
+                            corners.append(np.array([x, y, z]))
+                axis_vals = [float(np.dot(c, axis_arr)) for c in corners]
+                z_lo = min(axis_vals)
+                z_hi = max(axis_vals)
+                height = z_hi - z_lo
+                if height < 1.0:
+                    continue
+
+                # Determine closest axis and compute Euler angles
+                if abs_ax >= abs_ay and abs_ax >= abs_az:
+                    axis_name = "x"
+                    ry = math.degrees(math.asin(max(-1, min(1, -az))))
+                    cos_ry = math.cos(math.radians(ry))
+                    if abs(cos_ry) > 1e-6:
+                        rz = math.degrees(math.atan2(ay, ax / cos_ry if abs(ax) > 1e-9 else cos_ry))
+                    else:
+                        rz = 0.0
+                    angle_tuple = (0.0, ry, rz)
+                elif abs_ay >= abs_az:
+                    axis_name = "y"
+                    rx = math.degrees(math.asin(max(-1, min(1, az))))
+                    rz = math.degrees(math.asin(max(-1, min(1, ax))))
+                    angle_tuple = (rx, 0.0, rz)
+                else:
+                    axis_name = "z"
+                    ry = math.degrees(math.asin(max(-1, min(1, ax))))
+                    cos_ry = math.cos(math.radians(ry))
+                    if abs(cos_ry) > 1e-6:
+                        rx = math.degrees(math.atan2(-ay, az / cos_ry if abs(az) > 1e-9 else cos_ry))
+                    else:
+                        rx = 0.0
+                    angle_tuple = (rx, ry, 0.0)
+
+                # Compute emit center at z_lo
+                emit_center = center_3d + axis_arr * z_lo
+                emit_center = [0.0 if abs(c) < 1e-9 else float(c) for c in emit_center]
+
+                mat = _dominant_material(solid.sides)
+
+                return CylinderRec(
+                    center=tuple(emit_center),
+                    radius=float(R),
+                    height=float(height),
+                    segments=N,
+                    axis=axis_name,
+                    material=mat,
+                    angle=angle_tuple,
+                )
+
+    return None
 
 
 # ============================================================================
@@ -1092,23 +1354,75 @@ def _try_cylinder_rotated(non_axis_faces, gap_min, gap_max,
                     axis_name = "z"
                     axis_idx = 2
 
+                # Compute Euler angles (rx, ry, rz) to rotate the standard
+                # axis vector to the estimated axis direction.
+                # We use ZYX convention: R = Rz(rz) @ Ry(ry) @ Rx(rx)
+                # The standard axis vectors are: x=(1,0,0), y=(0,1,0), z=(0,0,1)
+                # We need R @ standard_axis = best_axis
+                #
+                # For axis="z": R @ (0,0,1) = (ax, ay, az)
+                #   R[:,2] = (ax, ay, az) (third column of R)
+                #   From the rotation matrix:
+                #     R[0,2] = cz*sy*cx + sz*sx = ax
+                #     R[1,2] = sz*sy*cx - cz*sx = ay
+                #     R[2,2] = cy*cx = az
+                #   Since az = cos(ry)*cos(rx), and for small rotations
+                #   rx ≈ atan2(ay, az) and ry ≈ -atan2(ax, sqrt(ay^2+az^2))
+                #
+                # Simpler approach: compute rx and ry from the axis direction,
+                # leaving rz=0 (we handle the in-plane rotation by the cylinder's
+                # own segment angles, which are recovered by the LS fit).
+                angle_tuple = None
+                if axis_name == "z":
+                    # Standard axis is (0,0,1). We need (ax,ay,az).
+                    # rx = rotation around X, ry = rotation around Y
+                    # R @ (0,0,1) = (-sin(ry), cos(ry)*sin(rx), cos(ry)*cos(rx))
+                    # So: ax = -sin(ry), ay = cos(ry)*sin(rx), az = cos(ry)*cos(rx)
+                    # ry = -asin(ax) (or atan2(-ax, sqrt(ay^2+az^2)))
+                    # rx = atan2(ay, az)
+                    ry = math.degrees(math.asin(max(-1, min(1, -ax))))
+                    # After ry rotation, project back to get rx
+                    cos_ry = math.cos(math.radians(ry))
+                    if abs(cos_ry) > 1e-6:
+                        rx = math.degrees(math.atan2(ay, az / cos_ry if abs(az) > 1e-9 else cos_ry))
+                    else:
+                        rx = 0.0
+                    angle_tuple = (rx, ry, 0.0)
+                elif axis_name == "x":
+                    # Standard axis is (1,0,0). We need (ax,ay,az).
+                    # R @ (1,0,0) = (cos(ry)*cos(rz), cos(ry)*sin(rz), -sin(ry))
+                    # So: ax = cos(ry)*cos(rz), ay = cos(ry)*sin(rz), az = -sin(ry)
+                    # ry = -asin(az), rz = atan2(ay, ax)
+                    ry = math.degrees(math.asin(max(-1, min(1, -az))))
+                    cos_ry = math.cos(math.radians(ry))
+                    if abs(cos_ry) > 1e-6:
+                        rz = math.degrees(math.atan2(ay, ax / cos_ry if abs(ax) > 1e-9 else cos_ry))
+                    else:
+                        rz = 0.0
+                    angle_tuple = (0.0, ry, rz)
+                elif axis_name == "y":
+                    # Standard axis is (0,1,0). We need (ax,ay,az).
+                    # R @ (0,1,0) = (cz*sy*sx - sz*cx, sz*sy*sx + cz*cx, cy*sx)
+                    # This is complex. Simpler: ry=0, compute rx and rz.
+                    # For a y-axis cylinder tilted, the main rotations are rx and rz.
+                    # ay = cos(rx)*cos(rz) (approximate), az = sin(rx), ax = -sin(rz)
+                    # rx = asin(az), rz = -asin(ax)
+                    rx = math.degrees(math.asin(max(-1, min(1, az))))
+                    rz = math.degrees(math.asin(max(-1, min(1, -ax))))
+                    angle_tuple = (rx, 0.0, rz)
+
                 # Compute the emit center: the 3D center point at z_lo
                 emit_center = center_3d.copy()
                 emit_center += axis_arr * z_lo
                 emit_center = [0.0 if abs(c) < 1e-9 else float(c) for c in emit_center]
 
-                # TODO: CylinderCutter doesn't have an angle field yet.
-                # For now, we return the cutter without angle — the emitter
-                # will produce a standard cylinder() call that won't match
-                # the rotated geometry. This is a known limitation.
-                # Full Q2 support requires adding angle to CylinderCutter
-                # and updating the emitter.
                 return CylinderCutter(
                     center=tuple(emit_center),
                     radius=float(R),
                     height=float(height),
                     segments=N,
                     axis=axis_name,
+                    angle=angle_tuple,
                 )
 
     return None

@@ -39,6 +39,7 @@ from scipy.spatial import HalfspaceIntersection
 # Cylinder recognition (extracted to separate module)
 from cylinder_recognition import (
     CylinderRec, CylinderCutter, recognize_cylinder,
+    recognize_cylinder_rotated,
     _try_cylinder_cutter, _cylinder_axis_candidates,
     _cylinder_cluster_dedup, _cylinder_try_spacing,
     _cylinder_remove_outliers, _cylinder_fit_subset,
@@ -2228,6 +2229,13 @@ class MapDSLEmitter:
                 return (self._emit_cylinder(solid, cyl, name, indent,
                                             is_detail=is_detail),
                         True, 'cylinder')
+            # Q2: try rotated cylinder (non-axis-aligned)
+            cyl_rot = recognize_cylinder_rotated(solid)
+            if cyl_rot is not None:
+                self.stats['cylinder'] = self.stats.get('cylinder', 0) + 1
+                return (self._emit_cylinder(solid, cyl_rot, name, indent,
+                                            is_detail=is_detail),
+                        True, 'cylinder')
             # Phase 5: try wedge (a wedge has 6 sides, 5 of which look
             # axis-aligned — the box recognizer would fail because one of the
             # 6 normals isn't axis-aligned, so this is safe to try after
@@ -2396,6 +2404,10 @@ class MapDSLEmitter:
         ]
         if cyl.material:
             parts.append(f' "{cyl.material}"')
+        # Add angle= kwarg if the cylinder is rotated
+        if hasattr(cyl, 'angle') and cyl.angle is not None and any(abs(a) > 0.01 for a in cyl.angle):
+            rx, ry, rz = cyl.angle
+            parts.append(f' angle=({_fmt_float(rx)} {_fmt_float(ry)} {_fmt_float(rz)})')
         lines.append(f"{indent}    {''.join(parts)})")
         lines.append(f"{indent}}}")
         return "\n".join(lines)
@@ -2688,6 +2700,10 @@ class MapDSLEmitter:
             ]
             if cutter.material:
                 parts.append(f' "{cutter.material}"')
+            # Add angle= kwarg if the cylinder is rotated
+            if cutter.angle is not None and any(abs(a) > 0.01 for a in cutter.angle):
+                rx, ry, rz = cutter.angle
+                parts.append(f' angle=({_fmt_float(rx)} {_fmt_float(ry)} {_fmt_float(rz)})')
             lines.append(f"{indent}    {''.join(parts)})")
             lines.append(f"{indent}}}")
             return "\n".join(lines), f'ref("{name}")'
