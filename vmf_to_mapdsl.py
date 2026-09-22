@@ -80,6 +80,7 @@ from displacement_recognition import (
 # Wedge recognition (extracted to separate module)
 from wedge_recognition import (
     WedgeRec, recognize_wedge,
+    recognize_wedge_rotated,
 )
 # Stairs and hollow recognition (extracted to separate module)
 from stairs_recognition import (
@@ -2323,6 +2324,13 @@ class MapDSLEmitter:
                 return (self._emit_wedge(solid, wg, name, indent,
                                          is_detail=is_detail),
                         True, 'wedge')
+            # Try rotated wedge (non-axis-aligned)
+            wg_rot = recognize_wedge_rotated(solid)
+            if wg_rot is not None:
+                self.stats['wedge'] += 1
+                return (self._emit_wedge(solid, wg_rot, name, indent,
+                                         is_detail=is_detail),
+                        True, 'wedge')
 
         # Phase 6: rotated box (unified box with angle). Tries
         # recognize_rotated_box which handles both single-axis rotation
@@ -2492,7 +2500,7 @@ class MapDSLEmitter:
     def _emit_wedge(self, solid, wg: WedgeRec,
                     name: Optional[str], indent: str,
                     is_detail: bool = False) -> str:
-        """Emit `brush "name" func = detail { wedge((min) (max), "dir", "mat") }`."""
+        """Emit `brush "name" func = detail { wedge((min) (max), "dir", "mat", angle=...) }`."""
         lines = [f"{indent}brush {self._fmt_name(name)}{'func = detail ' if is_detail else ''}{{"]
         parts = [
             f"wedge(({self._fmt_pt(wg.min)}) ({self._fmt_pt(wg.max)})",
@@ -2500,6 +2508,10 @@ class MapDSLEmitter:
         ]
         if wg.material:
             parts.append(f' "{wg.material}"')
+        # Add angle= kwarg if the wedge is rotated
+        if hasattr(wg, 'angle') and wg.angle is not None and any(abs(a) > 0.01 for a in wg.angle):
+            rx, ry, rz = wg.angle
+            parts.append(f' angle=({_fmt_float(rx)} {_fmt_float(ry)} {_fmt_float(rz)})')
         lines.append(f"{indent}    {''.join(parts)})")
         lines.append(f"{indent}}}")
         return "\n".join(lines)

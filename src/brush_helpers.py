@@ -187,7 +187,8 @@ def cube(center: Coord, size: float, material="concrete/concretefloor023a") -> l
 def _apply_rotation_to_sides(sides: list, angle: tuple, center=None) -> list[Side]:
     """Apply Euler rotation (rx,ry,rz) to a list of Side objects around a center.
 
-    Uses ConvexHull to rebuild the geometry after rotation.
+    Rotates each side's 3 points directly (preserves face structure).
+    Does NOT use ConvexHull — this preserves non-convex faces like wedge slopes.
     If center is None, uses the geometric center of the sides.
     """
     if angle is None or angle == (0, 0, 0) or angle == (0.0, 0.0, 0.0):
@@ -195,9 +196,8 @@ def _apply_rotation_to_sides(sides: list, angle: tuple, center=None) -> list[Sid
 
     import math
     import numpy as _np
-    from scipy.spatial import ConvexHull
 
-    # Collect all vertices
+    # Collect all vertices to compute center
     pts = []
     for s in sides:
         pts.append((s.plane.p1.x, s.plane.p1.y, s.plane.p1.z))
@@ -206,7 +206,6 @@ def _apply_rotation_to_sides(sides: list, angle: tuple, center=None) -> list[Sid
     if not pts:
         return sides
 
-    # Compute center if not provided
     if center is None:
         n = len(pts)
         center = (
@@ -236,34 +235,25 @@ def _apply_rotation_to_sides(sides: list, angle: tuple, center=None) -> list[Sid
         [-sy_r,       cy_r * sx_r,                      cy_r * cx_r],
     ])
 
-    # Rotate points around center
-    mat = sides[0].material if sides and hasattr(sides[0], 'material') else "concrete/concretefloor023a"
-
-    rotated = []
-    for x, y, z in pts:
-        v = _np.array([x - cx, y - cy, z - cz])
+    # Rotate each side's 3 points directly (preserve face structure)
+    def rot_point(px, py, pz):
+        v = _np.array([px - cx, py - cy, pz - cz])
         rv = R @ v
-        rotated.append((cx + rv[0], cy + rv[1], cz + rv[2]))
-
-    # Build convex hull
-    pts_arr = _np.array(rotated, dtype=float)
-    try:
-        hull = ConvexHull(pts_arr)
-    except Exception:
-        return sides
+        return Coord(cx + rv[0], cy + rv[1], cz + rv[2])
 
     new_sides = []
-    for simplex in hull.simplices:
-        v0 = pts_arr[simplex[0]]
-        v1 = pts_arr[simplex[1]]
-        v2 = pts_arr[simplex[2]]
+    for s in sides:
+        p = s.plane
         new_sides.append(Side(
             plane=Plane(
-                Coord(v0[0], v0[1], v0[2]),
-                Coord(v2[0], v2[1], v2[2]),
-                Coord(v1[0], v1[1], v1[2]),
+                rot_point(p.p1.x, p.p1.y, p.p1.z),
+                rot_point(p.p2.x, p.p2.y, p.p2.z),
+                rot_point(p.p3.x, p.p3.y, p.p3.z),
             ),
-            material=mat,
+            material=s.material,
+            uaxis=s.uaxis, vaxis=s.vaxis,
+            rotation=s.rotation, lightmapscale=s.lightmapscale,
+            smoothing_groups=s.smoothing_groups,
         ))
     return new_sides
 
@@ -353,7 +343,7 @@ def wedge(min_coord: Coord, max_coord: Coord, direction: str = "n",
     x2, y2, z2 = max_coord.x, max_coord.y, max_coord.z
 
     if direction == "n":  # slopes up toward +Y
-        return [
+        sides = [
             # Bottom (z=z1)
             make_side(x1, y1, z1,  x2, y1, z1,  x2, y2, z1,  material),
             # Tall wall (y=y2, the back where the ramp starts)
@@ -371,7 +361,7 @@ def wedge(min_coord: Coord, max_coord: Coord, direction: str = "n",
             make_side(x1, y1, z2,  x2, y2, z1,  x2, y1, z2,  material),
         ]
     elif direction == "s":  # slopes up toward -Y
-        return [
+        sides = [
             # Bottom (z=z1)
             make_side(x1, y2, z1,  x2, y2, z1,  x2, y1, z1,  material),
             # Tall wall (y=y1, the front where the ramp starts)
@@ -386,7 +376,7 @@ def wedge(min_coord: Coord, max_coord: Coord, direction: str = "n",
             make_side(x1, y2, z1,  x1, y1, z2,  x2, y1, z2,  material),
         ]
     elif direction == "e":  # slopes up toward +X
-        return [
+        sides = [
             # Bottom (z=z1)
             make_side(x1, y1, z1,  x2, y1, z1,  x2, y2, z1,  material),
             # Tall wall (x=x1, the back where the ramp starts)
@@ -401,7 +391,7 @@ def wedge(min_coord: Coord, max_coord: Coord, direction: str = "n",
             make_side(x1, y1, z2,  x1, y2, z2,  x2, y2, z1,  material),
         ]
     elif direction == "w":  # slopes up toward -X
-        return [
+        sides = [
             # Bottom (z=z1)
             make_side(x1, y1, z1,  x2, y1, z1,  x2, y2, z1,  material),
             # Tall wall (x=x1, where the ramp starts)
@@ -420,6 +410,7 @@ def wedge(min_coord: Coord, max_coord: Coord, direction: str = "n",
 
 
 # ─── Cylinder ────────────────────────────────────────────────────────────────
+    return _apply_rotation_to_sides(sides, angle)
 
 def cylinder(center: Coord, radius: float, height: float, segments: int = 8,
              axis: str = "z", material="concrete/concretefloor023a",

@@ -30,6 +30,7 @@ class WedgeRec:
     max: tuple
     direction: str   # "n", "s", "e", "w"
     material: str
+    angle: tuple = None  # (rx, ry, rz) in degrees, or None if axis-aligned
 
 
 # ============================================================================
@@ -132,3 +133,206 @@ def recognize_wedge(solid) -> Optional[WedgeRec]:
         direction=direction,
         material=mat,
     )
+
+
+# ============================================================================
+# Rotated wedge recognizer (standalone, with angle recovery)
+# ============================================================================
+
+def recognize_wedge_rotated(solid) -> Optional[WedgeRec]:
+    """Recognize a rotated wedge built via ConvexHull (angle= parameter).
+
+    A rotated wedge has many triangulated faces (typically 6-10 from ConvexHull).
+    We detect it by:
+    1. Checking if the standard recognizer fails (not exactly 6 sides)
+    2. Estimating the rotation from face normal cross products
+    3. Inverse-rotating all vertices
+    4. Running the standard recognizer on the un-rotated geometry
+    5. Recovering the Euler angles from the estimated rotation
+
+    Returns WedgeRec with angle set, or None.
+    """
+    import math
+    import numpy as np
+
+    deps = _get_deps()
+    _side_normal_robust = deps['_side_normal_robust']
+    _dominant_material = deps['_dominant_material']
+
+    n_sides = len(solid.sides)
+    if n_sides < 6 or n_sides > 20:
+        return None
+
+    # Collect all face normals
+    normals = []
+    for side in solid.sides:
+        n = _side_normal_robust(side)
+        if n is not None:
+            normals.append(n)
+
+    if len(normals) < 5:
+        return None
+
+    # Check if any normal is X/Y axis-aligned — if so, let the standard path handle it.
+    # Z-axis-aligned faces (top/bottom) are expected after Z-rotation (they don't change).
+    for n in normals:
+        if abs(n[0]) > 0.99 or abs(n[1]) > 0.99:
+            return None  # X/Y axis-aligned face — not fully rotated in XY plane
+
+    # A wedge has a slope face (normal with +Z component) and 5 "box-like" faces.
+    # After rotation, ALL faces are non-axis-aligned.
+    # The slope face has a normal with a significant Z component.
+    # The box-like faces have normals that are pairwise opposite (3 pairs + slope).
+
+    # Find the slope face: the one whose normal has the largest |Z| component
+    slope_idx = None
+    max_z = 0
+    for i, n in enumerate(normals):
+        if abs(n[2]) > max_z:
+            max_z = abs(n[2])
+            slope_idx = i
+
+    if slope_idx is None or max_z < 0.1:
+        return None  # no face with significant Z component
+
+    # The other faces should form 3 opposite pairs (like a box minus one face + slope)
+    # Estimate the rotation from the face normals:
+    # For a wedge rotated by angle=(rx,ry,rz), the 5 "box" faces have normals
+    # that are rotations of ±X, ±Y, ±Z (minus one). The slope face is a
+    # rotation of the original slope normal.
+
+    # Strategy: find pairs of nearly-antiparallel normals (dot < -0.85)
+    # These represent opposite faces of the wedge. We should find 2-3 pairs.
+    # The slope face will NOT pair perfectly — it has a Z component that
+    # doesn't match any other face. Use a tighter threshold for "antiparallel"
+    # so the slope face (dot ~ -0.89) doesn't pair with the bottom face.
+    paired = [False] * len(normals)
+    pairs = []
+    for i in range(len(normals)):
+        if paired[i]:
+            continue
+        for j in range(i + 1, len(normals)):
+            if paired[j]:
+                continue
+            dot = normals[i][0]*normals[j][0] + normals[i][1]*normals[j][1] + normals[i][2]*normals[j][2]
+            if dot < -0.95:  # nearly antiparallel (tighter threshold)
+                pairs.append((i, j))
+                paired[i] = True
+                paired[j] = True
+                break
+
+    if len(pairs) < 2:
+        return None  # not enough opposite pairs for a wedge
+
+    # From the pairs, estimate the rotation.
+    # Each pair represents an axis direction after rotation.
+    # The cross product of two pair normals should give the third axis.
+    if len(pairs) >= 2:
+        n1 = np.array(normals[pairs[0][0]])
+        n2 = np.array(normals[pairs[1][0]])
+        # Cross product gives the third axis direction
+        cross = np.cross(n1, n2)
+        cl = np.linalg.norm(cross)
+        if cl < 0.1:
+            return None  # parallel pairs — degenerate
+        cross = cross / cl
+
+        # We have 3 axis directions: n1, n2, cross
+        # Build a rotation matrix from these
+        # The original axes are X, Y, Z. After rotation, they become n1, n2, cross.
+        # R @ [1,0,0] = n1, R @ [0,1,0] = n2, R @ [0,0,1] = cross
+        # So R = [n1 | n2 | cross] (columns are the rotated axis vectors)
+        R = np.column_stack([n1, n2, cross])
+
+        # Decompose R into Euler angles (ZYX convention: R = Rz @ Ry @ Rx)
+        # R[2][0] = -sin(ry) → ry = asin(-R[2][0])
+        # R[2][1] / R[2][2] = tan(rx) → rx = atan2(R[2][1], R[2][2])
+        # R[0][0] / R[1][0] = tan(rz) → rz = atan2(R[1][0], R[0][0])
+        ry = math.asin(max(-1, min(1, -R[2][0])))
+        rx = math.atan2(R[2][1], R[2][2])
+        rz = math.atan2(R[1][0], R[0][0])
+
+        angle_tuple = (math.degrees(rx), math.degrees(ry), math.degrees(rz))
+
+        # Now inverse-rotate all vertices and try the standard recognizer
+        # Build inverse rotation: R_inv = R^T
+        R_inv = R.T
+
+        # Collect all vertices
+        all_pts = []
+        for side in solid.sides:
+            if hasattr(side, 'p1'):
+                for p in [side.p1, side.p2, side.p3]:
+                    all_pts.append(np.array([float(p[0]), float(p[1]), float(p[2])]))
+            elif hasattr(side, 'plane') and side.plane:
+                for p in [side.plane.p1, side.plane.p2, side.plane.p3]:
+                    all_pts.append(np.array([float(p.x), float(p.y), float(p.z)]))
+
+        if not all_pts:
+            return None
+
+        # Compute center
+        center = np.mean(all_pts, axis=0)
+
+        # Inverse-rotate around center
+        inv_pts = []
+        for p in all_pts:
+            v = p - center
+            rv = R_inv @ v
+            inv_pts.append(center + rv)
+
+        # Build a fake solid with un-rotated sides for the standard recognizer
+        # We need to create objects that _side_normal_robust can handle.
+        # _side_normal_robust expects .p1, .p2, .p3 (RichSide style).
+        from ast_nodes import Side, Plane, Coord
+
+        class _RotSide:
+            """Lightweight side with p1/p2/p3 attributes for _side_normal_robust."""
+            def __init__(self, p1, p2, p3, material="concrete/concretefloor023a"):
+                self.p1 = p1
+                self.p2 = p2
+                self.p3 = p3
+                self.material = material
+
+        inv_sides = []
+        pt_idx = 0
+        for side in solid.sides:
+            # Handle both RichSide (has p1/p2/p3) and Side (has plane.p1)
+            if hasattr(side, 'p1'):
+                pts = [side.p1, side.p2, side.p3]
+            elif hasattr(side, 'plane') and side.plane:
+                pts = [side.plane.p1, side.plane.p2, side.plane.p3]
+            else:
+                continue
+            p1 = inv_pts[pt_idx]
+            p2 = inv_pts[pt_idx + 1]
+            p3 = inv_pts[pt_idx + 2]
+            pt_idx += 3
+            mat = side.material if hasattr(side, 'material') else "concrete/concretefloor023a"
+            inv_sides.append(_RotSide(p1, p2, p3, mat))
+
+        if len(inv_sides) < 6:
+            return None
+
+        # Create a temporary solid-like object
+        class _TempSolid:
+            pass
+        temp = _TempSolid()
+        temp.sides = inv_sides
+
+        # Try the standard recognizer on the un-rotated geometry
+        result = recognize_wedge(temp)
+        if result is not None:
+            # Snap tiny angles to zero
+            angle_tuple = tuple(0.0 if abs(a) < 0.01 else a for a in angle_tuple)
+            # Only return if the angle is non-trivial
+            if any(abs(a) > 0.5 for a in angle_tuple):
+                return WedgeRec(
+                    min=result.min,
+                    max=result.max,
+                    direction=result.direction,
+                    material=result.material,
+                    angle=angle_tuple,
+                )
+
+    return None
