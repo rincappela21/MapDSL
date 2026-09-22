@@ -1,0 +1,847 @@
+#!/usr/bin/env python3
+"""Cylinder recognition for MapDSL reverse converter.
+
+Extracted from vmf_to_mapdsl.py for modularity. Contains:
+- CylinderRec: standalone cylinder recognition result
+- CylinderCutter: cylinder-as-CSG-cutter result
+- recognize_cylinder: standalone cylinder brush recognizer
+- _try_cylinder_cutter: cylinder cutter recognizer (multi-cylinder RANSAC)
+- All cylinder helper functions (_cylinder_*, _try_cylinder_with_center, etc.)
+
+Dependencies on vmf_to_mapdsl.py:
+- _axis_of_normal, _axis_index_of: axis classification
+- _side_normal_robust: outward normal computation
+- _np_pt: numpy point conversion
+- _dominant_material: material selection
+- _compute_cutter_aabb_from_faces, _compute_cutter_aabb_from_cavity_walls
+- _faces_adjacent_to_gap: gap-adjacent face filter
+- _collect_non_axis_faces, _collect_interior_axis_faces
+- AXIS_EPSILON: tolerance for axis alignment
+
+These are imported lazily to avoid circular imports.
+"""
+from __future__ import annotations
+from dataclasses import dataclass
+from typing import Optional
+import math
+import numpy as np
+
+
+# ============================================================================
+# Constants
+# ============================================================================
+
+CYL_RADIUS_TOL_FRAC = 0.02     # 2% of radius (Hammer round-trips clean)
+CYL_RADIUS_TOL_ABS = 0.5        # HU
+CYL_ANGLE_TOL_DEG = 12.0        # spacing can drift due to cos/sin roundoff
+CYL_MIN_SEGMENTS = 8
+CYL_MAX_SEGMENTS = 32
+CYL_CHORD_TOL_FRAC = 0.04
+CYL_CHORD_TOL_ABS = 1.0
+
+
+# ============================================================================
+# Data structures
+# ============================================================================
+
+@dataclass
+class CylinderRec:
+    """Result of successful cylinder recognition (standalone brush)."""
+    center: tuple   # (cx, cy, cz)
+    radius: float
+    height: float
+    segments: int
+    axis: str        # "x", "y", "z"
+    material: str
+
+
+@dataclass
+class CylinderCutter:
+    """Cylinder cutter — emitted as `cylinder((cx cy cz), r, h, n, "axis", "mat")`."""
+    center: tuple
+    radius: float
+    height: float
+    segments: int
+    axis: str
+    material: str = "tools/toolsnodraw"
+
+
+# ============================================================================
+# Lazy imports from vmf_to_mapdsl (to avoid circular imports)
+# ============================================================================
+
+_deps = None
+
+def _get_deps():
+    """Lazily import dependency functions from vmf_to_mapdsl."""
+    global _deps
+    if _deps is None:
+        import vmf_to_mapdsl as v2m
+        _deps = {
+            '_axis_of_normal': v2m._axis_of_normal,
+            '_axis_index_of': v2m._axis_index_of,
+            '_side_normal_robust': v2m._side_normal_robust,
+            '_np_pt': v2m._np_pt,
+            '_dominant_material': v2m._dominant_material,
+            '_compute_cutter_aabb_from_faces': v2m._compute_cutter_aabb_from_faces,
+            '_compute_cutter_aabb_from_cavity_walls': v2m._compute_cutter_aabb_from_cavity_walls,
+            '_faces_adjacent_to_gap': v2m._faces_adjacent_to_gap,
+            '_collect_non_axis_faces': v2m._collect_non_axis_faces,
+            '_collect_interior_axis_faces': v2m._collect_interior_axis_faces,
+            'AXIS_EPSILON': v2m.AXIS_EPSILON,
+        }
+    return _deps
+
+
+# ============================================================================
+# Standalone cylinder recognizer
+# ============================================================================
+
+def recognize_cylinder(solid) -> Optional[CylinderRec]:
+    """Recognize an N-sided cylinder (N+2 sides: N curved + 2 caps).
+
+    Heuristics:
+      1. Side count in [10, 18] (8..16 curved sides + 2 caps).
+      2. Exactly 2 sides are axis-aligned (the caps) and their normals are
+         ±axis on the same axis.
+      3. The remaining N sides have radial normals (perpendicular to axis).
+      4. All radial normals are evenly spaced (360°/N apart) up to tolerance.
+      5. All curved sides have the same distance from the central axis (radius).
+
+    Returns CylinderRec on success, None on miss.
+    """
+    deps = _get_deps()
+    _side_normal_robust = deps['_side_normal_robust']
+    _axis_of_normal = deps['_axis_of_normal']
+    _np_pt = deps['_np_pt']
+    _dominant_material = deps['_dominant_material']
+    AXIS_EPSILON = deps['AXIS_EPSILON']
+
+    n_sides = len(solid.sides)
+    if n_sides < 10 or n_sides > 18:
+        return None
+
+    cap_sides = []
+    curve_sides = []
+    for side in solid.sides:
+        n = _side_normal_robust(side)
+        if n is None:
+            return None
+        ax = _axis_of_normal(n)
+        if ax is not None:
+            cap_sides.append((side, ax, n))
+        else:
+            curve_sides.append((side, n))
+
+    if len(cap_sides) != 2:
+        return None
+    if len(curve_sides) < 8 or len(curve_sides) > 16:
+        return None
+    if len(cap_sides) + len(curve_sides) != n_sides:
+        return None
+
+    ax1 = cap_sides[0][1]
+    ax2 = cap_sides[1][1]
+    sum_ax = tuple(a + b for a, b in zip(ax1, ax2))
+    if any(abs(s) > AXIS_EPSILON for s in sum_ax):
+        return None
+    axis_idx = None
+    for i in range(3):
+        if abs(ax1[i]) > 1 - AXIS_EPSILON:
+            axis_idx = i
+            break
+    if axis_idx is None:
+        return None
+    axis_name = "xyz"[axis_idx]
+
+    cap_axis_vals = []
+    for entry in cap_sides:
+        side = entry[0]
+        c = (_np_pt(side.p1) + _np_pt(side.p2) + _np_pt(side.p3)) / 3.0
+        cap_axis_vals.append(float(c[axis_idx]))
+    z_lo, z_hi = min(cap_axis_vals), max(cap_axis_vals)
+    height = z_hi - z_lo
+    if height < 1.0:
+        return None
+
+    pts_sum = np.zeros(3)
+    pts_count = 0
+    for side, _n in curve_sides:
+        for p in (side.p1, side.p2, side.p3):
+            pts_sum += _np_pt(p)
+            pts_count += 1
+    if pts_count == 0:
+        return None
+    center_pt = pts_sum / pts_count
+    center_pt[axis_idx] = (z_lo + z_hi) / 2.0
+    center_pt = np.where(np.abs(center_pt) < 1e-9, 0.0, center_pt)
+
+    emit_center = np.array(center_pt, dtype=np.float64)
+    emit_center[axis_idx] = z_lo
+
+    perp_axes = [i for i in range(3) if i != axis_idx]
+    perp_coords = [[], []]
+    radii = []
+    angles = []
+    for side, n in curve_sides:
+        p1 = _np_pt(side.p1)
+        radial_vec = p1 - center_pt
+        radial_vec[axis_idx] = 0.0
+        radius = float(np.linalg.norm(radial_vec))
+        if radius < 1.0:
+            return None
+        radii.append(radius)
+        for p in (side.p1, side.p2, side.p3):
+            perp_coords[0].append(float(p[perp_axes[0]]))
+            perp_coords[1].append(float(p[perp_axes[1]]))
+        n_perp = np.array([n[0], n[1], n[2]], dtype=np.float64)
+        n_perp[axis_idx] = 0.0
+        norm = float(np.linalg.norm(n_perp))
+        if norm < 1e-6:
+            return None
+        n_perp = n_perp / norm
+        if axis_idx == 2:
+            angle = math.atan2(n_perp[1], n_perp[0])
+        elif axis_idx == 0:
+            angle = math.atan2(n_perp[2], n_perp[1])
+        else:
+            angle = math.atan2(n_perp[2], n_perp[0])
+        angles.append(angle)
+
+    n_curve = len(curve_sides)
+    span_0 = max(perp_coords[0]) - min(perp_coords[0])
+    span_1 = max(perp_coords[1]) - min(perp_coords[1])
+    bbox_radius = (span_0 + span_1) / 4.0
+    if bbox_radius < 1.0:
+        return None
+    avg_radius = sum(radii) / n_curve
+    if abs(bbox_radius - avg_radius) > max(2.0, 0.05 * avg_radius):
+        return None
+    final_radius = bbox_radius
+    r_tol = max(CYL_RADIUS_TOL_ABS, CYL_RADIUS_TOL_FRAC * avg_radius)
+    if any(abs(r - avg_radius) > r_tol for r in radii):
+        return None
+
+    expected_spacing = 2 * math.pi / n_curve
+    angle_tol = math.radians(CYL_ANGLE_TOL_DEG)
+    angles_norm = sorted(a % (2 * math.pi) for a in angles)
+    for i in range(n_curve):
+        a1 = angles_norm[i]
+        a2 = angles_norm[(i + 1) % n_curve]
+        diff = (a2 - a1) % (2 * math.pi)
+        if abs(diff - expected_spacing) > angle_tol:
+            return None
+
+    mat = _dominant_material(solid.sides)
+
+    return CylinderRec(
+        center=tuple(float(c) for c in emit_center.tolist()),
+        radius=final_radius,
+        height=height,
+        segments=n_curve,
+        axis=axis_name,
+        material=mat,
+    )
+
+
+# ============================================================================
+# Cylinder cutter helpers (for subtract recognition)
+# ============================================================================
+
+def _cylinder_axis_candidates(non_axis_faces):
+    """Group non-axis faces by their common zero-axis (cylinder axis candidate)."""
+    by_axis = {0: [], 1: [], 2: []}
+    for f in non_axis_faces:
+        n = f.normal
+        for axis_idx in range(3):
+            if abs(n[axis_idx]) < 0.05:
+                by_axis[axis_idx].append(f)
+    return by_axis
+
+
+def _cylinder_cluster_dedup(boundary, parent_min, parent_max, est_center=None):
+    """Deduplicate boundary faces by sign-canonical plane.
+
+    Returns list of (outward_normal, plane_d) tuples. For each canonical
+    direction, picks the LARGEST d as "direct" and the SMALLEST d as "flipped".
+    """
+    canonical = {}
+    for f in boundary:
+        n = f.normal
+        if not f.points:
+            continue
+        p = f.points[0]
+        d = sum(n[i] * float(p[i]) for i in range(3))
+        sign = 1.0
+        for c in n:
+            if abs(c) > 1e-6:
+                sign = 1.0 if c > 0 else -1.0
+                break
+        cn = tuple(round(c * sign, 1) for c in n)
+        cd_val = round(d * sign, 1)
+        key = (cn, cd_val)
+        if key not in canonical:
+            canonical[key] = (tuple(c * sign for c in n), d * sign)
+
+    by_direction = {}
+    for (cn, cd_val), (canon_n, canon_d) in canonical.items():
+        if cn not in by_direction:
+            by_direction[cn] = []
+        by_direction[cn].append((canon_d, canon_n))
+
+    result = []
+    for cn, entries in by_direction.items():
+        entries.sort(key=lambda x: -x[0])
+        if len(entries) >= 1:
+            canon_d, canon_n = entries[0]
+            result.append((canon_n, canon_d))
+        if len(entries) >= 2:
+            canon_d, canon_n = entries[-1]
+            result.append((tuple(-c for c in canon_n), -canon_d))
+    return result
+
+
+def _cylinder_fit_subset(items, perp_axes, N, math, np):
+    """Try to fit a cylinder model to a subset of (normal, plane_d) items."""
+    if len(items) < N:
+        return None
+    A = np.zeros((N, 3))
+    b = np.zeros(N)
+    for i, (n, d) in enumerate(items[:N]):
+        A[i, 0] = n[perp_axes[0]]
+        A[i, 1] = n[perp_axes[1]]
+        A[i, 2] = 1.0
+        b[i] = d
+    sol, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
+    cx, cy, s_chord = sol
+    r_chord = abs(s_chord)
+    if r_chord < 1.0:
+        return None
+    predicted = A @ sol
+    residual_errs = np.abs(predicted - b)
+    r_tol = max(CYL_CHORD_TOL_ABS, CYL_CHORD_TOL_FRAC * r_chord)
+    residual_max = float(np.max(residual_errs))
+    if residual_max > r_tol:
+        return None
+    return (float(cx), float(cy), float(r_chord), residual_max, r_tol)
+
+
+def _cylinder_try_spacing(normals, perp_axes, N=None):
+    """Check if normals are evenly spaced around their perpendicular plane."""
+    n_count = len(normals)
+    if N is None:
+        candidate_Ns = range(min(n_count, CYL_MAX_SEGMENTS), CYL_MIN_SEGMENTS - 1, -1)
+    else:
+        candidate_Ns = [N]
+
+    angles = [math.atan2(n[perp_axes[1]], n[perp_axes[0]]) for n in normals]
+    angles_norm = sorted(a % (2 * math.pi) for a in angles)
+    angle_tol = math.radians(CYL_ANGLE_TOL_DEG)
+
+    for try_N in candidate_Ns:
+        if try_N < CYL_MIN_SEGMENTS or try_N > CYL_MAX_SEGMENTS:
+            continue
+        if try_N > n_count:
+            continue
+        expected_spacing = 2 * math.pi / try_N
+        if try_N == n_count:
+            ok = True
+            for i in range(try_N):
+                a1 = angles_norm[i]
+                a2 = angles_norm[(i + 1) % try_N]
+                diff = (a2 - a1) % (2 * math.pi)
+                if abs(diff - expected_spacing) > angle_tol:
+                    ok = False
+                    break
+            if ok:
+                return (True, angles_norm, try_N)
+    return (False, angles_norm, N if N else n_count)
+
+
+def _cylinder_remove_outliers(boundary_items, perp_axes, target_N=None,
+                               est_center_3d=None, parent_min=None, parent_max=None):
+    """Greedy outlier removal with LS validation. Tries largest N first."""
+    if len(boundary_items) < CYL_MIN_SEGMENTS:
+        return None, 0
+
+    items_with_angle = []
+    for n, d in boundary_items:
+        ang = math.atan2(n[perp_axes[1]], n[perp_axes[0]]) % (2 * math.pi)
+        items_with_angle.append((ang, n, d))
+    items_with_angle.sort()
+
+    max_N = min(len(boundary_items), CYL_MAX_SEGMENTS)
+    if target_N is None:
+        candidate_Ns = range(max_N, CYL_MIN_SEGMENTS - 1, -1)
+    else:
+        candidate_Ns = [target_N]
+
+    best_subset = None
+    best_N = 0
+    best_residual = float('inf')
+
+    for N in candidate_Ns:
+        if N < CYL_MIN_SEGMENTS or N > CYL_MAX_SEGMENTS:
+            continue
+        if N > len(boundary_items):
+            continue
+        expected_spacing = 2 * math.pi / N
+        angle_tol = math.radians(CYL_ANGLE_TOL_DEG)
+
+        for start_idx in range(len(items_with_angle)):
+            picked = [(items_with_angle[start_idx][1], items_with_angle[start_idx][2])]
+            picked_angles = [items_with_angle[start_idx][0]]
+            for k in range(1, N):
+                expected_ang = (picked_angles[0] + k * expected_spacing) % (2 * math.pi)
+                best = None
+                best_diff = float('inf')
+                for j in range(len(items_with_angle)):
+                    if j == start_idx:
+                        continue
+                    ang = items_with_angle[j][0]
+                    diff = abs((ang - expected_ang + math.pi) % (2 * math.pi) - math.pi)
+                    if diff < angle_tol and diff < best_diff:
+                        if any(abs(ang - pa) < 1e-6 for pa in picked_angles):
+                            continue
+                        best = j
+                        best_diff = diff
+                if best is None:
+                    break
+                picked.append((items_with_angle[best][1], items_with_angle[best][2]))
+                picked_angles.append(items_with_angle[best][0])
+            if len(picked) == N:
+                A = np.zeros((N, 3))
+                b = np.zeros(N)
+                for i, (n, d) in enumerate(picked):
+                    A[i, 0] = n[perp_axes[0]]
+                    A[i, 1] = n[perp_axes[1]]
+                    A[i, 2] = 1.0
+                    b[i] = d
+                sol, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
+                r_chord = abs(sol[2])
+                if r_chord < 1.0:
+                    continue
+                predicted = A @ sol
+                residual_errs = np.abs(predicted - b)
+                r_tol = max(CYL_CHORD_TOL_ABS, CYL_CHORD_TOL_FRAC * r_chord)
+                residual_max = float(np.max(residual_errs))
+                if residual_max > r_tol:
+                    continue
+                if best_subset is None or N > best_N or (N == best_N and residual_max < best_residual):
+                    best_subset = picked
+                    best_N = N
+                    best_residual = residual_max
+
+    if best_subset is not None:
+        return best_subset, best_N
+    return None, 0
+
+
+def _try_cylinder_multi_cluster(axis_faces, axis_idx, perp_axes, axis_name,
+                                  parent_min, parent_max,
+                                  cutter_min, cutter_max, interior_axis_faces,
+                                  math, np):
+    """Try to fit a cylinder by clustering d values per angle."""
+    deps = _get_deps()
+    _faces_adjacent_to_gap = deps['_faces_adjacent_to_gap']
+    _axis_of_normal = deps['_axis_of_normal']
+    _axis_index_of = deps['_axis_index_of']
+
+    canonical = {}
+    for f in axis_faces:
+        n = f.normal
+        if not f.points:
+            continue
+        p = f.points[0]
+        d = sum(n[i] * float(p[i]) for i in range(3))
+        sign = 1.0
+        for c in n:
+            if abs(c) > 1e-6:
+                sign = 1.0 if c > 0 else -1.0
+                break
+        cn = tuple(round(c * sign, 1) for c in n)
+        cd_val = round(d * sign, 1)
+        key = (cn, cd_val)
+        if key not in canonical:
+            canonical[key] = (tuple(c * sign for c in n), d * sign)
+
+    by_direction = {}
+    for (cn, cd_val), (canon_n, canon_d) in canonical.items():
+        if cn not in by_direction:
+            by_direction[cn] = []
+        by_direction[cn].append((canon_d, canon_n))
+
+    if len(by_direction) < CYL_MIN_SEGMENTS // 2:
+        return None
+
+    for cn in by_direction:
+        by_direction[cn].sort(key=lambda x: -x[0])
+
+    max_entries = max(len(entries) for entries in by_direction.values())
+
+    first_cn = sorted(by_direction.keys())[0]
+    first_entries = by_direction[first_cn]
+    possible_pairings = []
+    for i in range(len(first_entries)):
+        for j in range(i + 1, len(first_entries)):
+            d_diff = first_entries[i][0] - first_entries[j][0]
+            if d_diff > 1.0:
+                possible_pairings.append((d_diff, i, j))
+
+    best_result = None
+
+    for d_diff, _, _ in sorted(possible_pairings, key=lambda x: abs(x[0])):
+        s_estimate = d_diff / 2
+        if s_estimate < 1.0:
+            continue
+
+        direction_list = sorted(by_direction.keys())
+        valid_pairs_per_dir = []
+        for cn in direction_list:
+            entries = by_direction[cn]
+            valid = []
+            for i in range(len(entries)):
+                for j in range(i + 1, len(entries)):
+                    dd = entries[i][0] - entries[j][0]
+                    if abs(dd - d_diff) < max(d_diff * 0.2, 5.0):
+                        d_sum = abs(entries[i][0]) + abs(entries[j][0])
+                        valid.append((i, j, d_sum))
+            valid_pairs_per_dir.append(valid)
+
+        for prefer_large in [True, False]:
+            subset = []
+            for cn, valid in zip(direction_list, valid_pairs_per_dir):
+                if not valid:
+                    continue
+                if prefer_large:
+                    best = max(valid, key=lambda x: x[2])
+                else:
+                    best = min(valid, key=lambda x: x[2])
+                i, j, _ = best
+                entries = by_direction[cn]
+                d_direct, n_direct = entries[i]
+                d_flipped, n_flipped = entries[j]
+                subset.append((n_direct, d_direct))
+                subset.append((tuple(-c for c in n_flipped), -d_flipped))
+
+            if len(subset) < CYL_MIN_SEGMENTS:
+                continue
+
+            normals = [it[0] for it in subset]
+            ok, angles, N = _cylinder_try_spacing(normals, perp_axes)
+            if not ok:
+                chosen, N = _cylinder_remove_outliers(subset, perp_axes)
+                if chosen is None:
+                    continue
+                subset = chosen
+                normals = [it[0] for it in subset]
+
+            fit = _cylinder_fit_subset(subset, perp_axes, N, math, np)
+            if fit is None:
+                continue
+
+            cx, cy, r_chord, residual_max, r_tol = fit
+            R = r_chord / math.cos(math.pi / N)
+            if R < 1.0:
+                continue
+
+            cap_axis_vals = []
+            if interior_axis_faces is not None:
+                gap_axis = _faces_adjacent_to_gap(interior_axis_faces, cutter_min, cutter_max)
+                for f in gap_axis:
+                    ax = _axis_of_normal(f.normal)
+                    if ax is None:
+                        continue
+                    if _axis_index_of(ax) != axis_idx:
+                        continue
+                    if not f.points:
+                        continue
+                    cap_axis_vals.append(float(f.points[0][axis_idx]))
+            if len(cap_axis_vals) >= 2:
+                z_lo, z_hi = min(cap_axis_vals), max(cap_axis_vals)
+                height = z_hi - z_lo
+            else:
+                height = cutter_max[axis_idx] - cutter_min[axis_idx]
+                z_lo = cutter_min[axis_idx]
+            if height < 1.0:
+                continue
+
+            emit_center = [0.0, 0.0, 0.0]
+            emit_center[perp_axes[0]] = cx
+            emit_center[perp_axes[1]] = cy
+            emit_center[axis_idx] = z_lo
+            emit_center = [0.0 if abs(c) < 1e-9 else c for c in emit_center]
+
+            result = {
+                'cx': float(cx),
+                'cy': float(cy),
+                'r_chord': float(r_chord),
+                'R': float(R),
+                'N': N,
+                'residual_max': residual_max,
+                'cutter': CylinderCutter(
+                    center=tuple(emit_center),
+                    radius=float(R),
+                    height=float(height),
+                    segments=N,
+                    axis=axis_name,
+                ),
+            }
+            if best_result is None or result['residual_max'] < best_result['residual_max']:
+                best_result = result
+
+    return best_result
+
+
+def _try_cylinder_with_center(axis_faces, axis_idx, perp_axes, axis_name,
+                                est_center_3d, parent_min, parent_max,
+                                cutter_min, cutter_max, interior_axis_faces,
+                                math, np):
+    """Try to fit a cylinder using the given est_center for dedup."""
+    deps = _get_deps()
+    _faces_adjacent_to_gap = deps['_faces_adjacent_to_gap']
+    _axis_of_normal = deps['_axis_of_normal']
+    _axis_index_of = deps['_axis_index_of']
+
+    deduped = _cylinder_cluster_dedup(axis_faces, parent_min, parent_max,
+                                        est_center=est_center_3d)
+    if len(deduped) < CYL_MIN_SEGMENTS:
+        return None
+
+    normals = [it[0] for it in deduped]
+    plane_ds = [it[1] for it in deduped]
+
+    ok, angles, N = _cylinder_try_spacing(normals, perp_axes)
+    if ok:
+        chosen_items = list(zip(normals, plane_ds))
+    else:
+        chosen_items, N = _cylinder_remove_outliers(deduped, perp_axes)
+        if chosen_items is None:
+            return None
+        normals = [it[0] for it in chosen_items]
+        plane_ds = [it[1] for it in chosen_items]
+
+    A = np.zeros((N, 3))
+    b = np.zeros(N)
+    for i, (n, d) in enumerate(zip(normals, plane_ds)):
+        A[i, 0] = n[perp_axes[0]]
+        A[i, 1] = n[perp_axes[1]]
+        A[i, 2] = 1.0
+        b[i] = d
+    sol, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
+    cx, cy, s_chord = sol
+    r_chord = abs(s_chord)
+    if r_chord < 1.0:
+        return None
+
+    predicted = A @ sol
+    residual_errs = np.abs(predicted - b)
+    r_tol = max(CYL_CHORD_TOL_ABS, CYL_CHORD_TOL_FRAC * r_chord)
+    residual_max = float(np.max(residual_errs))
+    if residual_max > r_tol:
+        return None
+
+    R = r_chord / math.cos(math.pi / N)
+    if R < 1.0:
+        return None
+
+    cap_axis_vals = []
+    if interior_axis_faces is not None:
+        gap_axis = _faces_adjacent_to_gap(interior_axis_faces, cutter_min, cutter_max)
+        for f in gap_axis:
+            ax = _axis_of_normal(f.normal)
+            if ax is None:
+                continue
+            if _axis_index_of(ax) != axis_idx:
+                continue
+            if not f.points:
+                continue
+            cap_axis_vals.append(float(f.points[0][axis_idx]))
+    if len(cap_axis_vals) >= 2:
+        z_lo, z_hi = min(cap_axis_vals), max(cap_axis_vals)
+        height = z_hi - z_lo
+    else:
+        height = cutter_max[axis_idx] - cutter_min[axis_idx]
+        z_lo = cutter_min[axis_idx]
+    if height < 1.0:
+        return None
+
+    emit_center = [0.0, 0.0, 0.0]
+    emit_center[perp_axes[0]] = cx
+    emit_center[perp_axes[1]] = cy
+    emit_center[axis_idx] = z_lo
+    emit_center = [0.0 if abs(c) < 1e-9 else c for c in emit_center]
+
+    return {
+        'cx': float(cx),
+        'cy': float(cy),
+        'r_chord': float(r_chord),
+        'R': float(R),
+        'N': N,
+        'residual_max': residual_max,
+        'cutter': CylinderCutter(
+            center=tuple(emit_center),
+            radius=float(R),
+            height=float(height),
+            segments=N,
+            axis=axis_name,
+        ),
+    }
+
+
+def _try_cylinder_cutter(non_axis_faces, gap_min, gap_max,
+                          fragments=None, parent_min=None, parent_max=None,
+                          interior_axis_faces=None):
+    """Try to classify the gap as one or more cylinder cutters.
+
+    Multi-cylinder support: uses RANSAC-style iterative extraction.
+    Returns a list of CylinderCutter instances (possibly empty).
+    """
+    deps = _get_deps()
+    _compute_cutter_aabb_from_cavity_walls = deps['_compute_cutter_aabb_from_cavity_walls']
+    _compute_cutter_aabb_from_faces = deps['_compute_cutter_aabb_from_faces']
+
+    if len(non_axis_faces) < CYL_MIN_SEGMENTS:
+        return []
+
+    if fragments is not None and parent_min is not None and parent_max is not None:
+        cutter_aabb = _compute_cutter_aabb_from_cavity_walls(
+            fragments, parent_min, parent_max, non_axis_faces)
+    else:
+        cutter_aabb = _compute_cutter_aabb_from_faces(non_axis_faces)
+    if cutter_aabb is None:
+        return []
+    cutter_min, cutter_max = cutter_aabb
+
+    boundary = list(non_axis_faces)
+    by_axis = _cylinder_axis_candidates(boundary)
+
+    parent_center_3d = ((parent_min[0] + parent_max[0]) / 2,
+                        (parent_min[1] + parent_max[1]) / 2,
+                        (parent_min[2] + parent_max[2]) / 2) if parent_min else (0, 0, 0)
+    cutter_center_3d = ((cutter_min[0] + cutter_max[0]) / 2,
+                        (cutter_min[1] + cutter_max[1]) / 2,
+                        (cutter_min[2] + cutter_max[2]) / 2) if cutter_aabb else None
+
+    all_cutters = []
+
+    tried_axes = sorted(by_axis.keys(), key=lambda a: -len(by_axis[a]))
+    for axis_idx in tried_axes:
+        axis_faces = by_axis[axis_idx]
+        if len(axis_faces) < CYL_MIN_SEGMENTS:
+            continue
+        axis_name = 'xyz'[axis_idx]
+        perp_axes = [i for i in range(3) if i != axis_idx]
+
+        remaining = list(axis_faces)
+        while len(remaining) >= CYL_MIN_SEGMENTS:
+            best_result = None
+            candidate_centers = [parent_center_3d]
+            if cutter_center_3d is not None and any(
+                abs(cutter_center_3d[i] - parent_center_3d[i]) > 1.0 for i in range(3)
+            ):
+                candidate_centers.append(cutter_center_3d)
+
+            if all_cutters:
+                last_cutter = all_cutters[-1]
+                reflected_center = tuple(
+                    2 * parent_center_3d[i] - last_cutter.center[i]
+                    for i in range(3)
+                )
+                candidate_centers.append(reflected_center)
+
+            for est_center_3d in candidate_centers:
+                result = _try_cylinder_with_center(
+                    remaining, axis_idx, perp_axes, axis_name,
+                    est_center_3d, parent_min, parent_max,
+                    cutter_min, cutter_max, interior_axis_faces,
+                    math, np)
+
+                if result is None:
+                    result = _try_cylinder_multi_cluster(
+                        remaining, axis_idx, perp_axes, axis_name,
+                        parent_min, parent_max,
+                        cutter_min, cutter_max, interior_axis_faces,
+                        math, np)
+
+                if result is not None:
+                    fit_cx = result['cx']
+                    fit_cy = result['cy']
+                    refined_center = [0.0, 0.0, 0.0]
+                    refined_center[perp_axes[0]] = fit_cx
+                    refined_center[perp_axes[1]] = fit_cy
+                    refined_center[axis_idx] = est_center_3d[axis_idx]
+                    refined_center = tuple(refined_center)
+                    if (abs(refined_center[0] - est_center_3d[0]) > 1.0 or
+                        abs(refined_center[1] - est_center_3d[1]) > 1.0 or
+                        abs(refined_center[2] - est_center_3d[2]) > 1.0):
+                        refined_result = _try_cylinder_with_center(
+                            remaining, axis_idx, perp_axes, axis_name,
+                            refined_center, parent_min, parent_max,
+                            cutter_min, cutter_max, interior_axis_faces,
+                            math, np)
+                        if refined_result is not None and (
+                            best_result is None or
+                            refined_result['residual_max'] < best_result['residual_max']
+                        ):
+                            best_result = refined_result
+                    if best_result is None:
+                        best_result = result
+                    elif result['residual_max'] < best_result['residual_max']:
+                        best_result = result
+
+            if best_result is None:
+                break
+
+            cx = best_result['cx']
+            cy = best_result['cy']
+            s_chord = best_result['r_chord']
+            N = best_result['N']
+            R = best_result['R']
+            r_tol = max(CYL_CHORD_TOL_ABS, CYL_CHORD_TOL_FRAC * s_chord)
+            spatial_tol = max(R * 2.0, 32.0)
+
+            inliers = []
+            outliers = []
+            for f in remaining:
+                n = f.normal
+                if not f.points:
+                    outliers.append(f)
+                    continue
+                p = f.points[0]
+                d = sum(n[i] * float(p[i]) for i in range(3))
+
+                sign = 1.0
+                for c in n:
+                    if abs(c) > 1e-6:
+                        sign = 1.0 if c > 0 else -1.0
+                        break
+                n_canon = tuple(c * sign for c in n)
+                d_canon = d * sign
+
+                predicted_pos = n_canon[perp_axes[0]] * cx + n_canon[perp_axes[1]] * cy + s_chord
+                predicted_neg = n_canon[perp_axes[0]] * cx + n_canon[perp_axes[1]] * cy - s_chord
+                resid_pos = abs(predicted_pos - d_canon)
+                resid_neg = abs(predicted_neg - d_canon)
+                resid = min(resid_pos, resid_neg)
+
+                if resid <= r_tol:
+                    if f.points:
+                        pts = f.points
+                        cent_x = sum(float(p[perp_axes[0]]) for p in pts) / len(pts)
+                        cent_y = sum(float(p[perp_axes[1]]) for p in pts) / len(pts)
+                        dist = math.sqrt((cent_x - cx)**2 + (cent_y - cy)**2)
+                        if dist > spatial_tol:
+                            outliers.append(f)
+                            continue
+                    inliers.append(f)
+                else:
+                    outliers.append(f)
+
+            if len(inliers) < CYL_MIN_SEGMENTS:
+                break
+
+            all_cutters.append(best_result['cutter'])
+            remaining = outliers
+
+    return all_cutters
