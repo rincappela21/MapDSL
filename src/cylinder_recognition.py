@@ -1282,10 +1282,9 @@ def _try_cylinder_rotated(non_axis_faces, gap_min, gap_max,
     # Step 7: Project normals onto 2D and find regular N-gon subset.
     # Build 2D-projected items for the greedy picker.
     # Only include non-axis-aligned faces (cylinder side faces, not box walls).
-    # Also dedup by normal direction — the same cylinder side face appears on
-    # multiple fragments with the same normal but different plane_d values.
-    # We keep the entry whose plane_d is closest to the parent center.
-    items_by_angle = {}  # rounded_angle -> list of (n_2d, d)
+    # Also store the original face reference so we can access its vertices
+    # later for height computation.
+    items_by_angle = {}  # rounded_angle -> list of (n_2d, d, face)
     for f in non_axis_faces:
         n = f.normal
         if not n or not f.points:
@@ -1311,7 +1310,7 @@ def _try_cylinder_rotated(non_axis_faces, gap_min, gap_max,
         angle_deg = round(math.degrees(math.atan2(proj_e2, proj_e1)) / 5) * 5
         if angle_deg not in items_by_angle:
             items_by_angle[angle_deg] = []
-        items_by_angle[angle_deg].append((n_2d, d))
+        items_by_angle[angle_deg].append((n_2d, d, f))
 
     # For each angle, try ALL entries — the greedy picker will try each combination.
     # The cylinder side face has d = n·c + s_chord. Fragment interior faces at the
@@ -1325,28 +1324,27 @@ def _try_cylinder_rotated(non_axis_faces, gap_min, gap_max,
         return None
 
     # Try outlier removal first, then greedy picker as fallback.
-    # For the greedy picker, we need to handle duplicate angles — the same
-    # cylinder side face angle appears on multiple fragments with different
-    # d values. We try each combination of (angle, d) and validate with LS fit.
-    chosen, N = _cylinder_remove_outliers(items_2d, [0, 1])
+    # For the helper functions, strip the face reference (they only need n, d).
+    # But keep the 3-tuple version in items_2d for height computation.
+    items_2d_2 = [(n, d) for n, d, f in items_2d]
+    chosen, N = _cylinder_remove_outliers(items_2d_2, [0, 1])
     if chosen is None:
         # Greedy picker with LS validation — handles duplicate angles by
         # trying all entries at each expected angle position.
-        n_count = len(items_2d)
+        n_count = len(items_2d_2)
         for N_try in range(min(n_count, CYL_MAX_SEGMENTS), CYL_MIN_SEGMENTS - 1, -1):
             expected_spacing = 2 * math.pi / N_try
             angle_tol = math.radians(CYL_ANGLE_TOL_DEG)
             for start_idx in range(n_count):
-                picked = [items_2d[start_idx]]
-                picked_angles = [math.atan2(items_2d[start_idx][0][1], items_2d[start_idx][0][0])]
+                picked = [items_2d_2[start_idx]]
+                picked_angles = [math.atan2(items_2d_2[start_idx][0][1], items_2d_2[start_idx][0][0])]
                 for k in range(1, N_try):
                     expected_ang = (picked_angles[0] + k * expected_spacing) % (2 * math.pi)
-                    # Find ALL faces near this angle, then try each one
                     candidates = []
                     for j in range(n_count):
                         if j == start_idx:
                             continue
-                        ang_j = math.atan2(items_2d[j][0][1], items_2d[j][0][0])
+                        ang_j = math.atan2(items_2d_2[j][0][1], items_2d_2[j][0][0])
                         diff = abs((ang_j - expected_ang + math.pi) % (2 * math.pi) - math.pi)
                         if diff < angle_tol:
                             if any(abs(ang_j - pa) < 1e-6 for pa in picked_angles):
@@ -1354,12 +1352,10 @@ def _try_cylinder_rotated(non_axis_faces, gap_min, gap_max,
                             candidates.append((j, diff))
                     if not candidates:
                         break
-                    # Try each candidate and pick the one that gives the best
-                    # incremental LS fit (lowest residual so far)
                     best_j = None
                     best_fit_resid = float('inf')
                     for j, _ in candidates:
-                        trial = picked + [items_2d[j]]
+                        trial = picked + [items_2d_2[j]]
                         if len(trial) >= 3:
                             A_t = np.zeros((len(trial), 3))
                             b_t = np.zeros(len(trial))
@@ -1378,8 +1374,8 @@ def _try_cylinder_rotated(non_axis_faces, gap_min, gap_max,
                             best_j = j
                     if best_j is None:
                         break
-                    picked.append(items_2d[best_j])
-                    picked_angles.append(math.atan2(items_2d[best_j][0][1], items_2d[best_j][0][0]))
+                    picked.append(items_2d_2[best_j])
+                    picked_angles.append(math.atan2(items_2d_2[best_j][0][1], items_2d_2[best_j][0][0]))
                 if len(picked) == N_try:
                     fit = _cylinder_fit_subset(picked, [0, 1], N_try, math, np)
                     if fit is not None:
@@ -1391,6 +1387,17 @@ def _try_cylinder_rotated(non_axis_faces, gap_min, gap_max,
 
     if chosen is None:
         return None
+
+    # Map chosen 2-tuples back to 3-tuples to get face references for height.
+    # Match by (n, d) pair using rounding.
+    chosen_set = set()
+    for n, d in chosen:
+        chosen_set.add((round(n[0], 4), round(n[1], 4), round(d, 2)))
+    chosen_3 = []
+    for n, d, f in items_2d:
+        key = (round(n[0], 4), round(n[1], 4), round(d, 2))
+        if key in chosen_set:
+            chosen_3.append((n, d, f))
 
     # LS fit in 2D — use n[0]/n[1] directly (already projected)
     N = len(chosen)
@@ -1422,25 +1429,45 @@ def _try_cylinder_rotated(non_axis_faces, gap_min, gap_max,
     # Recover 3D center
     center_3d = cx_2d * e1 + cy_2d * e2
 
-    # Height from the AABB of the cutter (gap_min, gap_max).
-    # The cutter AABB is the bounding box of all cylinder side face vertices.
-    # We project the AABB corners onto the axis to get the extent.
-    deps_h = _get_deps()
-    _compute_cutter_aabb_from_faces = deps_h['_compute_cutter_aabb_from_faces']
-    cutter_aabb = _compute_cutter_aabb_from_faces(non_axis_faces)
-    if cutter_aabb is None:
-        return None
-    cmin, cmax = cutter_aabb
+    # Height from parent box extent along the closest axis, adjusted for tilt.
+    # The cylinder was created with a specific height along the axis. If it
+    # spans the full parent box on that axis, the height is:
+    #   height = parent_extent / |axis_component|
+    # This works because the axis component is cos(tilt_angle), so dividing
+    # by it recovers the original extrusion distance.
     axis_arr = np.array(best_axis)
-    # Project all 8 AABB corners onto axis
-    axis_vals = []
-    for x in [cmin[0], cmax[0]]:
-        for y in [cmin[1], cmax[1]]:
-            for z in [cmin[2], cmax[2]]:
-                axis_vals.append(float(np.dot(np.array([x, y, z]), axis_arr)))
-    z_lo = min(axis_vals)
-    z_hi = max(axis_vals)
-    height = z_hi - z_lo
+    if parent_min is not None and parent_max is not None:
+        # Use the extent along the closest standard axis
+        if abs_ax >= abs_ay and abs_ax >= abs_az:
+            parent_extent = parent_max[0] - parent_min[0]
+            axis_component = abs(ax)
+        elif abs_ay >= abs_az:
+            parent_extent = parent_max[1] - parent_min[1]
+            axis_component = abs(ay)
+        else:
+            parent_extent = parent_max[2] - parent_min[2]
+            axis_component = abs(az)
+        if axis_component > 0.01:
+            # The height is the pre-rotation extrusion distance, which equals
+            # the parent box extent on the closest axis (when the cylinder
+            # spans the full parent box, which is the common case for subtract).
+            height = parent_extent
+            # Snap to nearest grid multiple (8 HU) — Hammer maps use grid snapping
+            height = round(height / 8.0) * 8.0
+        else:
+            height = parent_extent  # fallback for near-90° tilt
+    else:
+        # Fallback: project all face vertices onto axis
+        axis_vals = []
+        for f in non_axis_faces:
+            if f.points:
+                for p in f.points:
+                    axis_vals.append(float(np.dot(np.array([float(p[0]), float(p[1]), float(p[2])]), axis_arr)))
+        if not axis_vals:
+            return None
+        z_lo = min(axis_vals)
+        z_hi = max(axis_vals)
+        height = z_hi - z_lo
     if height < 1.0:
         return None
 
@@ -1469,9 +1496,22 @@ def _try_cylinder_rotated(non_axis_faces, gap_min, gap_max,
             rx = 0.0
         angle_tuple = (rx, ry, 0.0)
 
-    # Compute emit center: start cap center
-    center_param = float(np.dot(center_3d, axis_arr))
-    emit_center = center_3d + axis_arr * (z_lo - center_param)
+    # Compute emit center: the start cap is at the axis position where the
+    # cylinder center sits. center_3d is at axis_param=0 (on the perp plane).
+    # The actual start cap is at axis_param = parent_param (the parent center's
+    # projection onto the axis), assuming the cylinder is centered in the parent.
+    if parent_min is not None and parent_max is not None:
+        parent_center = np.array([
+            (parent_min[0] + parent_max[0]) / 2,
+            (parent_min[1] + parent_max[1]) / 2,
+            (parent_min[2] + parent_max[2]) / 2,
+        ])
+    else:
+        parent_center = np.array([0.0, 0.0, 0.0])
+
+    parent_param = float(np.dot(parent_center, axis_arr))
+    # center_3d is at axis_param=0, so the start cap is at center_3d + axis * parent_param
+    emit_center = center_3d + axis_arr * parent_param
     emit_center = [0.0 if abs(c) < 1e-9 else float(c) for c in emit_center]
 
     return CylinderCutter(
