@@ -742,7 +742,6 @@ class Parser:
                 return []
             return result
 
-        # Helpers that support angle= and material= kwargs
         _KWARG_HELPERS = {'box', 'cylinder', 'wedge', 'prism', 'angled_wall'}
         if helper_name in _KWARG_HELPERS:
             args, kwargs = self._parse_box_args()
@@ -876,13 +875,17 @@ class Parser:
                     ref_name = self.expect(TokenType.STRING).value
                     self.expect(TokenType.RPAREN)
                     args.append(_BrushRef(ref_name))
-                elif val in ('step_depth', 'material'):
+                elif val in ('step_depth', 'material', 'angle'):
                     # Kwarg: consume the name, '=', and the value
                     self.advance()
                     if self.peek().type == TokenType.EQUALS:
                         self.advance()
                     if self.peek().type == TokenType.NUMBER:
                         kwargs[val] = float(self.advance().value)
+                    elif self.peek().type == TokenType.LPAREN:
+                        # Parse as coord tuple: (rx ry rz)
+                        coord = self._parse_coord_with_arith()
+                        kwargs[val] = coord
                     elif self.peek().type == TokenType.STRING:
                         kwargs[val] = self.advance().value
                     else:
@@ -935,7 +938,7 @@ class Parser:
                     ref_name = self.expect(TokenType.STRING).value
                     self.expect(TokenType.RPAREN)
                     args.append(_BrushRef(ref_name))
-                elif val in ('angle', 'material'):
+                elif val in ('angle', 'material', 'scale'):
                     # Kwarg: consume the name, '=', and the value
                     self.advance()  # consume the kwarg name
                     if self.peek().type == TokenType.EQUALS:
@@ -1236,9 +1239,28 @@ class Parser:
             else:
                 return [result] if result is not None else []
 
-        # stairs() with optional step_depth= kwarg
+        # stairs() with optional step_depth=/angle= kwarg
         if helper_name == 'stairs':
             args, kwargs = self._parse_stairs_args()
+            if helper_name not in brush_helpers.HELPERS:
+                self.error(f"unknown helper: {helper_name}")
+            resolved_args = [self._resolve_ref(a) for a in args]
+            fn = brush_helpers.HELPERS[helper_name]
+            result = fn(*resolved_args, **kwargs)
+            if isinstance(result, list) and result and isinstance(result[0], Brush):
+                return result
+            elif isinstance(result, list) and result and isinstance(result[0], Side):
+                return [Brush(sides=result)]
+            elif isinstance(result, Brush):
+                return [result]
+            elif isinstance(result, list) and not result:
+                return []
+            else:
+                return [result] if result is not None else []
+
+        # hollow() with optional angle= kwarg (uses _parse_box_args for coord support)
+        if helper_name == 'hollow':
+            args, kwargs = self._parse_box_args()
             if helper_name not in brush_helpers.HELPERS:
                 self.error(f"unknown helper: {helper_name}")
             resolved_args = [self._resolve_ref(a) for a in args]

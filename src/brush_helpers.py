@@ -67,21 +67,15 @@ def make_box_sides(x1, y1, z1, x2, y2, z2, material="concrete/concretefloor023a"
 # ─── Box ──────────────────────────────────────────────────────────────────────
 
 def box(min_coord: Coord, max_coord: Coord, material="concrete/concretefloor023a",
-        angle: tuple = None) -> list[Side]:
-    """Create a 6-sided box, optionally rotated.
+        angle: tuple = None, scale: tuple = None) -> list[Side]:
+    """Create a 6-sided box, optionally rotated and/or scaled.
 
     Usage:
         box((-256 -256 0), (256 256 192))                               # axis-aligned
         box((-256 -256 0), (256 256 192), "dev/wall", angle=(0 0 45)) # 45° around Z
-
-    When angle is provided, the box is rotated around its CENTER by the
-    given Euler angles (rx, ry, rz) in degrees. Rotation order is ZYX
-    (i.e., Rz @ Ry @ Rx — first X, then Y, then Z).
-
-    This subsumes angled_wall() — a single-axis rotation is just
-    angle=(0, 0, angle) for Z-axis rotation, etc.
+        box((-256 -256 0), (256 256 192), scale=(2 1 1))               # 2x X, 1x Y, 1x Z
     """
-    if angle is None or angle == (0, 0, 0) or angle == (0.0, 0.0, 0.0):
+    if (angle is None or angle == (0, 0, 0) or angle == (0.0, 0.0, 0.0)) and scale is None:
         # Axis-aligned — use fast path
         return make_box_sides(
             min_coord.x, min_coord.y, min_coord.z,
@@ -89,66 +83,21 @@ def box(min_coord: Coord, max_coord: Coord, material="concrete/concretefloor023a
             material,
         )
 
-    # Rotated box — compute 8 corners, apply rotation, build convex hull
-    import math
-    import numpy as _np
-    from scipy.spatial import ConvexHull
+    # Build axis-aligned sides first, then apply scale and/or rotation
+    sides = make_box_sides(
+        min_coord.x, min_coord.y, min_coord.z,
+        max_coord.x, max_coord.y, max_coord.z,
+        material,
+    )
 
-    # Unrotated corners (relative to center)
-    x1, y1, z1 = min_coord.x, min_coord.y, min_coord.z
-    x2, y2, z2 = max_coord.x, max_coord.y, max_coord.z
-    cx = (x1 + x2) / 2
-    cy = (y1 + y2) / 2
-    cz = (z1 + z2) / 2
-    corners = [
-        (x1 - cx, y1 - cy, z1 - cz), (x2 - cx, y1 - cy, z1 - cz),
-        (x2 - cx, y2 - cy, z1 - cz), (x1 - cx, y2 - cy, z1 - cz),
-        (x1 - cx, y1 - cy, z2 - cz), (x2 - cx, y1 - cy, z2 - cz),
-        (x2 - cx, y2 - cy, z2 - cz), (x1 - cx, y2 - cy, z2 - cz),
-    ]
+    # Apply scale first (in local frame, before rotation)
+    if scale is not None:
+        sides = _apply_scale_to_sides(sides, scale)
 
-    # Parse angle — can be a Coord, a tuple, or a list
-    if hasattr(angle, 'x'):
-        rx_deg, ry_deg, rz_deg = angle.x, angle.y, angle.z
-    else:
-        rx_deg, ry_deg, rz_deg = angle[0], angle[1], angle[2]
+    # Then apply rotation
+    if angle is not None and angle != (0, 0, 0) and angle != (0.0, 0.0, 0.0):
+        sides = _apply_rotation_to_sides(sides, angle)
 
-    # Build rotation matrix R = Rz(rz) @ Ry(ry) @ Rx(rx)
-    rx = math.radians(rx_deg)
-    ry = math.radians(ry_deg)
-    rz = math.radians(rz_deg)
-    cx_r, sx_r = math.cos(rx), math.sin(rx)
-    cy_r, sy_r = math.cos(ry), math.sin(ry)
-    cz_r, sz_r = math.cos(rz), math.sin(rz)
-
-    # R = Rz @ Ry @ Rx
-    R = _np.array([
-        [cz_r * cy_r, cz_r * sy_r * sx_r - sz_r * cx_r, cz_r * sy_r * cx_r + sz_r * sx_r],
-        [sz_r * cy_r, sz_r * sy_r * sx_r + cz_r * cx_r, sz_r * sy_r * cx_r - cz_r * sx_r],
-        [-sy_r,       cy_r * sx_r,                      cy_r * cx_r],
-    ])
-
-    # Rotate corners and translate to center
-    rotated = []
-    for x, y, z in corners:
-        v = _np.array([x, y, z])
-        rv = R @ v
-        rotated.append((cx + rv[0], cy + rv[1], cz + rv[2]))
-
-    # Build convex hull → triangulated faces
-    pts = _np.array(rotated, dtype=float)
-    hull = ConvexHull(pts)
-    sides = []
-    for simplex in hull.simplices:
-        v0 = pts[simplex[0]]
-        v1 = pts[simplex[1]]
-        v2 = pts[simplex[2]]
-        sides.append(make_side(
-            v0[0], v0[1], v0[2],
-            v2[0], v2[1], v2[2],
-            v1[0], v1[1], v1[2],
-            material,
-        ))
     return sides
 
 
@@ -319,6 +268,74 @@ def _apply_rotation_to_sides(sides: list, angle: tuple, center=None) -> list[Sid
     return new_sides
 
 
+def _apply_scale_to_sides(sides: list, scale: tuple, center=None) -> list[Side]:
+    """Apply per-axis scale (sx, sy, sz) to a list of Side objects around a center.
+
+    If center is None, uses the geometric center of the sides.
+    """
+    if scale is None:
+        return sides
+
+    # Parse scale
+    if hasattr(scale, 'x'):
+        sx, sy, sz = float(scale.x), float(scale.y), float(scale.z)
+    elif isinstance(scale, (tuple, list)):
+        sx, sy, sz = float(scale[0]), float(scale[1]), float(scale[2])
+    elif isinstance(scale, (int, float)):
+        sx = sy = sz = float(scale)
+    else:
+        return sides
+
+    if sx == 1.0 and sy == 1.0 and sz == 1.0:
+        return sides
+
+    # Collect all vertices to compute center
+    pts = []
+    for s in sides:
+        pts.append((s.plane.p1.x, s.plane.p1.y, s.plane.p1.z))
+        pts.append((s.plane.p2.x, s.plane.p2.y, s.plane.p2.z))
+        pts.append((s.plane.p3.x, s.plane.p3.y, s.plane.p3.z))
+    if not pts:
+        return sides
+
+    if center is None:
+        n = len(pts)
+        center = (
+            sum(p[0] for p in pts) / n,
+            sum(p[1] for p in pts) / n,
+            sum(p[2] for p in pts) / n,
+        )
+    cx, cy, cz = center
+
+    mat = sides[0].material if sides and hasattr(sides[0], 'material') else "concrete/concretefloor023a"
+
+    # Scale each vertex relative to center
+    scaled_pts = []
+    for x, y, z in pts:
+        scaled_pts.append((
+            cx + (x - cx) * sx,
+            cy + (y - cy) * sy,
+            cz + (z - cz) * sz,
+        ))
+
+    # Rebuild sides from scaled points
+    # Group vertices into triangles (same order as input sides)
+    new_sides = []
+    for i, s in enumerate(sides):
+        p1 = scaled_pts[i * 3]
+        p2 = scaled_pts[i * 3 + 1]
+        p3 = scaled_pts[i * 3 + 2]
+        new_sides.append(Side(
+            plane=Plane(
+                Coord(p1[0], p1[1], p1[2]),
+                Coord(p2[0], p2[1], p2[2]),
+                Coord(p3[0], p3[1], p3[2]),
+            ),
+            material=mat,
+        ))
+    return new_sides
+
+
 # ─── Wedge / Ramp ────────────────────────────────────────────────────────────
 
 def wedge(min_coord: Coord, max_coord: Coord, direction: str = "n",
@@ -406,7 +423,7 @@ def wedge(min_coord: Coord, max_coord: Coord, direction: str = "n",
 
 def cylinder(center: Coord, radius: float, height: float, segments: int = 8,
              axis: str = "z", material="concrete/concretefloor023a",
-             angle: tuple = None) -> list[Side]:
+             angle: tuple = None, scale: tuple = None) -> list[Side]:
     """Create an N-sided cylinder along the given axis, optionally rotated.
 
     axis: 'x', 'y', or 'z' (default 'z' = vertical cylinder).
@@ -456,6 +473,10 @@ def cylinder(center: Coord, radius: float, height: float, segments: int = 8,
         elif axis == "y":
             sides.append(make_side(cx + radius, cy, cz, cx - radius, cy, cz, cx, cy, cz + radius, material))
             sides.append(make_side(cx + radius, cy + height, cz, cx, cy + height, cz + radius, cx - radius, cy + height, cz, material))
+
+        # Apply scale (in local frame, before rotation)
+        if scale is not None:
+            sides = _apply_scale_to_sides(sides, scale)
 
         return sides
 
