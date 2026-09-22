@@ -245,12 +245,13 @@ _NON_HELPER_MATERIALS = {
 
 
 def _side_normal(side) -> Optional[tuple]:
-    """Compute the outward normal of a side's plane, or None if degenerate."""
-    n = np.cross(side.p2 - side.p1, side.p3 - side.p1)
-    nl = float(np.linalg.norm(n))
-    if nl < 1e-9:
-        return None
-    return tuple(n / nl)
+    """Compute the OUTWARD normal of a side's plane, or None if degenerate.
+
+    Delegates to _side_normal_robust for consistent OUTWARD sign convention.
+    VMF plane points are wound CW from outside, so the raw cross product
+    (p2-p1) × (p3-p1) gives INWARD — we negate to get OUTWARD.
+    """
+    return _side_normal_robust(side)
 
 
 def _axis_of_normal(normal: tuple) -> Optional[tuple]:
