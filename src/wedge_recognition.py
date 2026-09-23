@@ -214,8 +214,15 @@ def recognize_wedge_rotated(solid) -> Optional[WedgeRec]:
         for j in range(i + 1, len(normals)):
             if paired[j]:
                 continue
-            dot = normals[i][0]*normals[j][0] + normals[i][1]*normals[j][1] + normals[i][2]*normals[j][2]
-            if dot < -0.95:  # nearly antiparallel (tighter threshold)
+            # Only pair faces that are in the XY plane (z≈0). The slope face
+            # has a Z component and should NOT pair with the bottom face.
+            # This prevents small-angle rotations from incorrectly pairing
+            # the slope with the bottom.
+            if abs(normals[i][2]) < 0.1 and abs(normals[j][2]) < 0.1:
+                dot = normals[i][0]*normals[j][0] + normals[i][1]*normals[j][1]
+            else:
+                dot = normals[i][0]*normals[j][0] + normals[i][1]*normals[j][1] + normals[i][2]*normals[j][2]
+            if dot < -0.85 and abs(normals[i][2]) < 0.1 and abs(normals[j][2]) < 0.1:
                 pairs.append((i, j))
                 paired[i] = True
                 paired[j] = True
@@ -224,115 +231,125 @@ def recognize_wedge_rotated(solid) -> Optional[WedgeRec]:
     if len(pairs) < 2:
         return None  # not enough opposite pairs for a wedge
 
-    # From the pairs, estimate the rotation.
-    # Each pair represents an axis direction after rotation.
-    # The cross product of two pair normals should give the third axis.
-    if len(pairs) >= 2:
-        n1 = np.array(normals[pairs[0][0]])
-        n2 = np.array(normals[pairs[1][0]])
-        # Cross product gives the third axis direction
-        cross = np.cross(n1, n2)
-        cl = np.linalg.norm(cross)
-        if cl < 0.1:
-            return None  # parallel pairs — degenerate
-        cross = cross / cl
+    # Identify which pair is +X and which is +Y, and which member of each pair.
+    # Try all 4 combinations (2 members × 2 assignments) and pick the one
+    # with det(R)=+1 (proper rotation) and smallest |rz| (angle closest to 0).
+    pair_a = list(pairs[0])
+    pair_b = list(pairs[1])
+    z_col = np.array([0, 0, 1])
+    
+    best_R = None
+    best_score = float('inf')
+    
+    for swap in [False, True]:
+        p1, p2 = (pair_a, pair_b) if not swap else (pair_b, pair_a)
+        for i1 in p1:  # +X candidate
+            for i2 in p2:  # +Y candidate
+                n_x = np.array(normals[i1])
+                n_y = np.array(normals[i2])
+                R = np.column_stack([n_x, n_y, z_col])
+                det = np.linalg.det(R)
+                if abs(det - 1.0) > 0.1:
+                    continue  # not a proper rotation
+                ry = math.asin(max(-1, min(1, -R[2][0])))
+                rx = math.atan2(R[2][1], R[2][2])
+                rz = math.atan2(R[1][0], R[0][0])
+                rz_deg = math.degrees(rz)
+                # Score: prefer smaller |rz| (closer to 0° rotation)
+                score = abs(rz_deg) if abs(rz_deg) < 90 else 180
+                if score < best_score:
+                    best_score = score
+                    best_R = R
+    
+    if best_R is None:
+        return None  # no valid rotation found
+    R = best_R
 
-        # We have 3 axis directions: n1, n2, cross
-        # Build a rotation matrix from these
-        # The original axes are X, Y, Z. After rotation, they become n1, n2, cross.
-        # R @ [1,0,0] = n1, R @ [0,1,0] = n2, R @ [0,0,1] = cross
-        # So R = [n1 | n2 | cross] (columns are the rotated axis vectors)
-        R = np.column_stack([n1, n2, cross])
+    # Decompose into Euler angles (ZYX: R = Rz @ Ry @ Rx)
+    ry = math.asin(max(-1, min(1, -R[2][0])))
+    rx = math.atan2(R[2][1], R[2][2])
+    rz = math.atan2(R[1][0], R[0][0])
 
-        # Decompose R into Euler angles (ZYX convention: R = Rz @ Ry @ Rx)
-        # R[2][0] = -sin(ry) → ry = asin(-R[2][0])
-        # R[2][1] / R[2][2] = tan(rx) → rx = atan2(R[2][1], R[2][2])
-        # R[0][0] / R[1][0] = tan(rz) → rz = atan2(R[1][0], R[0][0])
-        ry = math.asin(max(-1, min(1, -R[2][0])))
-        rx = math.atan2(R[2][1], R[2][2])
-        rz = math.atan2(R[1][0], R[0][0])
+    angle_tuple = (math.degrees(rx), math.degrees(ry), math.degrees(rz))
 
-        angle_tuple = (math.degrees(rx), math.degrees(ry), math.degrees(rz))
+    # Now inverse-rotate all vertices and try the standard recognizer
+    R_inv = R.T
 
-        # Now inverse-rotate all vertices and try the standard recognizer
-        # Build inverse rotation: R_inv = R^T
-        R_inv = R.T
+    # Collect all vertices
+    all_pts = []
+    for side in solid.sides:
+        if hasattr(side, 'p1'):
+            for p in [side.p1, side.p2, side.p3]:
+                all_pts.append(np.array([float(p[0]), float(p[1]), float(p[2])]))
+        elif hasattr(side, 'plane') and side.plane:
+            for p in [side.plane.p1, side.plane.p2, side.plane.p3]:
+                all_pts.append(np.array([float(p.x), float(p.y), float(p.z)]))
 
-        # Collect all vertices
-        all_pts = []
-        for side in solid.sides:
-            if hasattr(side, 'p1'):
-                for p in [side.p1, side.p2, side.p3]:
-                    all_pts.append(np.array([float(p[0]), float(p[1]), float(p[2])]))
-            elif hasattr(side, 'plane') and side.plane:
-                for p in [side.plane.p1, side.plane.p2, side.plane.p3]:
-                    all_pts.append(np.array([float(p.x), float(p.y), float(p.z)]))
+    if not all_pts:
+        return None
 
-        if not all_pts:
-            return None
+    # Compute center
+    center = np.mean(all_pts, axis=0)
 
-        # Compute center
-        center = np.mean(all_pts, axis=0)
+    # Inverse-rotate around center
+    inv_pts = []
+    for p in all_pts:
+        v = p - center
+        rv = R_inv @ v
+        inv_pts.append(center + rv)
 
-        # Inverse-rotate around center
-        inv_pts = []
-        for p in all_pts:
-            v = p - center
-            rv = R_inv @ v
-            inv_pts.append(center + rv)
+    # Build a fake solid with un-rotated sides for the standard recognizer
+    from ast_nodes import Side, Plane, Coord
 
-        # Build a fake solid with un-rotated sides for the standard recognizer
-        # We need to create objects that _side_normal_robust can handle.
-        # _side_normal_robust expects .p1, .p2, .p3 (RichSide style).
-        from ast_nodes import Side, Plane, Coord
+    class _RotSide:
+        """Lightweight side with p1/p2/p3 AND plane.p1/p2/p3 for all recognizers."""
+        def __init__(self, p1, p2, p3, material="concrete/concretefloor023a"):
+            from ast_nodes import Plane, Coord
+            self.p1 = p1
+            self.p2 = p2
+            self.p3 = p3
+            self.material = material
+            # Also provide .plane for _brush_bounds and other functions
+            self.plane = Plane(
+                Coord(float(p1[0]), float(p1[1]), float(p1[2])),
+                Coord(float(p2[0]), float(p2[1]), float(p2[2])),
+                Coord(float(p3[0]), float(p3[1]), float(p3[2])),
+            )
 
-        class _RotSide:
-            """Lightweight side with p1/p2/p3 attributes for _side_normal_robust."""
-            def __init__(self, p1, p2, p3, material="concrete/concretefloor023a"):
-                self.p1 = p1
-                self.p2 = p2
-                self.p3 = p3
-                self.material = material
+    inv_sides = []
+    pt_idx = 0
+    for side in solid.sides:
+        if hasattr(side, 'p1'):
+            pass  # RichSide
+        elif hasattr(side, 'plane') and side.plane:
+            pass  # Side
+        else:
+            continue
+        p1 = inv_pts[pt_idx]
+        p2 = inv_pts[pt_idx + 1]
+        p3 = inv_pts[pt_idx + 2]
+        pt_idx += 3
+        mat = side.material if hasattr(side, 'material') else "concrete/concretefloor023a"
+        inv_sides.append(_RotSide(p1, p2, p3, mat))
 
-        inv_sides = []
-        pt_idx = 0
-        for side in solid.sides:
-            # Handle both RichSide (has p1/p2/p3) and Side (has plane.p1)
-            if hasattr(side, 'p1'):
-                pts = [side.p1, side.p2, side.p3]
-            elif hasattr(side, 'plane') and side.plane:
-                pts = [side.plane.p1, side.plane.p2, side.plane.p3]
-            else:
-                continue
-            p1 = inv_pts[pt_idx]
-            p2 = inv_pts[pt_idx + 1]
-            p3 = inv_pts[pt_idx + 2]
-            pt_idx += 3
-            mat = side.material if hasattr(side, 'material') else "concrete/concretefloor023a"
-            inv_sides.append(_RotSide(p1, p2, p3, mat))
+    if len(inv_sides) < 6:
+        return None
 
-        if len(inv_sides) < 6:
-            return None
+    class _TempSolid:
+        pass
+    temp = _TempSolid()
+    temp.sides = inv_sides
 
-        # Create a temporary solid-like object
-        class _TempSolid:
-            pass
-        temp = _TempSolid()
-        temp.sides = inv_sides
-
-        # Try the standard recognizer on the un-rotated geometry
-        result = recognize_wedge(temp)
-        if result is not None:
-            # Snap tiny angles to zero
-            angle_tuple = tuple(0.0 if abs(a) < 0.01 else a for a in angle_tuple)
-            # Only return if the angle is non-trivial
-            if any(abs(a) > 0.5 for a in angle_tuple):
-                return WedgeRec(
-                    min=result.min,
-                    max=result.max,
-                    direction=result.direction,
-                    material=result.material,
-                    angle=angle_tuple,
-                )
+    result = recognize_wedge(temp)
+    if result is not None:
+        angle_tuple = tuple(0.0 if abs(a) < 0.01 else a for a in angle_tuple)
+        if any(abs(a) > 0.5 for a in angle_tuple):
+            return WedgeRec(
+                min=result.min,
+                max=result.max,
+                direction=result.direction,
+                material=result.material,
+                angle=angle_tuple,
+            )
 
     return None
