@@ -1119,10 +1119,13 @@ def _decode_plane_key_averaged(plane_key, recs):
 # --- Phase 3: Shared-fragment clustering (A2) ---
 
 def group_cutters(candidates):
-    """Phase 3: cluster candidate planes by shared fragments (intersection ≥1).
+    """Phase 3: cluster candidate planes by shared fragments.
 
     Uses Union-Find. Two cutter wall planes belong to the same cutter if they
-    share at least 1 common fragment solid.
+    share at least 2 common fragment solids (not just 1 — requiring 2+ prevents
+    over-clustering when multiple cutters touch the same fragment).
+    
+    Additionally, candidates with the EXACT same fragment set are always merged.
     """
     from collections import defaultdict
     n = len(candidates)
@@ -1145,10 +1148,21 @@ def group_cutters(candidates):
         for s in cand.solid_indices:
             solid_to_candidates[s].append(i)
 
-    # Union all candidates sharing a common solid
-    for solid_id, cand_ids in solid_to_candidates.items():
+    # Union candidates with the EXACT same fragment set
+    by_solid_set = defaultdict(list)
+    for i, cand in enumerate(candidates):
+        key = frozenset(cand.solid_indices)
+        by_solid_set[key].append(i)
+    for solid_set, cand_ids in by_solid_set.items():
         for j in range(1, len(cand_ids)):
             union(cand_ids[0], cand_ids[j])
+
+    # Union candidates sharing 2+ common solids (prevents single-fragment chaining)
+    for i in range(n):
+        for j in range(i + 1, n):
+            shared = candidates[i].solid_indices & candidates[j].solid_indices
+            if len(shared) >= 2:
+                union(i, j)
 
     # Group by root
     clusters_dict = defaultdict(list)
