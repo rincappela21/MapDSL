@@ -2061,6 +2061,12 @@ def recognize_subtract_groups_via_face_db(solids, consumed):
     # Phase 4 + 5: validate + classify
     results = []
     for cluster in clusters:
+        # Skip mega-clusters (> 100 candidates) — these are over-clustered
+        # groups of unrelated axis-aligned wall planes that would cause
+        # combinatorial explosion in validate_subtract_group. The fragments
+        # will be recognized individually instead.
+        if len(cluster) > 100:
+            continue
         group = validate_subtract_group(cluster, db, solids)
         if group is None:
             continue
@@ -2107,11 +2113,13 @@ def recognize_subtract_groups_via_face_db(solids, consumed):
     if consumed:
         consumed[:] = local_consumed
 
-    # Fallback: if face_db produced no results OR all results have non-box
-    # cutters (which the face_db A1 may misclassify), use legacy path.
-    # The legacy path has better bevel/clip/angled_wall/prism cutter recovery
-    # via _try_bevel_cutter, _try_clip_cutter, etc.
-    if not results:
+    # Fallback: if face_db produced no results, use legacy path — BUT ONLY
+    # for small maps. Large maps (> 300 solids) take too long in the legacy
+    # path due to its O(n^k) combinatorial search. For large maps, just
+    # return whatever we have (possibly empty) and let individual brush
+    # recognizers handle the rest.
+    n_solids = sum(1 for c in consumed if not c) if consumed else len(solids)
+    if not results and n_solids <= 300:
         return recognize_subtract_groups(solids, consumed)
 
     # Check if face_db results have cutters that might be misclassified.
@@ -2140,14 +2148,18 @@ def recognize_subtract_groups_via_face_db(solids, consumed):
         if has_misclassified:
             break
     if has_misclassified:
-        # Try legacy path for better cutter classification
-        legacy_consumed = list(consumed) if consumed else [False] * len(solids)
-        legacy_results = recognize_subtract_groups(solids, legacy_consumed)
-        if legacy_results and len(legacy_results) >= len(results):
-            # Legacy produced at least as many results — use it
-            if consumed:
-                consumed[:] = legacy_consumed
-            return legacy_results
+        # Try legacy path for better cutter classification — but ONLY
+        # for small maps. Large maps (> 300 solids) take too long in the
+        # legacy path due to its O(n^k) combinatorial search.
+        n_solids = sum(1 for c in consumed if not c) if consumed else len(solids)
+        if n_solids <= 300:
+            legacy_consumed = list(consumed) if consumed else [False] * len(solids)
+            legacy_results = recognize_subtract_groups(solids, legacy_consumed)
+            if legacy_results and len(legacy_results) >= len(results):
+                # Legacy produced at least as many results — use it
+                if consumed:
+                    consumed[:] = legacy_consumed
+                return legacy_results
 
     return results
 
