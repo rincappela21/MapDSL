@@ -1,0 +1,7 @@
+// Stress test: wedge with random shear
+mapversion = "1"
+grid = "1"
+
+brush "w" {
+    wedge((-128 -128 0) (128 128 128) "w" "dev/dev_measurewall01a" shear=(0.285 0.307 -0.31 -0.403 -0.069 -0.076))
+}

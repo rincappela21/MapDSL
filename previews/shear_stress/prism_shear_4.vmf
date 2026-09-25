@@ -1,0 +1,169 @@
+versioninfo
+{
+	"editorversion" "400"
+	"editorbuild" "9200"
+	"mapversion" "1"
+	"formatversion" "100"
+	"prefab" "0"
+}
+
+visgroups
+{
+}
+
+viewsettings
+{
+	"bSnapToGrid" "1"
+	"bShowGrid" "1"
+	"nGridSpacing" "1"
+	"bShow3DGrid" "0"
+}
+
+	world
+	{
+		"id" "1"
+		"mapversion" "1"
+		"classname" "worldspawn"
+		solid
+		{
+			"id" "1"
+			side
+			{
+				"id" "1"
+				"plane" "(19.712 105.216 25.728) (-19.712 -22.784 25.728) (108.288 22.784 -25.728)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[1 0 0 0] 0.25"
+				"vaxis" "[0 1 0 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "2"
+				"plane" "(19.712 105.216 25.728) (108.288 22.784 -25.728) (147.712 150.784 -25.728)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[1 0 0 0] 0.25"
+				"vaxis" "[0 1 0 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "3"
+				"plane" "(19.712 105.216 281.728) (108.288 22.784 230.272) (-19.712 -22.784 281.728)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[1 0 0 0] 0.25"
+				"vaxis" "[0 1 0 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "4"
+				"plane" "(19.712 105.216 281.728) (147.712 150.784 230.272) (108.288 22.784 230.272)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[1 0 0 0] 0.25"
+				"vaxis" "[0 1 0 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "5"
+				"plane" "(19.712 105.216 25.728) (147.712 150.784 -25.728) (147.712 150.784 230.272)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[1 0 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "6"
+				"plane" "(19.712 105.216 25.728) (147.712 150.784 230.272) (19.712 105.216 281.728)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[1 0 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "7"
+				"plane" "(147.712 150.784 -25.728) (108.288 22.784 -25.728) (108.288 22.784 230.272)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[0 1 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "8"
+				"plane" "(147.712 150.784 -25.728) (108.288 22.784 230.272) (147.712 150.784 230.272)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[0 1 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "9"
+				"plane" "(108.288 22.784 -25.728) (-19.712 -22.784 25.728) (-19.712 -22.784 281.728)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[1 0 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "10"
+				"plane" "(108.288 22.784 -25.728) (-19.712 -22.784 281.728) (108.288 22.784 230.272)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[1 0 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "11"
+				"plane" "(-19.712 -22.784 25.728) (19.712 105.216 25.728) (19.712 105.216 281.728)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[0 1 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "12"
+				"plane" "(-19.712 -22.784 25.728) (19.712 105.216 281.728) (-19.712 -22.784 281.728)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[0 1 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			editor
+			{
+				"color" "0 160 249"
+				"visgroupshown" "1"
+				"visgroupautoshown" "1"
+			}
+		}
+	}

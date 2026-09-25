@@ -1,0 +1,103 @@
+versioninfo
+{
+	"editorversion" "400"
+	"editorbuild" "9200"
+	"mapversion" "1"
+	"formatversion" "100"
+	"prefab" "0"
+}
+
+visgroups
+{
+}
+
+viewsettings
+{
+	"bSnapToGrid" "1"
+	"bShowGrid" "1"
+	"nGridSpacing" "1"
+	"bShow3DGrid" "0"
+}
+
+	world
+	{
+		"id" "1"
+		"mapversion" "1"
+		"classname" "worldspawn"
+		solid
+		{
+			"id" "1"
+			side
+			{
+				"id" "1"
+				"plane" "(-217.344 226.048 -11.008) (217.344 -226.048 11.008) (38.656 29.952 11.008)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[1 0 0 0] 0.25"
+				"vaxis" "[0 1 0 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "2"
+				"plane" "(-38.656 -29.952 -11.008) (-38.656 -29.952 116.992) (217.344 -226.048 139.008)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[1 0 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "3"
+				"plane" "(38.656 29.952 139.008) (-217.344 226.048 -11.008) (38.656 29.952 11.008)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[1 0 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "4"
+				"plane" "(-38.656 -29.952 -11.008) (-217.344 226.048 -11.008) (-38.656 -29.952 116.992)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[0 1 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "5"
+				"plane" "(38.656 29.952 11.008) (217.344 -226.048 11.008) (217.344 -226.048 139.008)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[0 1 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "6"
+				"plane" "(-217.344 226.048 -11.008) (217.344 -226.048 139.008) (-38.656 -29.952 116.992)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[1 0 0 0] 0.25"
+				"vaxis" "[0 1 0 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			editor
+			{
+				"color" "0 160 249"
+				"visgroupshown" "1"
+				"visgroupautoshown" "1"
+			}
+		}
+	}

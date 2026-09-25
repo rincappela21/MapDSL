@@ -1,0 +1,9 @@
+// Stress test: shear as top-level transform on prism
+mapversion = "1"
+grid = "1"
+
+brush "src" {
+    prism([(0 0), (128 0), (128 128), (0 128)] 256 "z" "dev/dev_measurewall01a")
+    mat = "dev/dev_measurewall01a"
+}
+shear(ref("src"), -0.31, -0.282, -0.442, 0.236, -0.439, -0.186)

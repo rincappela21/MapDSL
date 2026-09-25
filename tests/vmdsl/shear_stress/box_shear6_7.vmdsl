@@ -1,0 +1,7 @@
+// Stress test: box with random shear
+mapversion = "1"
+grid = "1"
+
+brush "b" {
+    box((-128 -128 0) (128 128 128), "dev/dev_measurewall01a", shear=(0.307 0.23 0.036 0.473 -0.121 0.052))
+}

@@ -1,0 +1,7 @@
+// Test: shear box in XY plane (shift X by Y)
+mapversion = "1"
+grid = "1"
+
+brush "b" {
+    box((-128 -128 0) (128 128 128), "dev/dev_measurewall01a", shear=(0.5 0 0))
+}

@@ -54,6 +54,8 @@ class CylinderRec:
     axis: str        # "x", "y", "z"
     material: str
     angle: tuple = None  # (rx, ry, rz) in degrees, or None if axis-aligned
+    scale: tuple = None  # (sx, sy, sz) for elliptical cylinders, or None for circular
+    shear: tuple = None  # (sxy, sxz, syx, syz, szx, szy) for sheared cylinders, or None
 
 
 @dataclass
@@ -66,6 +68,7 @@ class CylinderCutter:
     axis: str
     material: str = "tools/toolsnodraw"
     angle: tuple = None  # (rx, ry, rz) in degrees, or None if axis-aligned
+    scale: tuple = None  # (sx, sy, sz) for elliptical cutters, or None for circular
 
 
 # ============================================================================
@@ -99,6 +102,206 @@ def _get_deps():
 # Standalone cylinder recognizer
 # ============================================================================
 
+def _fit_axis_aligned_ellipse(points_2d, tol_frac=0.02, tol_abs=0.5):
+    """Fit an axis-aligned ellipse to a set of 2D points.
+
+    Solves the LS problem: minimize sum_i (A*x_i² + C*y_i² + D*x_i + E*y_i - 1)².
+    The ellipse equation is A·(x + D/2A)² + C·(y + E/2C)² = 1 + D²/4A + E²/4C.
+    Requires A > 0 and C > 0 (after sign canonicalization).
+
+    Returns (cx, cy, a, b, residual_max) or None if the fit fails or
+    the conic is not an ellipse.
+
+    points_2d: list of (x, y) tuples, or Nx2 numpy array.
+    """
+    pts = np.array(points_2d, dtype=np.float64)
+    if len(pts) < 5:
+        return None
+    # LS: minimize ||A·x² + C·y² + D·x + E·y - 1||²
+    # The sign of the solution is ambiguous (we could equally solve
+    # -A·x² - C·y² - D·x - E·y + 1 = 0). After solving, canonicalize
+    # the sign so that A > 0 (then C > 0 follows for a true ellipse).
+    A = np.column_stack([pts[:,0]**2, pts[:,1]**2, pts[:,0], pts[:,1]])
+    b = np.ones(len(pts))
+    sol, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
+    AA, CC, DD, EE = sol
+    # Canonicalize sign: if A < 0, flip everything.
+    # IMPORTANT: after flipping, the effective RHS changes from +1 to -1.
+    # We track this with the `rhs` variable to compute R_sq correctly.
+    rhs = 1.0  # original LS normalization: A·x² + C·y² + D·x + E·y = 1
+    if AA < 0:
+        AA, CC, DD, EE = -AA, -CC, -DD, -EE
+        rhs = -1.0  # after flip: A·x² + ... = -1
+    if AA <= 1e-9 or CC <= 1e-9:
+        return None  # not an ellipse (parabola/hyperbola, or degenerate)
+    # Center: cx = -D/(2A), cy = -E/(2C).
+    cx = -DD / (2 * AA)
+    cy = -EE / (2 * CC)
+    # Centered equation: A·x'² + C·y'² = rhs - K
+    # where K = A·cx² + C·cy² + D·cx + E·cy = -(D²/(4A) + E²/(4C))
+    # (K is negative because the center is inside the ellipse, not on it.)
+    # So rhs - K = rhs + D²/(4A) + E²/(4C).
+    R_sq = rhs + DD*DD / (4*AA) + EE*EE / (4*CC)
+    if R_sq <= 0:
+        return None
+    a = math.sqrt(R_sq / AA)
+    b = math.sqrt(R_sq / CC)
+    if a < 1.0 or b < 1.0:
+        return None
+    # Residuals: check that A·x² + C·y² + D·x + E·y ≈ rhs for all points.
+    pred = AA * pts[:,0]**2 + CC * pts[:,1]**2 + DD * pts[:,0] + EE * pts[:,1] - rhs
+    residual_max = float(np.max(np.abs(pred)))
+    r_avg = (a + b) / 2
+    tol = max(tol_abs, tol_frac * r_avg)
+    if residual_max > tol:
+        return None
+    return (float(cx), float(cy), float(a), float(b), residual_max)
+
+
+def _fit_rotated_ellipse(points_2d, tol_frac=0.02, tol_abs=0.5, disc_rel_tol=None):
+    """Fit a (possibly rotated) ellipse to a set of 2D points.
+
+    Solves the LS problem: minimize sum_i (A·x² + B·xy + C·y² + D·x + E·y - 1)².
+    Returns (cx, cy, a, b, phi, residual_max) where phi is the rotation angle
+    of the major axis (a) from +X, in radians. Or None if the conic is not
+    an ellipse.
+
+    points_2d: list of (x, y) tuples, or Nx2 numpy array.
+    disc_rel_tol: if set, use a relative threshold for the discriminant check
+                 (useful for large ellipses where A, C are very small).
+    """
+    pts = np.array(points_2d, dtype=np.float64)
+    if len(pts) < 6:
+        return None
+    # LS: minimize ||A·x² + B·xy + C·y² + D·x + E·y - 1||²
+    M = np.column_stack([pts[:,0]**2, pts[:,0]*pts[:,1], pts[:,1]**2, pts[:,0], pts[:,1]])
+    b = np.ones(len(pts))
+    sol, _, _, _ = np.linalg.lstsq(M, b, rcond=None)
+    AA, BB, CC, DD, EE = sol
+    # Sign canonicalization: pick the sign such that AA + CC > 0 (this
+    # corresponds to the "sum of squares > 0" form, which holds for ellipses
+    # and rejects hyperbolas where one eigenvalue is negative).
+    # IMPORTANT: after flipping, the effective RHS changes from +1 to -1.
+    # We track this with the `rhs` variable to compute R_sq correctly.
+    rhs = 1.0  # original LS normalization: A·x² + ... = 1
+    if AA + CC < 0:
+        AA, BB, CC, DD, EE = -AA, -BB, -CC, -DD, -EE
+        rhs = -1.0  # after flip: A·x² + ... = -1
+    # Discriminant: B² - 4AC must be < 0 for an ellipse.
+    disc = BB*BB - 4*AA*CC
+    if disc_rel_tol is not None:
+        # Relative threshold for large ellipses (small A, C)
+        if disc > -abs(4*AA*CC) * disc_rel_tol:
+            return None
+    else:
+        if disc >= -1e-9:
+            return None  # parabola or hyperbola
+    if AA <= 1e-9 and CC <= 1e-9:
+        return None
+    # Solve for center: linear terms vanish at the center.
+    # 2A·cx + B·cy + D = 0
+    # B·cx + 2C·cy + E = 0
+    M2 = np.array([[2*AA, BB], [BB, 2*CC]])
+    rhs_vec = np.array([-DD, -EE])
+    try:
+        center = np.linalg.solve(M2, rhs_vec)
+    except np.linalg.LinAlgError:
+        return None
+    cx, cy = float(center[0]), float(center[1])
+    # Centered equation: A·x'² + B·x'·y' + C·y'² = rhs - K
+    # where K = A·cx² + B·cx·cy + C·cy² + D·cx + E·cy.
+    # (Derived by substituting x = x'+cx, y = y'+cy; linear terms vanish at center.)
+    K = AA*cx*cx + BB*cx*cy + CC*cy*cy + DD*cx + EE*cy
+    R_sq = rhs - K
+    if R_sq <= 0:
+        return None
+    # Diagonalize [[A, B/2], [B/2, C]] — eigenvalues give 1/a², 1/b² (scaled by R²)
+    quad = np.array([[AA, BB/2], [BB/2, CC]])
+    eigvals, eigvecs = np.linalg.eigh(quad)
+    if eigvals[0] <= 1e-9 or eigvals[1] <= 1e-9:
+        return None
+    a_sq = R_sq / eigvals[0]  # larger semi-axis (smaller eigenvalue)
+    b_sq = R_sq / eigvals[1]
+    a = math.sqrt(a_sq)
+    b = math.sqrt(b_sq)
+    if a < 1.0 or b < 1.0:
+        return None
+    # Eigenvector for the smaller eigenvalue (eigvals[0]) is the major-axis direction.
+    phi = math.atan2(float(eigvecs[1, 0]), float(eigvecs[0, 0]))
+    # Residuals
+    pred = (AA * pts[:,0]**2 + BB * pts[:,0]*pts[:,1] + CC * pts[:,1]**2
+            + DD * pts[:,0] + EE * pts[:,1] - rhs)
+    residual_max = float(np.max(np.abs(pred)))
+    r_avg = (a + b) / 2
+    tol = max(tol_abs, tol_frac * r_avg)
+    if residual_max > tol:
+        return None
+    return (cx, cy, float(a), float(b), float(phi), residual_max)
+
+
+def _cylinder_make_scale_tuple(scale_perp_0, scale_perp_1, scale_axis, axis_idx):
+    """Build a (sx, sy, sz) world-order scale tuple from per-axis scale factors.
+
+    For axis=z (axis_idx=2): perp_axes=[0,1] → world (sx=perp_0, sy=perp_1, sz=axis).
+    For axis=x (axis_idx=0): perp_axes=[1,2] → world (sx=axis, sy=perp_0, sz=perp_1).
+    For axis=y (axis_idx=1): perp_axes=[0,2] → world (sx=perp_0, sy=axis, sz=perp_1).
+    """
+    out = [0.0, 0.0, 0.0]
+    perp_axes = [i for i in range(3) if i != axis_idx]
+    out[perp_axes[0]] = scale_perp_0
+    out[perp_axes[1]] = scale_perp_1
+    out[axis_idx] = scale_axis
+    return tuple(out)
+
+
+def _dedup_coplanar_sides(sides, _side_normal_robust, normal_tol=0.02, d_tol=1.0):
+    """Dedup coplanar triangulated faces.
+
+    ConvexHull-built cylinders have each chord plane split into 2 triangles
+    and each cap split into ~10 triangles. This function reduces them to
+    one face per unique (normal, plane_d) pair.
+
+    IMPORTANT: In CSG-subtracted cylinders, the same chord plane appears in
+    multiple fragments with OPPOSITE normals (one fragment's outward normal
+    is another's inward normal). We canonicalize the sign so that (n, d) and
+    (-n, -d) are treated as the same plane.
+
+    Returns a new list of sides with duplicates removed.
+    """
+    seen = []
+    out = []
+    for s in sides:
+        n = _side_normal_robust(s)
+        if n is None:
+            out.append(s)
+            continue
+        # Get p1 from either RichSide or ast_nodes.Side
+        p = s.p1 if hasattr(s, 'p1') else s.plane.p1
+        d = sum(n[i] * float(p[i]) for i in range(3))
+        # Canonicalize sign: if first non-zero component of n is negative,
+        # negate both n and d. This ensures (n, d) and (-n, -d) map to same key.
+        sign = 1.0
+        for c in n:
+            if abs(c) > 1e-6:
+                sign = 1.0 if c > 0 else -1.0
+                break
+        cn = tuple(c * sign for c in n)
+        cd = d * sign
+        is_dup = False
+        for sn, sd in seen:
+            if (abs(cn[0] - sn[0]) < normal_tol and
+                abs(cn[1] - sn[1]) < normal_tol and
+                abs(cn[2] - sn[2]) < normal_tol and
+                abs(cd - sd) < d_tol):
+                is_dup = True
+                break
+        if is_dup:
+            continue
+        seen.append((cn, cd))
+        out.append(s)
+    return out
+
+
 def recognize_cylinder(solid) -> Optional[CylinderRec]:
     """Recognize an N-sided cylinder (N+2 sides: N curved + 2 caps).
 
@@ -108,7 +311,8 @@ def recognize_cylinder(solid) -> Optional[CylinderRec]:
          ±axis on the same axis.
       3. The remaining N sides have radial normals (perpendicular to axis).
       4. All radial normals are evenly spaced (360°/N apart) up to tolerance.
-      5. All curved sides have the same distance from the central axis (radius).
+      5. All curved sides have the same distance from the central axis (radius),
+         OR they lie on an axis-aligned ellipse (scaled cylinder).
 
     Returns CylinderRec on success, None on miss.
     """
@@ -120,18 +324,44 @@ def recognize_cylinder(solid) -> Optional[CylinderRec]:
     AXIS_EPSILON = deps['AXIS_EPSILON']
 
     n_sides = len(solid.sides)
-    if n_sides < 10 or n_sides > 18:
+    # If side count exceeds the cap, try deduplicating coplanar triangulated
+    # faces (ConvexHull splits each chord into 2 triangles and each cap into
+    # ~10 triangles). After dedup, a 12-segment cylinder has 14 sides (12+2).
+    if n_sides > 18:
+        deduped = _dedup_coplanar_sides(solid.sides, _side_normal_robust)
+        if len(deduped) > 18:
+            return None
+        # Replace solid.sides with the deduped list
+        solid.sides = deduped
+        n_sides = len(solid.sides)
+    if n_sides < 10:
         return None
 
+    # Classify faces as cap (axis-aligned on the cylinder's axis) or curve.
+    # For a 12-segment cylinder, some chord normals are near-cardinal
+    # (e.g., (0.998, 0.060, 0) at angle 0°). These would be misclassified
+    # as cap faces by _axis_of_normal (which uses AXIS_EPSILON = 0.01).
+    # For cap classification, we use a MUCH tighter threshold (0.001) so
+    # only EXACTLY axis-aligned faces (true caps) are counted.
+    CAP_AXIS_TOL = 0.0001  # faces must be within 0.01% of axis-aligned to be caps
     cap_sides = []
     curve_sides = []
     for side in solid.sides:
         n = _side_normal_robust(side)
         if n is None:
             return None
-        ax = _axis_of_normal(n)
-        if ax is not None:
-            cap_sides.append((side, ax, n))
+        # Check if this face is a TRUE cap (normal within 0.001 of ±X/±Y/±Z)
+        is_true_cap = False
+        cap_ax = None
+        for i in range(3):
+            if abs(abs(n[i]) - 1.0) < CAP_AXIS_TOL:
+                is_true_cap = True
+                cap_ax = [0, 0, 0]
+                cap_ax[i] = 1 if n[i] > 0 else -1
+                cap_ax = tuple(cap_ax)
+                break
+        if is_true_cap:
+            cap_sides.append((side, cap_ax, n))
         else:
             curve_sides.append((side, n))
 
@@ -217,22 +447,97 @@ def recognize_cylinder(solid) -> Optional[CylinderRec]:
     if bbox_radius < 1.0:
         return None
     avg_radius = sum(radii) / n_curve
-    if abs(bbox_radius - avg_radius) > max(2.0, 0.05 * avg_radius):
-        return None
-    final_radius = bbox_radius
-    r_tol = max(CYL_RADIUS_TOL_ABS, CYL_RADIUS_TOL_FRAC * avg_radius)
-    if any(abs(r - avg_radius) > r_tol for r in radii):
-        return None
+    is_circle = abs(bbox_radius - avg_radius) <= max(2.0, 0.05 * avg_radius)
+    if is_circle:
+        r_tol = max(CYL_RADIUS_TOL_ABS, CYL_RADIUS_TOL_FRAC * avg_radius)
+        is_circle = not any(abs(r - avg_radius) > r_tol for r in radii)
 
-    expected_spacing = 2 * math.pi / n_curve
-    angle_tol = math.radians(CYL_ANGLE_TOL_DEG)
-    angles_norm = sorted(a % (2 * math.pi) for a in angles)
-    for i in range(n_curve):
-        a1 = angles_norm[i]
-        a2 = angles_norm[(i + 1) % n_curve]
-        diff = (a2 - a1) % (2 * math.pi)
-        if abs(diff - expected_spacing) > angle_tol:
+    # If the radii don't form a circle, try the ellipse (scaled cylinder) path.
+    # An axis-aligned scaled cylinder has its ellipse axes aligned with the
+    # world axes — the standard axis-aligned ellipse fit applies.
+    # If the cylinder was ALSO rotated around its own axis (e.g., axis=z,
+    # angle=(0,0,30)), the cross-section is a ROTATED ellipse — we use the
+    # general conic fit which recovers the rotation angle.
+    scale_tuple = None
+    angle_tuple = None
+    final_radius = bbox_radius
+    if not is_circle:
+        # Collect all curve-side vertices, project to the 2D perpendicular plane.
+        ring_pts_2d = []
+        seen_2d = set()
+        for side, _n in curve_sides:
+            for p in (side.p1, side.p2, side.p3):
+                key = (round(float(p[perp_axes[0]]), 2), round(float(p[perp_axes[1]]), 2))
+                if key not in seen_2d:
+                    seen_2d.add(key)
+                    ring_pts_2d.append(key)
+        if len(ring_pts_2d) < CYL_MIN_SEGMENTS:
             return None
+        # Always try the rotated ellipse fit first — it's a superset of the
+        # axis-aligned fit (includes the Bxy cross term). If phi ≈ 0, treat
+        # as axis-aligned. If phi is significant, encode it as the rotation
+        # angle around the cylinder's own axis.
+        # The axis-aligned-only fit has a loose tolerance that can incorrectly
+        # succeed for mildly-rotated ellipses (e.g., 30° rotation produces
+        # residuals under 1 HU, well within the 5% tolerance).
+        fit_rot = _fit_rotated_ellipse(ring_pts_2d,
+                                       tol_frac=CYL_RADIUS_TOL_FRAC * 2.5,
+                                       tol_abs=CYL_RADIUS_TOL_ABS * 2.0)
+        if fit_rot is None:
+            return None
+        e_cx, e_cy, e_a, e_b, e_phi, _ = fit_rot
+        # Check if this is a sheared circle (not a scaled ellipse).
+        # A sheared circle has a non-zero rotation angle phi. If phi is
+        # significant, reject here and let recognize_cylinder_sheared
+        # handle it.
+        phi_norm = e_phi
+        while phi_norm > math.pi / 2: phi_norm -= math.pi
+        while phi_norm < -math.pi / 2: phi_norm += math.pi
+        if abs(phi_norm) > math.radians(5.0):
+            return None  # likely a sheared circle — let sheared recognizer handle it
+        # Canonical: radius = max(a, b), scale = (a/r, b/r) so all scale ≤ 1.
+        r_canonical = max(e_a, e_b)
+        s_perp_0 = e_a / r_canonical
+        s_perp_1 = e_b / r_canonical
+        # Reject if the scale is essentially 1 (within 2% — should have been a circle)
+        if abs(s_perp_0 - 1.0) < 0.02 and abs(s_perp_1 - 1.0) < 0.02:
+            return None
+        # Reject if either scale is too small (degenerate ellipse)
+        if min(s_perp_0, s_perp_1) < 0.1:
+            return None
+        # Build world-order scale tuple (sx, sy, sz).
+        scale_tuple = _cylinder_make_scale_tuple(s_perp_0, s_perp_1, 1.0, axis_idx)
+        final_radius = r_canonical
+        # Update emit_center with the fitted ellipse center (perp coords).
+        emit_center[perp_axes[0]] = e_cx
+        emit_center[perp_axes[1]] = e_cy
+        # If the ellipse is rotated, encode the rotation as the angle tuple
+        # (rotation around the cylinder's own axis).
+        if abs(e_phi) > math.radians(1.0):
+            # axis=z → rotation around Z → angle=(0, 0, rz)
+            # axis=x → rotation around X → angle=(rx, 0, 0)
+            # axis=y → rotation around Y → angle=(0, ry, 0)
+            phi_deg = math.degrees(e_phi)
+            if axis_idx == 2:
+                angle_tuple = (0.0, 0.0, phi_deg)
+            elif axis_idx == 0:
+                angle_tuple = (phi_deg, 0.0, 0.0)
+            else:
+                angle_tuple = (0.0, phi_deg, 0.0)
+
+    # Check angular spacing (only for the circle case — the ellipse case skips
+    # this because the projected normal angles are NOT evenly spaced for a
+    # scaled cylinder).
+    if is_circle:
+        expected_spacing = 2 * math.pi / n_curve
+        angle_tol = math.radians(CYL_ANGLE_TOL_DEG)
+        angles_norm = sorted(a % (2 * math.pi) for a in angles)
+        for i in range(n_curve):
+            a1 = angles_norm[i]
+            a2 = angles_norm[(i + 1) % n_curve]
+            diff = (a2 - a1) % (2 * math.pi)
+            if abs(diff - expected_spacing) > angle_tol:
+                return None
 
     mat = _dominant_material(solid.sides)
 
@@ -243,6 +548,432 @@ def recognize_cylinder(solid) -> Optional[CylinderRec]:
         segments=n_curve,
         axis=axis_name,
         material=mat,
+        angle=angle_tuple,
+        scale=scale_tuple,
+    )
+
+
+def recognize_cylinder_sheared(solid) -> Optional[CylinderRec]:
+    """Recognize a sheared cylinder.
+
+    A sheared cylinder has axis-aligned caps (for in-plane shear) OR tilted
+    caps (for Z-shift shear). The ring vertices trace a sheared circle.
+
+    For in-plane shear (sxy, syx with axis=z):
+      Caps stay axis-aligned. Ring points satisfy:
+        (x-cx)² - 2*sxy*(x-cx)*(y-cy) + (1+sxy²)*(y-cy)² = r²
+      This is a conic with A=1, B=-2*sxy, C=1+sxy².
+      Recovery: sxy = -B/(2*A) = -B/2.
+
+    For Z-shift shear (szx, szy with axis=z):
+      Caps tilt. Cap normal = (-szx, -szy, 1) / norm.
+      Recovery: szx = -n_x/n_z, szy = -n_y/n_z.
+    """
+    import math
+    import numpy as np
+
+    deps = _get_deps()
+    _side_normal_robust = deps['_side_normal_robust']
+    _axis_of_normal = deps['_axis_of_normal']
+    _np_pt = deps['_np_pt']
+    _dominant_material = deps['_dominant_material']
+    AXIS_EPSILON = deps['AXIS_EPSILON']
+
+    n_sides = len(solid.sides)
+    # Dedup if needed
+    if n_sides > 18:
+        deduped = _dedup_coplanar_sides(solid.sides, _side_normal_robust)
+        if len(deduped) > 18:
+            return None
+        solid.sides = deduped
+        n_sides = len(solid.sides)
+    if n_sides < 10:
+        return None
+
+    # Classify faces using tight cap threshold
+    CAP_AXIS_TOL = 0.0001
+    cap_sides = []
+    curve_sides = []
+    for side in solid.sides:
+        n = _side_normal_robust(side)
+        if n is None:
+            return None
+        is_true_cap = False
+        cap_ax = None
+        for i in range(3):
+            if abs(abs(n[i]) - 1.0) < CAP_AXIS_TOL:
+                is_true_cap = True
+                cap_ax = [0, 0, 0]
+                cap_ax[i] = 1 if n[i] > 0 else -1
+                cap_ax = tuple(cap_ax)
+                break
+        if is_true_cap:
+            cap_sides.append((side, cap_ax, n))
+        else:
+            curve_sides.append((side, n))
+
+    if len(cap_sides) != 2 or len(curve_sides) < 8 or len(curve_sides) > 16:
+        return None
+
+    # Find the cap axis
+    ax1 = cap_sides[0][1]
+    axis_idx = None
+    for i in range(3):
+        if abs(ax1[i]) > 1 - AXIS_EPSILON:
+            axis_idx = i
+            break
+    if axis_idx is None:
+        return None
+    axis_name = "xyz"[axis_idx]
+    perp_axes = [i for i in range(3) if i != axis_idx]
+
+    # Get cap z-range
+    cap_axis_vals = []
+    for entry in cap_sides:
+        side = entry[0]
+        c = (_np_pt(side.p1) + _np_pt(side.p2) + _np_pt(side.p3)) / 3.0
+        cap_axis_vals.append(float(c[axis_idx]))
+    z_lo, z_hi = min(cap_axis_vals), max(cap_axis_vals)
+    height = z_hi - z_lo
+    if height < 1.0:
+        return None
+
+    # Compute center
+    pts_sum = np.zeros(3)
+    pts_count = 0
+    for side, _n in curve_sides:
+        for p in (side.p1, side.p2, side.p3):
+            pts_sum += _np_pt(p)
+            pts_count += 1
+    if pts_count == 0:
+        return None
+    center_pt = pts_sum / pts_count
+    center_pt[axis_idx] = (z_lo + z_hi) / 2.0
+    center_pt = np.where(np.abs(center_pt) < 1e-9, 0.0, center_pt)
+    emit_center = np.array(center_pt, dtype=np.float64)
+    emit_center[axis_idx] = z_lo
+
+    # Collect ring points (2D projection onto perp plane)
+    ring_pts_2d = []
+    seen_2d = set()
+    for side, _n in curve_sides:
+        for p in (side.p1, side.p2, side.p3):
+            key = (round(float(p[perp_axes[0]]), 2), round(float(p[perp_axes[1]]), 2))
+            if key not in seen_2d:
+                seen_2d.add(key)
+                ring_pts_2d.append(key)
+    if len(ring_pts_2d) < CYL_MIN_SEGMENTS:
+        return None
+
+    # Fit a general conic to the ring points and check if it's a sheared circle.
+    # A sheared circle with shear sxy satisfies:
+    #   (x-cx)² - 2*sxy*(x-cx)*(y-cy) + (1+sxy²)*(y-cy)² = r²
+    # In conic form (normalized so A=1): A=1, B=-2*sxy, C=1+sxy²
+    # So sxy = -B/(2A), and we verify C ≈ 1 + sxy².
+    pts_arr = np.array(ring_pts_2d)
+    M = np.column_stack([pts_arr[:,0]**2, pts_arr[:,0]*pts_arr[:,1], pts_arr[:,1]**2, pts_arr[:,0], pts_arr[:,1]])
+    b_vec = np.ones(len(pts_arr))
+    sol, _, _, _ = np.linalg.lstsq(M, b_vec, rcond=None)
+    raw_A, raw_B, raw_C, raw_D, raw_E = sol
+    # Sign canonicalization
+    rhs = 1.0
+    if raw_A + raw_C < 0:
+        raw_A, raw_B, raw_C, raw_D, raw_E = -raw_A, -raw_B, -raw_C, -raw_D, -raw_E
+        rhs = -1.0
+    if abs(raw_A) < 1e-12:
+        return None
+    # Normalize: divide by A so coefficient of x² = 1
+    norm_B = raw_B / raw_A
+    norm_C = raw_C / raw_A
+    sxy = -norm_B / 2.0
+    expected_C = 1.0 + sxy * sxy
+    if abs(norm_C - expected_C) > 0.15:
+        return None  # not a sheared circle — C doesn't match 1+sxy²
+
+    # Recover center using the 2x2 linear system (accounts for cross term B):
+    # 2A*cx + B*cy = -D, B*cx + 2C*cy = -E
+    M2 = np.array([[2*raw_A, raw_B], [raw_B, 2*raw_C]])
+    rhs_vec = np.array([-raw_D, -raw_E])
+    try:
+        center_sol = np.linalg.solve(M2, rhs_vec)
+    except np.linalg.LinAlgError:
+        return None
+    cx, cy = float(center_sol[0]), float(center_sol[1])
+
+    # Recover radius. The centered conic is:
+    #   A*(x-cx)² + B*(x-cx)*(y-cy) + C*(y-cy)² = rhs - K
+    # where K = A*cx² + B*cx*cy + C*cy² + D*cx + E*cy.
+    # For a sheared circle with shear sxy, the quadratic form has eigenvalues
+    # that give 1/r². Specifically, the matrix [[A, B/2],[B/2, C]] has
+    # eigenvalues λ1, λ2 where r² = (rhs - K) / max(λ1, λ2) (the smaller
+    # eigenvalue corresponds to the major axis = r / cos(phi) > r).
+    # Actually, for a sheared circle: A=1/(r²), C=(1+sxy²)/(r²), so
+    # r² = 1/A (after normalization where A is the coefficient of x²).
+    # But we have the RAW coefficients. Let's normalize by dividing by A.
+    norm_A = 1.0  # after dividing by A
+    norm_B_val = raw_B / raw_A  # = B/A
+    norm_C_val = raw_C / raw_A  # = C/A
+    norm_D = raw_D / raw_A
+    norm_E = raw_E / raw_A
+    # Now: x² + (B/A)*xy + (C/A)*y² + (D/A)*x + (E/A)*y = rhs/A
+    norm_rhs = rhs / raw_A
+    # K_norm = cx² + (B/A)*cx*cy + (C/A)*cy² + (D/A)*cx + (E/A)*cy
+    K_norm = cx*cx + norm_B_val*cx*cy + norm_C_val*cy*cy + norm_D*cx + norm_E*cy
+    R_sq = norm_rhs - K_norm
+    if R_sq <= 0:
+        return None
+    r = math.sqrt(R_sq)
+
+    # Snap near-zero
+    if abs(sxy) < 0.001:
+        sxy = 0.0
+    if abs(sxy) < 0.01:
+        return None  # too small — not a real shear
+    if abs(sxy) > 2.0:
+        return None
+
+    # Build shear tuple — full 6-element form (sxy, sxz, syx, syz, szx, szy)
+    # For in-plane shear with axis=z: sxy = shear value, all others 0
+    shear_world = [0.0] * 6
+    # Map perp_0 shift by perp_1 → sxy (or syx depending on axis)
+    if axis_idx == 2:  # axis=z, perp=(x,y), sxy = shift x by y
+        shear_world[0] = round(sxy, 3)  # sxy
+    elif axis_idx == 0:  # axis=x, perp=(y,z), syz = shift y by z
+        shear_world[3] = round(sxy, 3)  # syz
+    else:  # axis=y, perp=(x,z), sxz = shift x by z
+        shear_world[1] = round(sxy, 3)  # sxz
+    shear_tuple = tuple(shear_world)
+
+    # Update emit_center with recovered center
+    emit_center[perp_axes[0]] = cx
+    emit_center[perp_axes[1]] = cy
+
+    mat = _dominant_material(solid.sides)
+    n_curve = len(curve_sides)
+
+    return CylinderRec(
+        center=tuple(float(c) for c in emit_center.tolist()),
+        radius=float(r),
+        height=float(height),
+        segments=n_curve,
+        axis=axis_name,
+        material=mat,
+        shear=shear_tuple,
+    )
+
+
+def _try_rotated_elliptical_cylinder(solid, best_axis, e1, e2, math, np):
+    """Fallback: try to recognize a rotated+scaled cylinder.
+
+    The circular cylinder fit failed — but the cross-section might be an
+    ellipse (scaled cylinder). Strategy:
+    1. Build a 3x3 rotation R that maps the cylinder's local axis (say +Z)
+       to best_axis. The first column of R is e1 (perp basis 1), the second
+       is e2 (perp basis 2), the third is best_axis.
+    2. Inverse-rotate all vertices by R^T to get them into the local frame.
+       In the local frame, the cylinder is axis-aligned (along +Z).
+    3. Run the axis-aligned `recognize_cylinder` logic (including ellipse fit)
+       on the un-rotated geometry.
+    4. Recover the rotation Euler angles from R.
+
+    Returns CylinderRec with both `angle` and `scale` set, or None.
+    """
+    deps = _get_deps()
+    _side_normal_robust = deps['_side_normal_robust']
+    _np_pt = deps['_np_pt']
+    _dominant_material = deps['_dominant_material']
+
+    # Build R = [e1 | e2 | best_axis] (columns). This maps local axes to world.
+    R = np.column_stack([e1, e2, np.array(best_axis)])
+    # Check that it's a proper rotation (det ≈ +1).
+    det = float(np.linalg.det(R))
+    if abs(det - 1.0) > 0.05:
+        return None
+    R_inv = R.T  # inverse rotation = transpose for proper rotations
+
+    # Collect all vertices and inverse-rotate them.
+    all_pts = []
+    for side in solid.sides:
+        if hasattr(side, 'p1'):
+            for p in [side.p1, side.p2, side.p3]:
+                all_pts.append(_np_pt(p))
+        elif hasattr(side, 'plane') and side.plane:
+            for p in [side.plane.p1, side.plane.p2, side.plane.p3]:
+                all_pts.append(_np_pt(p))
+    if len(all_pts) < 5:
+        return None
+
+    # Compute the centroid (we'll inverse-rotate around the centroid so the
+    # cylinder stays at its actual world location, just un-rotated).
+    centroid = np.mean(all_pts, axis=0)
+    inv_pts = []
+    for p in all_pts:
+        v = p - centroid
+        rv = R_inv @ v
+        inv_pts.append(centroid + rv)
+
+    # Build a synthetic solid with the inverse-rotated sides.
+    # The convex-hull-built cylinder has many triangulated cap faces (one
+    # per triangle in the cap triangulation). We need to dedup these to a
+    # single cap face per side, otherwise recognize_cylinder's "exactly 2
+    # axis-aligned sides" check will fail.
+    from ast_nodes import Side as AstSide, Plane, Coord
+
+    class _InvSide:
+        """Lightweight side with p1/p2/p3 AND plane.p1/p2/p3 for all recognizers."""
+        def __init__(self, p1, p2, p3, material):
+            self.p1 = p1
+            self.p2 = p2
+            self.p3 = p3
+            self.material = material
+            self.plane = Plane(
+                Coord(float(p1[0]), float(p1[1]), float(p1[2])),
+                Coord(float(p2[0]), float(p2[1]), float(p2[2])),
+                Coord(float(p3[0]), float(p3[1]), float(p3[2])),
+            )
+
+    # Collect (axis_index, plane_d, side) tuples for axis-aligned faces,
+    # dedup by (axis_index, rounded plane_d).
+    # IMPORTANT: the cap axis is best_axis (the cylinder axis). Any face whose
+    # axis is NOT the cap axis is actually a chord plane (curve side) that
+    # happens to have a normal very close to ±X/±Y/±Z due to the chord
+    # mid-angle being near a cardinal direction. Don't classify those as caps.
+    cap_axis_idx = int(np.argmax(np.abs(np.array(best_axis))))
+
+    def _dedup_axis_faces(sides_list):
+        """Dedup axis-aligned cap faces (one per (axis_index, plane_d)).
+        Also dedup near-duplicate curve chord planes (same normal + plane_d
+        within tolerance) — the convex hull splits each chord into 2 triangles
+        that share the same plane, so we keep only one.
+        """
+        seen_axis = {}
+        seen_curve = []
+        out = []
+        for s in sides_list:
+            n = _side_normal_robust(s)
+            if n is None:
+                out.append(s)
+                continue
+            abs_n = [abs(c) for c in n]
+            max_c = max(abs_n)
+            if max_c < 0.99:
+                # Curve chord plane — dedup by (rounded normal, rounded plane_d).
+                p = s.p1 if hasattr(s, 'p1') else s.plane.p1
+                d = sum(n[i] * float(p[i]) for i in range(3))
+                key = (round(n[0], 2), round(n[1], 2), round(n[2], 2), round(d, 1))
+                is_dup = False
+                for existing_key in seen_curve:
+                    if (abs(key[0] - existing_key[0]) < 0.02 and
+                        abs(key[1] - existing_key[1]) < 0.02 and
+                        abs(key[2] - existing_key[2]) < 0.02 and
+                        abs(key[3] - existing_key[3]) < 1.0):
+                        is_dup = True
+                        break
+                if is_dup:
+                    continue
+                seen_curve.append(key)
+                out.append(s)
+                continue
+            axis_idx = abs_n.index(max_c)
+            if axis_idx != cap_axis_idx:
+                # Near-cardinal curve chord — treat as curve, dedup like curve.
+                p = s.p1 if hasattr(s, 'p1') else s.plane.p1
+                d = sum(n[i] * float(p[i]) for i in range(3))
+                key = (round(n[0], 2), round(n[1], 2), round(n[2], 2), round(d, 1))
+                is_dup = False
+                for existing_key in seen_curve:
+                    if (abs(key[0] - existing_key[0]) < 0.02 and
+                        abs(key[1] - existing_key[1]) < 0.02 and
+                        abs(key[2] - existing_key[2]) < 0.02 and
+                        abs(key[3] - existing_key[3]) < 1.0):
+                        is_dup = True
+                        break
+                if is_dup:
+                    continue
+                seen_curve.append(key)
+                out.append(s)
+                continue
+            # Cap face — dedup by (axis_idx, plane_d)
+            p = s.p1 if hasattr(s, 'p1') else s.plane.p1
+            d = sum(n[i] * float(p[i]) for i in range(3))
+            key = (axis_idx, round(d, 1))
+            if key not in seen_axis:
+                seen_axis[key] = s
+                out.append(s)
+        return out
+
+    inv_sides = []
+    pt_idx = 0
+    for side in solid.sides:
+        if hasattr(side, 'p1'):
+            pass
+        elif hasattr(side, 'plane') and side.plane:
+            pass
+        else:
+            continue
+        if pt_idx + 3 > len(inv_pts):
+            break
+        p1 = inv_pts[pt_idx]
+        p2 = inv_pts[pt_idx + 1]
+        p3 = inv_pts[pt_idx + 2]
+        pt_idx += 3
+        mat = side.material if hasattr(side, 'material') else "tools/toolsnodraw"
+        inv_sides.append(_InvSide(p1, p2, p3, mat))
+
+    if len(inv_sides) < 10:
+        return None
+
+    # Dedup coplanar axis-aligned faces (caps from ConvexHull triangulation)
+    inv_sides = _dedup_axis_faces(inv_sides)
+
+    class _TempSolid:
+        pass
+    temp = _TempSolid()
+    temp.sides = inv_sides
+
+    # Try the axis-aligned recognizer (which now handles ellipse via scale=).
+    rec = recognize_cylinder(temp)
+    if rec is None:
+        return None
+    if rec.scale is None:
+        # It's a circular cylinder — but the circular path already failed above
+        # in the rotated recognizer. The inverse-rotation might have produced
+        # cleaner geometry that passes the circle check. Return it with the
+        # angle set.
+        pass
+
+    # Recover Euler angles from R (ZYX convention: R = Rz @ Ry @ Rx).
+    # Standard ZYX Euler decomposition.
+    if abs(R[2][0]) < 1.0 - 1e-9:
+        ry = math.asin(max(-1, min(1, -R[2][0])))
+        rx = math.atan2(R[2][1], R[2][2])
+        rz = math.atan2(R[1][0], R[0][0])
+    else:
+        # Gimbal lock
+        rx = 0.0
+        if R[2][0] < 0:
+            ry = math.pi / 2
+            rz = math.atan2(R[0][1], R[0][2])
+        else:
+            ry = -math.pi / 2
+            rz = math.atan2(-R[0][1], -R[0][2])
+
+    angle_tuple = (math.degrees(rx), math.degrees(ry), math.degrees(rz))
+    # Snap near-zero angles to 0
+    angle_tuple = tuple(0.0 if abs(a) < 0.01 else a for a in angle_tuple)
+    if not any(abs(a) > 0.1 for a in angle_tuple):
+        # No real rotation — shouldn't happen since the rotated path was triggered
+        return None
+
+    return CylinderRec(
+        center=rec.center,
+        radius=rec.radius,
+        height=rec.height,
+        segments=rec.segments,
+        axis=rec.axis,
+        material=rec.material,
+        angle=angle_tuple,
+        scale=rec.scale,
     )
 
 
@@ -327,7 +1058,10 @@ def recognize_cylinder_rotated(solid) -> Optional[CylinderRec]:
     abs_ax, abs_ay, abs_az = abs(ax), abs(ay), abs(az)
     max_comp = max(abs_ax, abs_ay, abs_az)
 
-    # If axis is very close to x/y/z, let the standard recognizer handle it
+    # If axis is very close to x/y/z, let the standard recognizer handle it.
+    # (The standard recognizer now also handles axis-aligned elliptical cylinders
+    # via the ellipse fit fallback, so this is safe — it returns None if neither
+    # circular nor elliptical fits, and we fall through to other recognizers.)
     if max_comp > 0.99:
         return None
 
@@ -454,6 +1188,14 @@ def recognize_cylinder_rotated(solid) -> Optional[CylinderRec]:
     r_tol = max(CYL_CHORD_TOL_ABS, CYL_CHORD_TOL_FRAC * r_chord)
     residual_max = float(np.max(residual_errs))
     if residual_max > r_tol:
+        # Circular fit failed — try the elliptical (scaled cylinder) fallback
+        # before giving up. Only call if best_axis is NOT close to a cardinal
+        # axis (otherwise the standard recognizer already tried and failed).
+        # This handles cylinders rotated around a non-Z axis (e.g., axis=Z,
+        # angle=(30, 0, 0)) with scaling.
+        if max(abs_ax, abs_ay, abs_az) < 0.99:
+            return _try_rotated_elliptical_cylinder(
+                solid, best_axis, e1, e2, math, np)
         return None
 
     R = r_chord / math.cos(math.pi / N)
@@ -987,7 +1729,7 @@ def _try_cylinder_cutter(non_axis_faces, gap_min, gap_max,
     _compute_cutter_aabb_from_faces = deps['_compute_cutter_aabb_from_faces']
 
     if len(non_axis_faces) < CYL_MIN_SEGMENTS:
-        return []
+            return []
 
     if fragments is not None and parent_min is not None and parent_max is not None:
         cutter_aabb = _compute_cutter_aabb_from_cavity_walls(
@@ -1522,3 +2264,362 @@ def _try_cylinder_rotated(non_axis_faces, gap_min, gap_max,
         axis=axis_name,
         angle=angle_tuple,
     )
+
+
+# ============================================================================
+# Elliptical cylinder cutter fallback (Q3)
+# ============================================================================
+
+def _try_elliptical_cylinder_cutter(non_axis_faces, gap_min, gap_max,
+                                     parent_min=None, parent_max=None,
+                                     interior_axis_faces=None,
+                                     fragments=None):
+    """Fallback: try to recognize an elliptical (scaled) cylinder cutter.
+
+    Called when _try_cylinder_cutter (circular) fails. Strategy:
+    1. Build a synthetic solid from the gap's non-axis faces.
+    2. Add 2 synthetic cap faces (axis-aligned with the gap).
+    3. Run recognize_cylinder on the synthetic solid.
+    4. If it returns a CylinderRec with scale != None, convert to CylinderCutter.
+
+    Returns a list with one CylinderCutter (with scale), or empty list.
+    """
+    deps = _get_deps()
+    _side_normal_robust = deps['_side_normal_robust']
+    _np_pt = deps['_np_pt']
+    _compute_cutter_aabb_from_cavity_walls = deps['_compute_cutter_aabb_from_cavity_walls']
+    _compute_cutter_aabb_from_faces = deps['_compute_cutter_aabb_from_faces']
+
+    if len(non_axis_faces) < CYL_MIN_SEGMENTS:
+        return []
+
+    # Determine the cylinder axis: for each face, the normal should be
+    # perpendicular to the cylinder axis. The axis is the common "zero"
+    # component across all face normals.
+    from collections import Counter
+    axis_votes = Counter()
+    for f in non_axis_faces:
+        n = f.normal
+        for i in range(3):
+            if abs(n[i]) < 0.05:
+                axis_votes[i] += 1
+    if not axis_votes:
+        return []
+    # Pick the axis with the most votes (most faces have ~0 in that component)
+    cap_axis_idx = axis_votes.most_common(1)[0][0]
+    axis_name = 'xyz'[cap_axis_idx]
+
+    # For CSG cutters, the cutter AABB from face vertices includes parent box
+    # wall vertices, so it returns the parent AABB. Instead, compute the cap
+    # z-range from the actual face vertex z-extent along the cap axis.
+    # For a cylinder that spans the full parent box height, this equals the
+    # parent box z-extent.
+    if parent_min is not None and parent_max is not None:
+        # Use parent box extent for the cap axis (cylinder fills the box height)
+        z_lo = float(parent_min[cap_axis_idx])
+        z_hi = float(parent_max[cap_axis_idx])
+    else:
+        # Fallback: compute from face vertices
+        axis_vals = []
+        for f in non_axis_faces:
+            if f.points:
+                for p in f.points:
+                    axis_vals.append(float(p[cap_axis_idx]))
+        if len(axis_vals) < 2:
+            return []
+        z_lo = min(axis_vals)
+        z_hi = max(axis_vals)
+    height = z_hi - z_lo
+    if height < 1.0:
+        return []
+
+    # Use parent box for the gap bounds too (the cylinder is inside the parent)
+    cutter_min = tuple(float(parent_min[i]) if parent_min is not None else 0.0 for i in range(3))
+    cutter_max = tuple(float(parent_max[i]) if parent_max is not None else 0.0 for i in range(3))
+
+    # Compute ring vertices from the intersection of adjacent chord planes.
+    # CSG fragment faces don't include actual ring vertices (all fragment face
+    # vertices are on the parent box walls). Instead, we compute the ring
+    # vertices analytically from the chord plane equations.
+    #
+    # For two adjacent vertical chord planes (n_i, d_i) and (n_{i+1}, d_{i+1}),
+    # the intersection is a vertical line passing through a ring vertex.
+    # The (x, y) of the ring vertex satisfies:
+    #   n_i[pa0]*x + n_i[pa1]*y = d_i
+    #   n_{i+1}[pa0]*x + n_{i+1}[pa1]*y = d_{i+1}
+    # This is a 2x2 linear system.
+
+    perp_axes = [i for i in range(3) if i != cap_axis_idx]
+
+    # Filter out faces that are on the parent box walls (not cylinder chord planes).
+    # A box wall face has ALL its vertices on one face of the parent box (at
+    # parent_min[i] or parent_max[i] for some axis i in perp_axes).
+    # A cylinder chord plane has vertices at varying positions on all 4 walls.
+    box_tol = 1.0  # HU tolerance for "on the box wall"
+    def _is_box_wall_face(f):
+        """Check if ALL vertices of this face are on a single parent box wall."""
+        if parent_min is None or parent_max is None:
+            return False
+        if not f.points:
+            return False
+        # Check each wall (6 walls: ±X, ±Y, ±Z)
+        for axis in range(3):
+            for wall_val in [parent_min[axis], parent_max[axis]]:
+                if all(abs(float(p[axis]) - float(wall_val)) < box_tol for p in f.points):
+                    return True
+        return False
+
+    chord_faces = [f for f in non_axis_faces if not _is_box_wall_face(f)]
+    if len(chord_faces) < CYL_MIN_SEGMENTS:
+        # Not enough chord faces after filtering — use all faces as fallback
+        chord_faces = list(non_axis_faces)
+
+    # Collect ALL unique (canonical_normal, d) pairs.
+    # For a 12-segment cylinder, there are 12 chord planes. After sign-
+    # canonicalization (flip so first non-zero component of n is positive),
+    # we get 6 canonical normal directions, each with 2 d values (the two
+    # opposite chord planes). CSG fragments may produce duplicate faces
+    # (same n, same d) — we dedup by (canonical_n, rounded_d).
+    # We do NOT collapse parallel planes to one — we keep both d values
+    # because they represent opposite sides of the cylinder.
+    import numpy as _np
+
+    # Step 1: Collect all (canonical_n, d) pairs with dedup
+    all_canonical = []  # list of (cn, cd) tuples
+    for f in chord_faces:
+        n = f.normal
+        if not f.points:
+            continue
+        p = f.points[0]
+        d = sum(n[i] * float(p[i]) for i in range(3))
+        sign = 1.0
+        for c in n:
+            if abs(c) > 1e-6:
+                sign = 1.0 if c > 0 else -1.0
+                break
+        cn = tuple(c * sign for c in n)
+        cd = d * sign
+        # Dedup by (canonical_n, rounded_d) — exact duplicates only
+        is_dup = any(abs(cn[0]-sp[0][0])<0.02 and abs(cn[1]-sp[0][1])<0.02 and
+                     abs(cn[2]-sp[0][2])<0.02 and abs(cd-sp[1])<1.0 for sp in all_canonical)
+        if not is_dup:
+            all_canonical.append((cn, cd))
+
+    if len(all_canonical) < CYL_MIN_SEGMENTS:
+        return []
+
+    # Step 2: Group by canonical normal direction, find min/max d per direction
+    # For each direction, the min and max d are the two opposite chord planes.
+    # Their average gives n · C (the center component for that direction),
+    # regardless of the ellipse asymmetry.
+    by_direction = {}  # canonical_n -> [list of d values]
+    for cn, cd in all_canonical:
+        # Find existing direction (within tolerance)
+        found = None
+        for existing_cn in by_direction:
+            if (abs(cn[0]-existing_cn[0])<0.02 and
+                abs(cn[1]-existing_cn[1])<0.02 and
+                abs(cn[2]-existing_cn[2])<0.02):
+                found = existing_cn
+                break
+        if found is None:
+            found = cn
+            by_direction[found] = []
+        by_direction[found].append(cd)
+
+    # Step 3: Estimate center using min/max d per direction
+    # For direction n with d_min and d_max: n · C = (d_min + d_max) / 2
+    # Solve the overdetermined system for C = (cx, cy)
+    A_center_list = []
+    b_center_list = []
+    for cn, d_vals in by_direction.items():
+        if len(d_vals) < 2:
+            continue  # only one plane for this direction — skip
+        d_min = min(d_vals)
+        d_max = max(d_vals)
+        n_dot_C = (d_min + d_max) / 2.0
+        A_center_list.append([cn[perp_axes[0]], cn[perp_axes[1]]])
+        b_center_list.append(n_dot_C)
+
+    if len(A_center_list) < 2:
+        return []
+
+    A_center = _np.array(A_center_list)
+    b_center = _np.array(b_center_list)
+    center_sol, _, _, _ = _np.linalg.lstsq(A_center, b_center, rcond=None)
+    est_cx, est_cy = float(center_sol[0]), float(center_sol[1])
+
+    # Step 4: Keep only planes that are within a reasonable chord distance
+    # of the center. For a cylinder, chord_dist = |d - n·C| should be
+    # approximately r * cos(π/N) for all planes. Planes with much larger
+    # chord_dist are fragment wall faces, not chord faces.
+    # Use the median chord distance as the expected value, and reject
+    # planes with chord_dist > 2 * median (outliers).
+    chord_dists = []
+    for cn, cd in all_canonical:
+        dist = abs(cd - (est_cx * cn[perp_axes[0]] + est_cy * cn[perp_axes[1]]))
+        chord_dists.append((cn, cd, dist))
+
+    if not chord_dists:
+        return []
+    median_dist = sorted(d for _, _, d in chord_dists)[len(chord_dists) // 2]
+
+    # Keep planes with chord_dist < 2 * median (generous threshold for ellipses)
+    filtered_planes = [(cn, cd) for cn, cd, d in chord_dists if d < 2.0 * median_dist + 5.0]
+
+    if len(filtered_planes) < CYL_MIN_SEGMENTS:
+        filtered_planes = [(cn, cd) for cn, cd, _ in chord_dists]
+
+    # Step 5: Map back to original (non-canonical) normals for intersection,
+    # then CANONICALIZE the normal direction so all normals point OUTWARD
+    # from the center. This ensures 12 unique angles for a 12-segment cylinder
+    # (without this, opposite faces have the same normal direction, producing
+    # parallel-plane intersections at infinity).
+    # For a plane with normal n and distance d, if n·C < d (center is on the
+    # positive side), the normal points INWARD. Flip it: (-n, -d).
+    planes_for_intersection = []
+    for cn, cd in filtered_planes:
+        # Find the original face that matches this canonical plane
+        best_match = None
+        for f in chord_faces:
+            n = f.normal
+            if not f.points: continue
+            p = f.points[0]
+            d = sum(n[i] * float(p[i]) for i in range(3))
+            sign = 1.0
+            for c in n:
+                if abs(c) > 1e-6:
+                    sign = 1.0 if c > 0 else -1.0
+                    break
+            f_cn = tuple(c * sign for c in n)
+            f_cd = d * sign
+            if (abs(f_cn[0]-cn[0])<0.02 and abs(f_cn[1]-cn[1])<0.02 and
+                abs(f_cn[2]-cn[2])<0.02 and abs(f_cd-cd)<1.0):
+                best_match = (n, d)
+                break
+        if best_match is not None:
+            n, d = best_match
+            # Canonicalize: flip so normal points OUTWARD from center
+            n_dot_c = n[perp_axes[0]] * est_cx + n[perp_axes[1]] * est_cy
+            if n_dot_c < d:
+                # Normal points inward — flip
+                n = tuple(-c for c in n)
+                d = -d
+            planes_for_intersection.append((n, d))
+
+    if len(planes_for_intersection) < CYL_MIN_SEGMENTS:
+        return []
+
+    # Sort planes by their normal angle (in the perp plane) to get adjacent pairs.
+    def _plane_angle(plane):
+        n, d = plane
+        return math.atan2(n[perp_axes[1]], n[perp_axes[0]])
+
+    sorted_planes = sorted(planes_for_intersection, key=_plane_angle)
+    n_planes = len(sorted_planes)
+
+    # Compute ring vertices from intersection of adjacent chord planes.
+    ring_pts_2d = []
+    for i in range(n_planes):
+        n1, d1 = sorted_planes[i]
+        n2, d2 = sorted_planes[(i + 1) % n_planes]
+        # Solve: n1·p = d1, n2·p = d2 (in 2D perp plane)
+        a11 = n1[perp_axes[0]]; a12 = n1[perp_axes[1]]
+        a21 = n2[perp_axes[0]]; a22 = n2[perp_axes[1]]
+        det = a11 * a22 - a12 * a21
+        if abs(det) < 0.01:  # planes nearly parallel — skip
+            continue
+        x = (d1 * a22 - d2 * a12) / det
+        y = (d2 * a11 - d1 * a21) / det
+        # Filter out extreme outliers (from numerical instability)
+        if abs(x) > 10000 or abs(y) > 10000:
+            continue
+        ring_pts_2d.append((x, y))
+
+    if len(ring_pts_2d) < CYL_MIN_SEGMENTS:
+            return []
+
+    # Fit a rotated ellipse to the ring vertices.
+    # For CSG cutters, the ellipse can be large (radius ~200 HU), making
+    # A, C very small and the discriminant B²-4AC tiny. Use a relative
+    # threshold instead of the absolute -1e-9 used by _fit_rotated_ellipse.
+    fit = _fit_rotated_ellipse(ring_pts_2d,
+                               tol_frac=CYL_RADIUS_TOL_FRAC * 2.5,
+                               tol_abs=CYL_RADIUS_TOL_ABS * 2.0)
+    if fit is None:
+            # Retry with looser discriminant threshold for large ellipses
+        fit = _fit_rotated_ellipse(ring_pts_2d,
+                                   tol_frac=CYL_RADIUS_TOL_FRAC * 2.5,
+                                   tol_abs=CYL_RADIUS_TOL_ABS * 2.0,
+                                   disc_rel_tol=1e-6)
+    if fit is None:
+            return []
+    e_cx, e_cy, e_a, e_b, e_phi, _ = fit
+
+    # The ring vertices are on the actual ellipse, so no cos(pi/N) correction needed.
+    N = len(planes_for_intersection)
+
+    # Canonical: radius = max(a, b), scale = (a/r, b/r)
+    # When phi ≈ ±90° (within 5°), the major axis (a) is along Y, not X.
+    # We swap the scale components so they match the world axes, and zero the angle.
+    # For other angles (e.g., 30°), we keep the angle — the scale stays (a/r, b/r).
+    # Normalize phi to [-90, 90] first (ellipse has 180° symmetry)
+    phi_normalized = e_phi
+    while phi_normalized > math.pi / 2: phi_normalized -= math.pi
+    while phi_normalized < -math.pi / 2: phi_normalized += math.pi
+    r_canonical = max(e_a, e_b)
+    if abs(abs(phi_normalized) - math.pi / 2) < math.radians(5):
+        # Major axis is along Y (phi ≈ ±90°)
+        s_perp_0 = e_b / max(e_a, e_b)  # minor / max
+        s_perp_1 = e_a / max(e_a, e_b)  # major / max
+        e_phi = 0.0  # absorbed into scale swap
+    else:
+        s_perp_0 = e_a / max(e_a, e_b)
+        s_perp_1 = e_b / max(e_a, e_b)
+
+    # Reject if the scale is essentially 1 (within 2%)
+    if abs(s_perp_0 - 1.0) < 0.02 and abs(s_perp_1 - 1.0) < 0.02:
+        return []
+    if min(s_perp_0, s_perp_1) < 0.1:
+        return []
+
+    # Build world-order scale tuple
+    scale_tuple = _cylinder_make_scale_tuple(s_perp_0, s_perp_1, 1.0, cap_axis_idx)
+
+    # Use the ellipse fit's center (e_cx, e_cy) as the emit center
+    emit_center = [0.0, 0.0, 0.0]
+    emit_center[perp_axes[0]] = e_cx
+    emit_center[perp_axes[1]] = e_cy
+    emit_center[cap_axis_idx] = z_lo
+
+    # If the ellipse is rotated, encode the rotation.
+    # Normalize phi to the smallest equivalent angle:
+    # - For an N-segment polygon, rotation by 360/N° is a symmetry.
+    #   We normalize to [0, 360/N) by subtracting multiples of 360/N.
+    # - This avoids the ConvexHull path producing different triangulation
+    #   for equivalent rotations (e.g., -150° vs 30° for N=12).
+    angle_tuple = None
+    if abs(e_phi) > math.radians(1.0):
+        phi_deg = math.degrees(e_phi)
+        # Normalize to [0, 360)
+        phi_deg = phi_deg % 360.0
+        if phi_deg > 180: phi_deg -= 360.0
+        # Suppress ±180° (no-op for symmetric ellipses)
+        if abs(abs(phi_deg) - 180.0) > 1.0:
+            if cap_axis_idx == 2:
+                angle_tuple = (0.0, 0.0, phi_deg)
+            elif cap_axis_idx == 0:
+                angle_tuple = (phi_deg, 0.0, 0.0)
+            else:
+                angle_tuple = (0.0, phi_deg, 0.0)
+
+    return [CylinderCutter(
+        center=tuple(float(c) for c in emit_center),
+        radius=float(r_canonical),
+        height=float(height),
+        segments=N,
+        axis='xyz'[cap_axis_idx],
+        material="tools/toolsnodraw",
+        angle=angle_tuple,
+        scale=scale_tuple,
+    )]

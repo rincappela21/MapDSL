@@ -1,0 +1,9 @@
+// Test: shear as a top-level transform
+mapversion = "1"
+grid = "1"
+
+brush "b" {
+    box((-128 -128 0) (128 128 128))
+    mat = "dev/dev_measurewall01a"
+}
+shear(ref("b"), 0.5, 0, 0)

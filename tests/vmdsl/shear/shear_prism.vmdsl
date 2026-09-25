@@ -1,0 +1,7 @@
+// Test: sheared prism
+mapversion = "1"
+grid = "1"
+
+brush "p" {
+    prism([(0 0), (128 0), (128 128), (0 128)], 256, "z", "dev/dev_measurewall01a", shear=(0.3 0 0))
+}

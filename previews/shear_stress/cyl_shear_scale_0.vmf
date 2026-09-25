@@ -1,0 +1,191 @@
+versioninfo
+{
+	"editorversion" "400"
+	"editorbuild" "9200"
+	"mapversion" "1"
+	"formatversion" "100"
+	"prefab" "0"
+}
+
+visgroups
+{
+}
+
+viewsettings
+{
+	"bSnapToGrid" "1"
+	"bShowGrid" "1"
+	"nGridSpacing" "1"
+	"bShow3DGrid" "0"
+}
+
+	world
+	{
+		"id" "1"
+		"mapversion" "1"
+		"classname" "worldspawn"
+		solid
+		{
+			"id" "1"
+			side
+			{
+				"id" "1"
+				"plane" "(161.856 100.949 -9.51354) (161.856 100.949 455.894) (160.29 165.181 457.169)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[0 1 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "2"
+				"plane" "(160.29 165.181 -8.23896) (160.29 165.181 457.169) (150.072 219.451 460.651)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[0 1 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "3"
+				"plane" "(150.072 219.451 -4.75677) (150.072 219.451 460.651) (133.94 249.216 465.408)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[0 1 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "4"
+				"plane" "(133.94 249.216 0) (133.94 249.216 465.408) (116.216 246.502 470.165)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[1 0 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "5"
+				"plane" "(116.216 246.502 4.75677) (116.216 246.502 470.165) (101.65 212.035 473.647)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[0 1 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "6"
+				"plane" "(101.65 212.035 8.23896) (101.65 212.035 473.647) (94.144 155.051 474.922)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[0 1 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "7"
+				"plane" "(94.144 155.051 9.51354) (94.144 155.051 474.922) (95.7101 90.8188 473.647)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[0 1 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "8"
+				"plane" "(95.7101 90.8188 8.23896) (95.7101 90.8188 473.647) (105.928 36.5493 470.165)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[0 1 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "9"
+				"plane" "(105.928 36.5493 4.75677) (105.928 36.5493 470.165) (122.06 6.784 465.408)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[0 1 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "10"
+				"plane" "(122.06 6.784 3.99325e-15) (122.06 6.784 465.408) (139.784 9.49839 460.651)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[1 0 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "11"
+				"plane" "(139.784 9.49839 -4.75677) (139.784 9.49839 460.651) (154.35 43.9652 457.169)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[0 1 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "12"
+				"plane" "(154.35 43.9652 -8.23896) (154.35 43.9652 457.169) (161.856 100.949 455.894)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[0 1 0 0] 0.25"
+				"vaxis" "[0 0 1 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "13"
+				"plane" "(161.856 100.949 -9.51354) (133.94 249.216 0) (94.144 155.051 9.51354)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[1 0 0 0] 0.25"
+				"vaxis" "[0 1 0 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			side
+			{
+				"id" "14"
+				"plane" "(161.856 100.949 455.894) (94.144 155.051 474.922) (133.94 249.216 465.408)"
+				"material" "dev/dev_measurewall01a"
+				"uaxis" "[1 0 0 0] 0.25"
+				"vaxis" "[0 1 0 0] 0.25"
+				"rotation" "0"
+				"lightmapscale" "16"
+				"smoothing_groups" "0"
+			}
+			editor
+			{
+				"color" "0 160 249"
+				"visgroupshown" "1"
+				"visgroupautoshown" "1"
+			}
+		}
+	}

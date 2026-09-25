@@ -182,7 +182,7 @@ class Parser:
                         and t.value in ('stairs', 'hollow', 'arch', 'revolve',
                                          'subtract', 'intersect', 'union', 'hull',
                                          'array',
-                                         'mirror', 'translate', 'rotate', 'scale',
+                                         'mirror', 'translate', 'rotate', 'scale', 'shear',
                                          'clip', 'prism', 'bevel_brush', 'chamfer')
                         and self.peek(1).type == TokenType.LPAREN):
                     # BUG-ME-006: support optional `as <name>` syntax so
@@ -399,7 +399,7 @@ class Parser:
             'player_spawn', 'prop', 'ladder', 'trigger_multiple', 'trigger_once',
             'trigger_teleport', 'trigger_push',
             'skybox', 'let', 'stairs', 'hollow', 'arch', 'revolve', 'clip', 'prism', 'bevel_brush', 'chamfer',
-            'subtract', 'intersect', 'union', 'hull', 'array', 'mirror', 'translate', 'rotate', 'scale',
+            'subtract', 'intersect', 'union', 'hull', 'array', 'mirror', 'translate', 'rotate', 'scale', 'shear',
             'include', 'prefab', 'instance', 'preset',
             'visgroup', 'preview',
         }
@@ -673,7 +673,7 @@ class Parser:
                 'stairs', 'hollow',
                 'arch', 'revolve',
                 'subtract', 'intersect', 'union', 'hull',
-                'array', 'mirror', 'translate', 'rotate', 'scale',
+                'array', 'mirror', 'translate', 'rotate', 'scale', 'shear',
                 'clip',
             )
             if t.type == TokenType.IDENT and t.value in _MULTI_BRUSH_HELPERS and self.peek(1).type == TokenType.LPAREN:
@@ -750,6 +750,13 @@ class Parser:
             resolved_args = [self._resolve_ref(a) for a in args]
             fn = brush_helpers.HELPERS[helper_name]
             result = fn(*resolved_args, **kwargs)
+            # Handle concave prism returning list[Brush] instead of list[Side]
+            if isinstance(result, list) and result and isinstance(result[0], Brush):
+                # Flatten all brush sides into a single list
+                all_sides = []
+                for b in result:
+                    all_sides.extend(b.sides)
+                return all_sides
             return result
 
         args = self._parse_helper_args()
@@ -938,7 +945,7 @@ class Parser:
                     ref_name = self.expect(TokenType.STRING).value
                     self.expect(TokenType.RPAREN)
                     args.append(_BrushRef(ref_name))
-                elif val in ('angle', 'material', 'scale'):
+                elif val in ('angle', 'material', 'scale', 'shear'):
                     # Kwarg: consume the name, '=', and the value
                     self.advance()  # consume the kwarg name
                     if self.peek().type == TokenType.EQUALS:
@@ -950,9 +957,14 @@ class Parser:
                         # but we're at NUMBER, so this might be a single-number kwarg
                         kwargs[val] = float(self.advance().value)
                     elif self.peek().type == TokenType.LPAREN:
-                        # Parse as coord tuple: (rx ry rz)
-                        coord = self._parse_coord_with_arith()
-                        kwargs[val] = coord
+                        if val == 'shear':
+                            # shear can have 3 or 6 elements — use the tuple parser
+                            # which returns ALL numbers (not just the first 3)
+                            kwargs[val] = self._parse_tuple_with_arith()
+                        else:
+                            # angle, scale: always 3-element → use Coord parser
+                            coord = self._parse_coord_with_arith()
+                            kwargs[val] = coord
                     elif self.peek().type == TokenType.STRING:
                         kwargs[val] = self.advance().value
                     elif self.peek().type == TokenType.IDENT:
@@ -1159,6 +1171,48 @@ class Parser:
         self.expect(TokenType.RPAREN)
         return Coord(parts[0], parts[1], parts[2])
 
+    def _parse_tuple_with_arith(self) -> tuple:
+        """Parse a tuple of arbitrary length that may contain $var arithmetic.
+
+        Unlike _parse_coord_with_arith (which always returns a 3-element Coord),
+        this returns ALL parsed numbers as a tuple. Used for shear=(sxy sxz syx syz szx szy)
+        which needs 6 elements.
+        """
+        self.expect(TokenType.LPAREN)
+        parts = []
+        while self.peek().type != TokenType.RPAREN and self.peek().type != TokenType.EOF:
+            t = self.peek()
+            if t.type == TokenType.NUMBER:
+                parts.append(float(self.advance().value))
+            elif t.type == TokenType.IDENT and t.value.startswith('$'):
+                self.advance()
+                var_val = self._resolve_var_ref(t.value)
+                if var_val is None:
+                    self.record_error(
+                        class_name="undefined_variable",
+                        message=f"variable {t.value!r} is not defined — "
+                                "declare it with `let` before using it",
+                    )
+                    val = 0.0
+                elif isinstance(var_val, (int, float)):
+                    val = float(var_val)
+                else:
+                    self.record_error(
+                        class_name="variable_not_numeric",
+                        message=f"variable {t.value!r} = {var_val!r} cannot be used as a coordinate component",
+                    )
+                    val = 0.0
+                val = self._try_arith(val)
+                parts.append(val)
+            elif t.type == TokenType.IDENT and t.value in ('+', '-'):
+                sign = self.advance().value
+                num = self.expect(TokenType.NUMBER)
+                parts.append(float(sign + num.value))
+            else:
+                break
+        self.expect(TokenType.RPAREN)
+        return tuple(parts)
+
     def _parse_brush_ref_list(self) -> list:
         """Parse [ref("name1"), ref("name2"), ...] — a list of brush refs."""
         self.expect(TokenType.LBRACKET)
@@ -1304,7 +1358,7 @@ class Parser:
                 keep_cutters = third.lower() in ('false', '0', 'no', 'keep')
 
         if helper_name in ('subtract', 'intersect', 'hull', 'union',
-                            'mirror', 'translate', 'rotate', 'scale', 'clip', 'bevel_brush'):
+                            'mirror', 'translate', 'rotate', 'scale', 'shear', 'clip', 'bevel_brush'):
             for i, arg in enumerate(args):
                 if isinstance(arg, _BrushRef):
                     # First arg to subtract is always consumed (it's the brush being carved)

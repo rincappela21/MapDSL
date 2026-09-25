@@ -1,0 +1,7 @@
+// Stress test: cylinder with shear + scale
+mapversion = "1"
+grid = "1"
+
+brush "c" {
+    cylinder((128 128 0) 64 256 12 "z" "dev/dev_measurewall01a" scale=(1.649 0.693 1.213) shear=(-0.022 -0.689 0.417))
+}

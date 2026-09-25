@@ -1,0 +1,9 @@
+// Stress test: shear as top-level transform on cyl
+mapversion = "1"
+grid = "1"
+
+brush "src" {
+    cylinder((128 128 0) 64 256 12 "z" "dev/dev_measurewall01a")
+    mat = "dev/dev_measurewall01a"
+}
+shear(ref("src"), -0.215, 0.197, 0.231, 0.283, 0.162, -0.013)

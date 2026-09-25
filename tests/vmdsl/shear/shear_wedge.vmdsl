@@ -1,0 +1,7 @@
+// Test: sheared wedge (slanted ramp)
+mapversion = "1"
+grid = "1"
+
+brush "w" {
+    wedge((-128 -128 0) (128 128 128), "n", "dev/dev_measurewall01a", shear=(0.3 0 0))
+}

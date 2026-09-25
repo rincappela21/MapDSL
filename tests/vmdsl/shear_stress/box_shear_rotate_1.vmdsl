@@ -1,0 +1,7 @@
+// Stress test: box with shear + rotate
+mapversion = "1"
+grid = "1"
+
+brush "b" {
+    box((-128 -128 0) (128 128 128), "dev/dev_measurewall01a", shear=(-0.232 -0.289 0.443 0.376 -0.185 0.155), angle=(-9.39 37.31 -3.7))
+}

@@ -1,0 +1,7 @@
+// Test: elliptical cylinder scaled 2x in X, axis=z
+mapversion = "1"
+grid = "1"
+
+brush "c" {
+    cylinder((128 128 0), 64, 256, 12, "z", "dev/dev_measurewall01a", scale=(2 1 1))
+}

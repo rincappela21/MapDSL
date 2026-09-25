@@ -35,6 +35,7 @@ class PrismRec:
     height: float
     axis: str                # "x" | "y" | "z"
     material: str
+    shear: tuple = None      # (sxy, sxz, syx, syz, szx, szy) or None
 
 
 @dataclass
@@ -68,6 +69,8 @@ def _get_deps():
             '_dominant_material': v2m._dominant_material,
             '_NON_HELPER_MATERIALS': v2m._NON_HELPER_MATERIALS,
             '_faces_adjacent_to_gap': v2m._faces_adjacent_to_gap,
+            '_side_normal_robust': v2m._side_normal_robust,
+            '_np_pt': v2m._np_pt,
         }
     return _deps
 
@@ -296,8 +299,177 @@ def recognize_prism(solid) -> Optional[PrismRec]:
 
 
 # ============================================================================
-# Prism cutter recognizer (Phase 7e)
+# Sheared prism recognizer (Z-shift shear via cap normal)
 # ============================================================================
+
+def recognize_prism_sheared(solid) -> Optional[PrismRec]:
+    """Recognize a sheared prism.
+
+    For Z-shift shear (szx, szy with axis=z): the caps tilt, and the
+    cap normal becomes (-szx, -szy, 1) / norm.
+    Recovery: szx = -n_x/n_z, szy = -n_y/n_z.
+
+    The bottom profile is the same as the original (shear only shifts Z
+    by X/Y), so we can recover the profile from the bottom cap vertices.
+    """
+    import math
+    import numpy as np
+
+    deps = _get_deps()
+    _side_normal_robust = deps['_side_normal_robust']
+    _axis_of_normal = deps['_axis_of_normal']
+    _np_pt = deps['_np_pt']
+    _dominant_material = deps['_dominant_material']
+    _group_sides_into_faces = deps.get('_group_sides_into_faces', None)
+
+    # Group sides into faces
+    if _group_sides_into_faces is not None:
+        faces = _group_sides_into_faces(solid.sides)
+    else:
+        # Fallback: each side is its own face
+        faces = []
+        for side in solid.sides:
+            n = _side_normal_robust(side)
+            if n is None:
+                continue
+            from collections import namedtuple
+            Face = namedtuple('Face', ['normal', 'points'])
+            faces.append(Face(normal=n, points=(side.p1, side.p2, side.p3)))
+
+    if len(faces) < 5:
+        return None
+
+    # Find the cap faces — they should be nearly parallel but NOT axis-aligned
+    # (tilted by the shear). In a sheared prism, the caps have normals that
+    # are NOT axis-aligned.
+    cap_candidates = []
+    for i, f in enumerate(faces):
+        n = f.normal
+        nl = math.sqrt(n[0]**2 + n[1]**2 + n[2]**2)
+        if nl < 1e-9:
+            continue
+        n_unit = (n[0]/nl, n[1]/nl, n[2]/nl)
+        ax = _axis_of_normal(n_unit)
+        if ax is not None:
+            continue  # axis-aligned — not a sheared cap
+        # Check if this face has a significant Z component (could be a tilted cap)
+        if abs(n_unit[2]) > 0.5:
+            cap_candidates.append((i, n_unit, f))
+
+    if len(cap_candidates) < 2:
+        return None
+
+    # Find two cap faces that are nearly antiparallel (opposite normals)
+    best_pair = None
+    best_dot = 1.0
+    for i in range(len(cap_candidates)):
+        for j in range(i + 1, len(cap_candidates)):
+            n1 = cap_candidates[i][1]
+            n2 = cap_candidates[j][1]
+            dot = n1[0]*n2[0] + n1[1]*n2[1] + n1[2]*n2[2]
+            if abs(dot + 1.0) < best_dot:  # closest to -1 (antiparallel)
+                best_dot = abs(dot + 1.0)
+                best_pair = (cap_candidates[i], cap_candidates[j])
+
+    if best_pair is None or best_dot > 0.1:
+        return None  # no antiparallel cap pair
+
+    cap1 = best_pair[0]
+    cap2 = best_pair[1]
+    n1 = cap1[1]  # unit normal
+
+    # Determine which axis this prism is along (the axis with the largest
+    # |normal component| among the cap normals)
+    abs_n = [abs(n1[i]) for i in range(3)]
+    axis_idx = abs_n.index(max(abs_n))
+    axis_name = "xyz"[axis_idx]
+    perp_axes = [i for i in range(3) if i != axis_idx]
+
+    # The shear parameters are: szx = -n_x/n_z, szy = -n_y/n_z
+    # (for axis=z). For other axes, the formula is analogous.
+    n_axis = n1[axis_idx]
+    if abs(n_axis) < 0.01:
+        return None
+    sz_axis_0 = -n1[perp_axes[0]] / n_axis
+    sz_axis_1 = -n1[perp_axes[1]] / n_axis
+
+    # Snap near-zero
+    if abs(sz_axis_0) < 0.001:
+        sz_axis_0 = 0.0
+    if abs(sz_axis_1) < 0.001:
+        sz_axis_1 = 0.0
+
+    if abs(sz_axis_0) < 0.01 and abs(sz_axis_1) < 0.01:
+        return None  # not sheared
+
+    if abs(sz_axis_0) > 2.0 or abs(sz_axis_1) > 2.0:
+        return None  # extreme values
+
+    # Recover the bottom profile by inverse-shearing the bottom cap vertices.
+    # The bottom cap is the one with the lower axis-coordinate.
+    cap1_pts = list(cap1[2].points)
+    cap2_pts = list(cap2[2].points)
+    cap1_axis_vals = [float(p[axis_idx]) for p in cap1_pts]
+    cap2_axis_vals = [float(p[axis_idx]) for p in cap2_pts]
+    cap1_avg = sum(cap1_axis_vals) / len(cap1_axis_vals)
+    cap2_avg = sum(cap2_axis_vals) / len(cap2_axis_vals)
+    if cap1_avg < cap2_avg:
+        bottom_pts = cap1_pts
+    else:
+        bottom_pts = cap2_pts
+        n1 = cap2[1]
+        n_axis = n1[axis_idx]
+        sz_axis_0 = -n1[perp_axes[0]] / n_axis
+        sz_axis_1 = -n1[perp_axes[1]] / n_axis
+
+    # Compute height (along the axis direction, accounting for tilt)
+    z_vals = [float(p[axis_idx]) for p in cap1_pts + cap2_pts]
+    height = max(z_vals) - min(z_vals)
+    if height < 1.0:
+        return None
+
+    # Recover bottom profile (inverse-shear the bottom vertices)
+    # For Z-shift shear: z' = z + szx*x + szy*y
+    # To recover the original (unsheared) bottom profile, we just take the
+    # (perp_0, perp_1) coordinates — they are NOT affected by Z-shift shear.
+    profile = []
+    for p in bottom_pts:
+        x = float(p[perp_axes[0]])
+        y = float(p[perp_axes[1]])
+        profile.append((x, y))
+
+    # Deduplicate profile points (preserve order)
+    seen = set()
+    unique_profile = []
+    for pt in profile:
+        key = (round(pt[0], 2), round(pt[1], 2))
+        if key not in seen:
+            seen.add(key)
+            unique_profile.append(pt)
+    if len(unique_profile) < 3:
+        return None
+
+    # Build shear tuple (6-element form)
+    shear_world = [0.0] * 6
+    if axis_idx == 2:  # axis=z: szx=index 4, szy=index 5
+        shear_world[4] = round(sz_axis_0, 3)  # szx
+        shear_world[5] = round(sz_axis_1, 3)  # szy
+    elif axis_idx == 0:  # axis=x: sxz=index 1, syz=index 3
+        shear_world[1] = round(sz_axis_0, 3)  # sxz
+        shear_world[3] = round(sz_axis_1, 3)  # syz
+    else:  # axis=y: sxz=index 1, szx=index 4
+        shear_world[1] = round(sz_axis_0, 3)  # sxz (shift x by z)
+        shear_world[4] = round(sz_axis_1, 3)  # szx (shift z by x)
+
+    mat = _dominant_material(solid.sides)
+
+    return PrismRec(
+        profile=unique_profile,
+        height=height,
+        axis=axis_name,
+        material=mat,
+        shear=tuple(shear_world),
+    )
 
 def _try_prism_cutter(faces: list, gap_min: tuple, gap_max: tuple,
                       fragments: list = None,

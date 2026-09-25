@@ -1,0 +1,7 @@
+// Stress test: prism with random shear
+mapversion = "1"
+grid = "1"
+
+brush "p" {
+    prism([(0 0), (128 0), (64 128), (-64 128)] 256 "z" "dev/dev_measurewall01a" shear=(0.481 -0.625 -0.493))
+}

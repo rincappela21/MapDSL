@@ -67,15 +67,18 @@ def make_box_sides(x1, y1, z1, x2, y2, z2, material="concrete/concretefloor023a"
 # ─── Box ──────────────────────────────────────────────────────────────────────
 
 def box(min_coord: Coord, max_coord: Coord, material="concrete/concretefloor023a",
-        angle: tuple = None, scale: tuple = None) -> list[Side]:
-    """Create a 6-sided box, optionally rotated and/or scaled.
+        angle: tuple = None, scale: tuple = None, shear: tuple = None) -> list[Side]:
+    """Create a 6-sided box, optionally rotated, scaled, and/or sheared.
 
     Usage:
         box((-256 -256 0), (256 256 192))                               # axis-aligned
         box((-256 -256 0), (256 256 192), "dev/wall", angle=(0 0 45)) # 45° around Z
         box((-256 -256 0), (256 256 192), scale=(2 1 1))               # 2x X, 1x Y, 1x Z
+        box((-256 -256 0), (256 256 192), shear=(0.5 0 0))             # shear X by Y
+        box((-256 -256 0), (256 256 192), shear=(0.5 0 0.3 0 0 0))    # full 6-param shear
     """
-    if (angle is None or angle == (0, 0, 0) or angle == (0.0, 0.0, 0.0)) and scale is None:
+    no_angle = angle is None or angle == (0, 0, 0) or angle == (0.0, 0.0, 0.0)
+    if no_angle and scale is None and shear is None:
         # Axis-aligned — use fast path
         return make_box_sides(
             min_coord.x, min_coord.y, min_coord.z,
@@ -83,20 +86,46 @@ def box(min_coord: Coord, max_coord: Coord, material="concrete/concretefloor023a
             material,
         )
 
-    # Build axis-aligned sides first, then apply scale and/or rotation
+    # Build axis-aligned sides first, then apply transforms in order:
+    # scale → shear → rotation
     sides = make_box_sides(
         min_coord.x, min_coord.y, min_coord.z,
         max_coord.x, max_coord.y, max_coord.z,
         material,
     )
 
-    # Apply scale first (in local frame, before rotation)
+    # Apply scale first (in local frame, before shear and rotation)
     if scale is not None:
+        # Box's geometric center (from side vertices) IS the box center
+        # (the 8 corner vertices are symmetric around the center), so the
+        # default center=None is correct.
         sides = _apply_scale_to_sides(sides, scale)
 
-    # Then apply rotation
-    if angle is not None and angle != (0, 0, 0) and angle != (0.0, 0.0, 0.0):
-        sides = _apply_rotation_to_sides(sides, angle)
+    # Apply shear (after scale, before rotation)
+    if shear is not None:
+        # Box's geometric center (from side vertices) IS the box center
+        # (the 8 corner vertices are symmetric around the center), so the
+        # default center=None is correct.
+        # Explicitly compute the box center from min/max for accuracy
+        # (the side-vertex centroid is biased by asymmetric triangle vertices).
+        box_center = (
+            (min_coord.x + max_coord.x) / 2,
+            (min_coord.y + max_coord.y) / 2,
+            (min_coord.z + max_coord.z) / 2,
+        )
+        sides = _apply_shear_to_sides(sides, shear, center=box_center)
+    else:
+        box_center = None
+
+    # Then apply rotation — use the SAME center as shear (box center) to
+    # ensure the combined transform is truly R @ S around one center.
+    # Without this, rotation uses the post-shear geometric center (which
+    # is shifted by the shear), breaking the R @ S decomposition.
+    if not no_angle:
+        if box_center is not None:
+            sides = _apply_rotation_to_sides(sides, angle, center=box_center)
+        else:
+            sides = _apply_rotation_to_sides(sides, angle)
 
     return sides
 
@@ -326,11 +355,109 @@ def _apply_scale_to_sides(sides: list, scale: tuple, center=None) -> list[Side]:
     return new_sides
 
 
+def _apply_shear_to_sides(sides: list, shear: tuple, center=None) -> list[Side]:
+    """Apply shear to a list of Side objects around a center.
+
+    Shear is specified as a 6-tuple (sxy, sxz, syx, syz, szx, szy) where:
+      sxy = shift X by Y (x' = x + sxy*y)
+      sxz = shift X by Z (x' = x + sxz*z)
+      syx = shift Y by X (y' = y + syx*x)
+      syz = shift Y by Z (y' = y + syz*z)
+      szx = shift Z by X (z' = z + szx*x)
+      szy = shift Z by Y (z' = z + szy*y)
+
+    The shear is applied relative to a center point: each vertex is
+    translated so the center is at origin, sheared, then translated back.
+
+    If center is None, uses the geometric center of the sides.
+
+    Also accepts a 3-tuple (sxy, syx, szx) for the common case of
+    in-plane shears only (no Z-dependent shifts).
+    """
+    if shear is None:
+        return sides
+
+    # Parse shear
+    if hasattr(shear, 'x'):
+        # Coord object — but Coord only has x,y,z. Use them as (sxy, syx, szx)
+        # for the 3-parameter shorthand.
+        sxy, syx, szx = float(shear.x), float(shear.y), float(shear.z)
+        sxz = syz = szy = 0.0
+    elif isinstance(shear, (tuple, list)):
+        if len(shear) == 6:
+            sxy, sxz, syx, syz, szx, szy = (float(s) for s in shear)
+        elif len(shear) == 3:
+            # Shorthand: (sxy, syx, szx) — in-plane shears only
+            sxy, syx, szx = (float(s) for s in shear)
+            sxz = syz = szy = 0.0
+        elif len(shear) == 1:
+            # Single value: uniform shear in XY plane (sxy=syx=val)
+            sxy = syx = float(shear[0])
+            sxz = syz = szx = szy = 0.0
+        else:
+            return sides
+    else:
+        return sides
+
+    if sxy == 0.0 and sxz == 0.0 and syx == 0.0 and syz == 0.0 and szx == 0.0 and szy == 0.0:
+        return sides
+
+    # Collect all vertices to compute center
+    pts = []
+    for s in sides:
+        pts.append((s.plane.p1.x, s.plane.p1.y, s.plane.p1.z))
+        pts.append((s.plane.p2.x, s.plane.p2.y, s.plane.p2.z))
+        pts.append((s.plane.p3.x, s.plane.p3.y, s.plane.p3.z))
+    if not pts:
+        return sides
+
+    if center is None:
+        n = len(pts)
+        center = (
+            sum(p[0] for p in pts) / n,
+            sum(p[1] for p in pts) / n,
+            sum(p[2] for p in pts) / n,
+        )
+    cx, cy, cz = center
+
+    mat = sides[0].material if sides and hasattr(sides[0], 'material') else "concrete/concretefloor023a"
+
+    # Shear each vertex relative to center
+    sheared_pts = []
+    for x, y, z in pts:
+        # Translate to origin
+        dx = x - cx
+        dy = y - cy
+        dz = z - cz
+        # Apply shear
+        new_dx = dx + sxy * dy + sxz * dz
+        new_dy = dy + syx * dx + syz * dz
+        new_dz = dz + szx * dx + szy * dy
+        # Translate back
+        sheared_pts.append((cx + new_dx, cy + new_dy, cz + new_dz))
+
+    # Rebuild sides from sheared points
+    new_sides = []
+    for i, s in enumerate(sides):
+        p1 = sheared_pts[i * 3]
+        p2 = sheared_pts[i * 3 + 1]
+        p3 = sheared_pts[i * 3 + 2]
+        new_sides.append(Side(
+            plane=Plane(
+                Coord(p1[0], p1[1], p1[2]),
+                Coord(p2[0], p2[1], p2[2]),
+                Coord(p3[0], p3[1], p3[2]),
+            ),
+            material=mat,
+        ))
+    return new_sides
+
+
 # ─── Wedge / Ramp ────────────────────────────────────────────────────────────
 
 def wedge(min_coord: Coord, max_coord: Coord, direction: str = "n",
           material="concrete/concretefloor023a",
-          angle: tuple = None) -> list[Side]:
+          angle: tuple = None, shear: tuple = None) -> list[Side]:
     """Create a 5-sided wedge (ramp).
 
     direction: which way the ramp slopes UP toward.
@@ -408,19 +535,31 @@ def wedge(min_coord: Coord, max_coord: Coord, direction: str = "n",
     else:
         raise ValueError(f"unknown wedge direction: {direction}")
 
+    # Apply shear (before rotation)
+    if shear is not None:
+        wedge_center = (
+            (min_coord.x + max_coord.x) / 2,
+            (min_coord.y + max_coord.y) / 2,
+            (min_coord.z + max_coord.z) / 2,
+        )
+        sides = _apply_shear_to_sides(sides, shear, center=wedge_center)
+
+    return _apply_rotation_to_sides(sides, angle)
+
 
 # ─── Cylinder ────────────────────────────────────────────────────────────────
-    return _apply_rotation_to_sides(sides, angle)
 
 def cylinder(center: Coord, radius: float, height: float, segments: int = 8,
              axis: str = "z", material="concrete/concretefloor023a",
-             angle: tuple = None, scale: tuple = None) -> list[Side]:
-    """Create an N-sided cylinder along the given axis, optionally rotated.
+             angle: tuple = None, scale: tuple = None, shear: tuple = None) -> list[Side]:
+    """Create an N-sided cylinder along the given axis, optionally rotated/scaled/sheared.
 
     axis: 'x', 'y', or 'z' (default 'z' = vertical cylinder).
     angle: optional (rx, ry, rz) in degrees. When provided, the cylinder
           is rotated around its CENTER (not world origin) by the given
           Euler angles. Rotation order is ZYX (Rz @ Ry @ Rx).
+    scale: optional (sx, sy, sz) per-axis scale (for elliptical cylinders).
+    shear: optional (sxy, sxz, syx, syz, szx, szy) shear transform.
     """
     # Build the cylinder along the given axis, centered at origin
     # (we'll translate after rotation if angle is provided)
@@ -467,7 +606,14 @@ def cylinder(center: Coord, radius: float, height: float, segments: int = 8,
 
         # Apply scale (in local frame, before rotation)
         if scale is not None:
-            sides = _apply_scale_to_sides(sides, scale)
+            # Scale around the cylinder center (cx, cy, cz), NOT the geometric
+            # center of the side vertices — the latter is biased by cap triangle
+            # vertices which are not symmetric around the axis.
+            sides = _apply_scale_to_sides(sides, scale, center=(cx, cy, cz))
+
+        # Apply shear (after scale, before rotation)
+        if shear is not None:
+            sides = _apply_shear_to_sides(sides, shear, center=(cx, cy, cz))
 
         return sides
 
@@ -510,6 +656,62 @@ def cylinder(center: Coord, radius: float, height: float, segments: int = 8,
         all_pts.append([0, 0, 0])
         all_pts.append([0, height, 0])
 
+    # Apply scale to local-frame vertices (before rotation, around origin).
+    # Scale is applied per-axis in the local cylinder frame:
+    #   axis=z → scale (sx, sy, sz) applies to (x, y, z) of the local frame
+    #   axis=x → scale applies to (y, z, x) (i.e. the two cross-section axes first)
+    #   axis=y → scale applies to (x, z, y)
+    # To keep semantics consistent with the axis-aligned path, the scale
+    # tuple is interpreted in WORLD order (sx, sy, sz), and we apply it
+    # to the local frame's (x, y, z) — which is the same as world for axis=z,
+    # but for axis=x the cylinder is built along x so the local y/z become
+    # world y/z and scale is naturally applied per world axis.
+    if scale is not None:
+        if hasattr(scale, 'x'):
+            sx, sy, sz = float(scale.x), float(scale.y), float(scale.z)
+        elif isinstance(scale, (tuple, list)):
+            sx, sy, sz = float(scale[0]), float(scale[1]), float(scale[2])
+        else:
+            sx = sy = sz = float(scale)
+        scaled_pts = []
+        for pt in all_pts:
+            scaled_pts.append([pt[0] * sx, pt[1] * sy, pt[2] * sz])
+        all_pts = scaled_pts
+
+    # Apply shear to local-frame vertices (before rotation, around origin).
+    # Same center reasoning as scale — the cylinder is built centered at
+    # origin, so shear around (0, 0, height/2) which is the local center.
+    if shear is not None:
+        # Parse shear parameters
+        if hasattr(shear, 'x'):
+            sxy, syx, szx = float(shear.x), float(shear.y), float(shear.z)
+            sxz = syz = szy = 0.0
+        elif isinstance(shear, (tuple, list)):
+            if len(shear) == 6:
+                sxy, sxz, syx, syz, szx, szy = (float(s) for s in shear)
+            elif len(shear) == 3:
+                sxy, syx, szx = (float(s) for s in shear)
+                sxz = syz = szy = 0.0
+            else:
+                sxy = sxz = syx = syz = szx = szy = 0.0
+        else:
+            sxy = sxz = syx = syz = szx = szy = 0.0
+        # Local center is (0, 0, height/2) for axis=z, etc.
+        local_cz = height / 2 if axis == "z" else 0
+        local_cx = height / 2 if axis == "x" else 0
+        local_cy = height / 2 if axis == "y" else 0
+        sheared_pts = []
+        for pt in all_pts:
+            dx = pt[0] - local_cx
+            dy = pt[1] - local_cy
+            dz = pt[2] - local_cz
+            sheared_pts.append([
+                local_cx + dx + sxy * dy + sxz * dz,
+                local_cy + dy + syx * dx + syz * dz,
+                local_cz + dz + szx * dx + szy * dy,
+            ])
+        all_pts = sheared_pts
+
     # Parse angle
     if hasattr(angle, 'x'):
         rx_deg, ry_deg, rz_deg = angle.x, angle.y, angle.z
@@ -551,7 +753,10 @@ def cylinder(center: Coord, radius: float, height: float, segments: int = 8,
             v1[0], v1[1], v1[2],
             material,
         ))
-    return _apply_rotation_to_sides(sides, angle)
+    # NOTE: do NOT call _apply_rotation_to_sides here — the vertices have
+    # already been rotated by R above. Calling it again would double-rotate
+    # the side planes and misalign them from the actual geometry.
+    return sides
 
 
 # ─── Stairs ──────────────────────────────────────────────────────────────────
@@ -853,6 +1058,62 @@ def scale_brush(brush: Brush, factor=None, fy=None, fz=None) -> Brush:
                 Coord(cx + (p.p1.x - cx) * sx, cy + (p.p1.y - cy) * sy, cz + (p.p1.z - cz) * sz),
                 Coord(cx + (p.p2.x - cx) * sx, cy + (p.p2.y - cy) * sy, cz + (p.p2.z - cz) * sz),
                 Coord(cx + (p.p3.x - cx) * sx, cy + (p.p3.y - cy) * sy, cz + (p.p3.z - cz) * sz),
+            ),
+            material=side.material,
+            uaxis=side.uaxis, vaxis=side.vaxis,
+            rotation=side.rotation, lightmapscale=side.lightmapscale,
+            smoothing_groups=side.smoothing_groups,
+        ))
+    return Brush(name=brush.name, sides=new_sides, func=brush.func, grid=brush.grid)
+
+
+def shear_brush(brush: Brush, sxy=0.0, sxz=0.0, syx=0.0, syz=0.0, szx=0.0, szy=0.0) -> Brush:
+    """Shear a brush around its CENTER.
+
+    Can be called as:
+        shear_brush(brush, 0.5, 0, 0)                        # shear X by Y
+        shear_brush(brush, 0.5, 0, 0.3, 0, 0, 0)              # full 6-param
+        shear_brush(brush, sxy=0.5)                           # keyword form
+
+    Parameters (each defaults to 0):
+      sxy = shift X by Y (x' = x + sxy*y)
+      sxz = shift X by Z (x' = x + sxz*z)
+      syx = shift Y by X (y' = y + syx*x)
+      syz = shift Y by Z (y' = y + syz*z)
+      szx = shift Z by X (z' = z + szx*x)
+      szy = shift Z by Y (z' = z + szy*y)
+
+    The brush is sheared relative to its geometric center, not the world origin.
+    """
+    # Compute brush centroid
+    n_pts = 0
+    cx, cy, cz = 0.0, 0.0, 0.0
+    for side in brush.sides:
+        p = side.plane
+        cx += p.p1.x + p.p2.x + p.p3.x
+        cy += p.p1.y + p.p2.y + p.p3.y
+        cz += p.p1.z + p.p2.z + p.p3.z
+        n_pts += 3
+    if n_pts > 0:
+        cx, cy, cz = cx / n_pts, cy / n_pts, cz / n_pts
+
+    sxy, sxz, syx, syz, szx, szy = (float(v) for v in (sxy, sxz, syx, syz, szx, szy))
+
+    new_sides = []
+    for side in brush.sides:
+        p = side.plane
+        def shear_pt(px, py, pz):
+            dx, dy, dz = px - cx, py - cy, pz - cz
+            return Coord(
+                cx + dx + sxy * dy + sxz * dz,
+                cy + dy + syx * dx + syz * dz,
+                cz + dz + szx * dx + szy * dy,
+            )
+        new_sides.append(Side(
+            plane=Plane(
+                shear_pt(p.p1.x, p.p1.y, p.p1.z),
+                shear_pt(p.p2.x, p.p2.y, p.p2.z),
+                shear_pt(p.p3.x, p.p3.y, p.p3.z),
             ),
             material=side.material,
             uaxis=side.uaxis, vaxis=side.vaxis,
@@ -1889,7 +2150,7 @@ def _split_concave_profile(pts_2d: list) -> list:
 
 def prism(profile: list, height: float = 64.0, axis: str = "z",
           material="concrete/concretewall001a",
-          angle: tuple = None) -> list[Side]:
+          angle: tuple = None, shear: tuple = None) -> list[Side]:
     """Extrude a 2D polygon profile along an axis to create a prism.
 
     Args:
@@ -1937,8 +2198,14 @@ def prism(profile: list, height: float = 64.0, axis: str = "z",
                 for i, (a, b) in enumerate(sub_pts):
                     setattr(sub_profile[i], ['x','y','z'][ax_a], a)
                     setattr(sub_profile[i], ['x','y','z'][ax_b], b)
-                sub_sides = prism(sub_profile, height, axis, material)
+                # Pass shear through to the recursive call (sub-prisms are
+                # convex, so they take the normal code path which applies shear).
+                sub_sides = prism(sub_profile, height, axis, material, shear=shear)
                 brushes.append(Brush(sides=sub_sides))
+            # Apply rotation to each brush's sides
+            if angle is not None:
+                for b in brushes:
+                    b.sides = _apply_rotation_to_sides(b.sides, angle)
             return brushes  # Return list[Brush] instead of list[Side]
 
     # Now safe to reverse winding for convex profiles (affects cap triangulation)
@@ -1989,6 +2256,10 @@ def prism(profile: list, height: float = 64.0, axis: str = "z",
         t0 = top_3d[i]
         sides.append(make_side(b0[0],b0[1],b0[2], b1[0],b1[1],b1[2], t1[0],t1[1],t1[2], material))
         sides.append(make_side(b0[0],b0[1],b0[2], t1[0],t1[1],t1[2], t0[0],t0[1],t0[2], material))
+
+    # Apply shear (before rotation)
+    if shear is not None:
+        sides = _apply_shear_to_sides(sides, shear)
 
     return _apply_rotation_to_sides(sides, angle)
 
@@ -2593,6 +2864,7 @@ HELPERS = {
     "array": array_brush,
     "rotate": rotate_brush,
     "scale": scale_brush,
+    "shear": shear_brush,
     "clip": clip_brush,
     "bevel_brush": bevel_brush,
     # CSG operations (return list[Brush])

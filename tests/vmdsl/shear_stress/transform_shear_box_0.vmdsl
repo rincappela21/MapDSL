@@ -1,0 +1,9 @@
+// Stress test: shear as top-level transform on box
+mapversion = "1"
+grid = "1"
+
+brush "src" {
+    box((-128 -128 0) (128 128 128), "dev/dev_measurewall01a")
+    mat = "dev/dev_measurewall01a"
+}
+shear(ref("src"), 0.402, -0.335, -0.498, -0.11, 0.427, 0.285)

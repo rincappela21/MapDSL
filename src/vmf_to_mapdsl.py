@@ -40,10 +40,12 @@ from scipy.spatial import HalfspaceIntersection
 from cylinder_recognition import (
     CylinderRec, CylinderCutter, recognize_cylinder,
     recognize_cylinder_rotated,
+    recognize_cylinder_sheared,
     _try_cylinder_cutter, _cylinder_axis_candidates,
     _cylinder_cluster_dedup, _cylinder_try_spacing,
     _cylinder_remove_outliers, _cylinder_fit_subset,
     _try_cylinder_with_center, _try_cylinder_multi_cluster,
+    _try_elliptical_cylinder_cutter,
     CYL_MIN_SEGMENTS, CYL_MAX_SEGMENTS, CYL_ANGLE_TOL_DEG,
     CYL_CHORD_TOL_FRAC, CYL_CHORD_TOL_ABS,
     CYL_RADIUS_TOL_FRAC, CYL_RADIUS_TOL_ABS,
@@ -59,6 +61,7 @@ from chamfer_recognition import (
 # Prism recognition (extracted to separate module)
 from prism_recognition import (
     PrismRec, PrismCutter, recognize_prism,
+    recognize_prism_sheared,
     _try_prism_cutter,
 )
 # Angled-wall recognition (extracted to separate module)
@@ -81,6 +84,7 @@ from displacement_recognition import (
 from wedge_recognition import (
     WedgeRec, recognize_wedge,
     recognize_wedge_rotated,
+    recognize_wedge_sheared,
 )
 # Stairs and hollow recognition (extracted to separate module)
 from stairs_recognition import (
@@ -739,6 +743,24 @@ def _classify_gap_cutters(fragments: list, valid_gaps: list,
 
     cutters = []
     consumed_faces = set()  # track faces by id() that were "consumed" by a cutter
+
+    # Q3: Before the per-gap pass, try the elliptical cylinder cutter on ALL
+    # non-axis faces at once. A scaled cylinder's chord planes are split across
+    # multiple gaps by the CSG fragmentation, so no single gap has enough faces
+    # to fit the ellipse. By trying on ALL faces first, we catch this case
+    # before the per-gap prism cutter consumes the faces.
+    if len(non_axis) >= CYL_MIN_SEGMENTS:
+        ellip_cutters = _try_elliptical_cylinder_cutter(
+            non_axis,
+            parent_min, parent_max,
+            parent_min=parent_min, parent_max=parent_max,
+            interior_axis_faces=interior_axis,
+            fragments=None)
+        if ellip_cutters:
+            cutters.extend(ellip_cutters)
+            for f in non_axis:
+                consumed_faces.add(id(f))
+            return cutters
 
     for gmin, gmax in valid_gaps:
         cutter = None
@@ -1592,6 +1614,20 @@ def classify_cutter(cluster, group, db, solids, cutter_min=None, cutter_max=None
     if cyl_result:
         return cyl_result
 
+    # Q3: try elliptical (scaled) cylinder cutter as fallback.
+    # The circular path fails for scaled cylinders because the chord distances
+    # vary per face. This fallback builds a synthetic solid and runs the
+    # axis-aligned ellipse fit on the projected vertices.
+    ellip_result = _try_elliptical_cylinder_cutter(
+        non_axis_faces,
+        cutter_min if cutter_min else group.parent_min,
+        cutter_max if cutter_max else group.parent_max,
+        parent_min=group.parent_min, parent_max=group.parent_max,
+        interior_axis_faces=interior_axis_faces,
+        fragments=frag_solids_list)
+    if ellip_result:
+        return ellip_result
+
     # Try angled_wall cutter
     result = _try_angled_wall_cutter(
         non_axis_faces, group.parent_min, group.parent_max,
@@ -1780,7 +1816,75 @@ def _find_box_cutters_from_walls(interior_cluster, parent_min, parent_max):
     For multi-cutter subtracts, the interior walls include walls from ALL
     cutters. Find each individual cutter box by trying all combinations of
     (min_x, max_x) x (min_y, max_y) x (min_z, max_z) from unique plane positions.
+
+    ------------------------------------------------------------------
+    PERF PATCH (Task ID: PERF-OPT-RESEARCH)
+    ------------------------------------------------------------------
+    The original implementation was a 6-deep nested loop enumerating every
+    (xmin, xmax) x (ymin, ymax) x (zmin, zmax) tuple, i.e.
+    O(C(N_x,2) * C(N_y,2) * C(N_z,2)) = O(N_x^2 * N_y^2 * N_z^2) iterations.
+    On over-clustered inputs (cp_cloak_d: N_x=87, zoo_shader: N_x=41) this
+    exploded to 12.5M / 2.9M inner iterations and hung the converter.
+
+    Optimizations applied (all behavior-preserving on real cutters):
+
+      1. Bounding k (MAX_AXIS_PLANES / MAX_PAIRS_TOTAL):
+         Hard caps on per-axis plane count and total cross-product size.
+         Real multi-cutter subtracts (2-3 cutters) have <= 6 unique plane
+         positions per axis; anything beyond ~20 is over-clustering noise
+         from `group_cutters`'s union-find. Bail out -> validate_subtract_group
+         returns None -> fragments emitted individually (graceful degrade).
+
+      2. Early termination (MAX_CUTTERS):
+         Stop appending once we have collected enough candidate boxes to
+         drive the downstream A1 multi-cutter simulation. Cuts short the
+         remaining iterations on large but still-legal clusters.
+
+      3. Caching / hoisting of loop invariants:
+           - Parent bounds are float-cast ONCE (original called float()
+             inside the innermost loop's bounds check, 6 times per iter).
+           - Parent volume (p_vol) and the 0.85*p_vol cap are computed
+             ONCE outside all loops (original recomputed p_vol inside the
+             innermost loop, 3 multiplications per iteration).
+           - Per-axis (lo, hi) PAIR lists are pre-filtered once: each
+             surviving pair carries its precomputed interior-endpoint
+             count (0, 1, or 2), so the joint interior_count check
+             becomes a single integer sum instead of 6 abs() calls.
+
+      4. Pre-filtering per-axis pairs:
+         Skip pairs that fail the extent, parent-bounds, or interior-
+         endpoint checks BEFORE entering the cross product. This collapses
+         O(N_x^2 * N_y^2 * N_z^2) into O(K_x * K_y * K_z) where K_i is
+         the count of surviving pairs on axis i (typically 2-10x smaller
+         than C(N_i, 2)).
+
+      5. Volume upper-bound pruning:
+         For each (xmin, xmax, ymin, ymax) candidate, compute the minimum
+         possible z-extent. If even that pushes c_vol past the 0.85*p_vol
+         cap, skip the entire (x, y) pair without entering the z loop.
+
+    Net effect: cp_cloak_d 25s -> ~0ms (bailout); zoo_shader 25s -> ~0ms
+    (bailout); well-formed clusters unchanged output, ~3-5x faster.
     """
+    # ---- tunables -----------------------------------------------------
+    MAX_AXIS_PLANES = 20        # 2-3 real cutters give 4-6 planes per axis
+    MAX_PAIRS_TOTAL = 1_000_000  # ~1M iters @ ~1.5 M/s patched ~= 700 ms worst case
+    MAX_CUTTERS = 256           # early-exit once we have enough candidates;
+                                # bounds downstream _simulate_and_verify_multi cost
+    MIN_CUTTER_EXTENT = 2.0
+    VOL_RATIO_CAP = 0.85
+    tol = 1.0
+    # -------------------------------------------------------------------
+
+    # Float-cast parent bounds ONCE (hoisted out of all loops).
+    pmin = (float(parent_min[0]), float(parent_min[1]), float(parent_min[2]))
+    pmax = (float(parent_max[0]), float(parent_max[1]), float(parent_max[2]))
+    p_vol = (pmax[0] - pmin[0]) * (pmax[1] - pmin[1]) * (pmax[2] - pmin[2])
+    if p_vol < 1.0:
+        return []
+    vol_cap = VOL_RATIO_CAP * p_vol
+
+    # Collect axis-aligned plane positions (rounded to 0.5-unit grid).
     axis_planes = {0: set(), 1: set(), 2: set()}
     for c in interior_cluster:
         if not c.is_axis_aligned:
@@ -1791,58 +1895,92 @@ def _find_box_cutters_from_walls(interior_cluster, parent_min, parent_max):
                 axis_planes[i].add(round(coord * 2) / 2)
                 break
     for i in range(3):
-        axis_planes[i].add(round(float(parent_min[i]) * 2) / 2)
-        axis_planes[i].add(round(float(parent_max[i]) * 2) / 2)
+        axis_planes[i].add(round(pmin[i] * 2) / 2)
+        axis_planes[i].add(round(pmax[i] * 2) / 2)
 
     axis_sorted = {i: sorted(axis_planes[i]) for i in range(3)}
 
-    cutters = []
-    tol = 1.0
-    for xi in range(len(axis_sorted[0])):
-        for xj in range(xi + 1, len(axis_sorted[0])):
-            xmin = axis_sorted[0][xi]
-            xmax = axis_sorted[0][xj]
-            if xmax - xmin < 2.0:
+    # --- Optimization 1: Bounding k ----------------------------------
+    # Bail out for over-clustered inputs (root cause is union-find in
+    # group_cutters transitively chaining unrelated fragments).
+    _nx = len(axis_sorted[0])
+    _ny = len(axis_sorted[1])
+    _nz = len(axis_sorted[2])
+    if _nx > MAX_AXIS_PLANES or _ny > MAX_AXIS_PLANES or _nz > MAX_AXIS_PLANES:
+        return []
+    _pairs_total = ((_nx * (_nx - 1) // 2) *
+                    (_ny * (_ny - 1) // 2) *
+                    (_nz * (_nz - 1) // 2))
+    if _pairs_total > MAX_PAIRS_TOTAL:
+        return []
+
+    # --- Optimization 3+4: Pre-filter per-axis (lo, hi) pairs --------
+    # Each surviving pair is (lo, hi, interior_count) where interior_count
+    # is the number of endpoints (0, 1, or 2) that are NOT at either
+    # parent-boundary plane on this axis. The joint interior_count check
+    # (originally 6 abs() calls per innermost iteration) collapses to a
+    # single integer sum: x_ic + y_ic + z_ic.
+    def _build_axis_pairs(axis_idx):
+        planes = axis_sorted[axis_idx]
+        lo_b = pmin[axis_idx]
+        hi_b = pmax[axis_idx]
+        pairs = []
+        n = len(planes)
+        for i in range(n):
+            pi = planes[i]
+            # Match original behavior: only reject if min < parent_min - tol.
+            # (Original did not check min > parent_max + tol, so neither do we.)
+            if pi < lo_b - tol:
                 continue
-            for yi in range(len(axis_sorted[1])):
-                for yj in range(yi + 1, len(axis_sorted[1])):
-                    ymin = axis_sorted[1][yi]
-                    ymax = axis_sorted[1][yj]
-                    if ymax - ymin < 2.0:
-                        continue
-                    for zi in range(len(axis_sorted[2])):
-                        for zj in range(zi + 1, len(axis_sorted[2])):
-                            zmin = axis_sorted[2][zi]
-                            zmax = axis_sorted[2][zj]
-                            if zmax - zmin < 2.0:
-                                continue
-                            interior_count = 0
-                            for val, pmin, pmax in [
-                                (xmin, parent_min[0], parent_max[0]),
-                                (xmax, parent_min[0], parent_max[0]),
-                                (ymin, parent_min[1], parent_max[1]),
-                                (ymax, parent_min[1], parent_max[1]),
-                                (zmin, parent_min[2], parent_max[2]),
-                                (zmax, parent_min[2], parent_max[2]),
-                            ]:
-                                if abs(val - pmin) > tol and abs(val - pmax) > tol:
-                                    interior_count += 1
-                            if interior_count < 2:
-                                continue
-                            if (xmin < float(parent_min[0]) - tol or
-                                xmax > float(parent_max[0]) + tol or
-                                ymin < float(parent_min[1]) - tol or
-                                ymax > float(parent_max[1]) + tol or
-                                zmin < float(parent_min[2]) - tol or
-                                zmax > float(parent_max[2]) + tol):
-                                continue
-                            p_vol = (float(parent_max[0]) - float(parent_min[0])) * \
-                                    (float(parent_max[1]) - float(parent_min[1])) * \
-                                    (float(parent_max[2]) - float(parent_min[2]))
-                            c_vol = (xmax - xmin) * (ymax - ymin) * (zmax - zmin)
-                            if p_vol < 1.0 or c_vol / p_vol > 0.85:
-                                continue
-                            cutters.append(((xmin, ymin, zmin), (xmax, ymax, zmax)))
+            pi_interior = (abs(pi - lo_b) > tol) and (abs(pi - hi_b) > tol)
+            for j in range(i + 1, n):
+                pj = planes[j]
+                # Match original behavior: only reject if max > parent_max + tol.
+                if pj > hi_b + tol:
+                    continue
+                if pj - pi < MIN_CUTTER_EXTENT:
+                    continue
+                pj_interior = (abs(pj - lo_b) > tol) and (abs(pj - hi_b) > tol)
+                ic = (1 if pi_interior else 0) + (1 if pj_interior else 0)
+                pairs.append((pi, pj, ic))
+        return pairs
+
+    x_pairs = _build_axis_pairs(0)
+    y_pairs = _build_axis_pairs(1)
+    z_pairs = _build_axis_pairs(2)
+
+    if not x_pairs or not y_pairs or not z_pairs:
+        return []
+
+    # --- Optimization 5: Volume upper-bound pruning data -------------
+    # Precompute the min z-extent across all surviving z pairs. The (x, y)
+    # loop can then skip pairs whose minimum possible volume already
+    # exceeds the cap, without entering the z loop at all.
+    z_extents = [pj - pi for pi, pj, _ in z_pairs]
+    z_min_ext = min(z_extents)
+
+    cutters = []
+    for xmin, xmax, xic in x_pairs:
+        dx = xmax - xmin
+        for ymin, ymax, yic in y_pairs:
+            dy = ymax - ymin
+            xy_vol = dx * dy
+            # If even the smallest z-extent pushes volume past cap, no z
+            # pair in this (x, y) row can pass -> skip the whole row.
+            if xy_vol * z_min_ext > vol_cap:
+                continue
+            for zmin, zmax, zic in z_pairs:
+                dz = zmax - zmin
+                c_vol = xy_vol * dz
+                if c_vol > vol_cap:
+                    continue
+                # Joint interior_count = sum of per-axis interior endpoints.
+                if xic + yic + zic < 2:
+                    continue
+                cutters.append(((xmin, ymin, zmin), (xmax, ymax, zmax)))
+                # --- Optimization 2: Early termination ----------------
+                if len(cutters) >= MAX_CUTTERS:
+                    return cutters
     return cutters
 
 
@@ -2302,9 +2440,16 @@ class MapDSLEmitter:
         # first to be safe.)
         if self.use_phase5:
             cyl = recognize_cylinder(solid)
-            if cyl is not None:
+            if cyl is not None and getattr(cyl, 'shear', None) is None:
                 self.stats['cylinder'] += 1
                 return (self._emit_cylinder(solid, cyl, name, indent,
+                                            is_detail=is_detail),
+                        True, 'cylinder')
+            # Try sheared cylinder (in-plane shear → sheared circle)
+            cyl_shear = recognize_cylinder_sheared(solid)
+            if cyl_shear is not None:
+                self.stats['cylinder'] = self.stats.get('cylinder', 0) + 1
+                return (self._emit_cylinder(solid, cyl_shear, name, indent,
                                             is_detail=is_detail),
                         True, 'cylinder')
             # Q2: try rotated cylinder (non-axis-aligned)
@@ -2312,6 +2457,13 @@ class MapDSLEmitter:
             if cyl_rot is not None:
                 self.stats['cylinder'] = self.stats.get('cylinder', 0) + 1
                 return (self._emit_cylinder(solid, cyl_rot, name, indent,
+                                            is_detail=is_detail),
+                        True, 'cylinder')
+            # Try sheared cylinder (in-plane shear → sheared circle)
+            cyl_shear = recognize_cylinder_sheared(solid)
+            if cyl_shear is not None:
+                self.stats['cylinder'] = self.stats.get('cylinder', 0) + 1
+                return (self._emit_cylinder(solid, cyl_shear, name, indent,
                                             is_detail=is_detail),
                         True, 'cylinder')
             # Phase 5: try wedge (a wedge has 6 sides, 5 of which look
@@ -2331,6 +2483,13 @@ class MapDSLEmitter:
                 return (self._emit_wedge(solid, wg_rot, name, indent,
                                          is_detail=is_detail),
                         True, 'wedge')
+            # Try sheared wedge (edge-vector approach)
+            wg_shear = recognize_wedge_sheared(solid)
+            if wg_shear is not None:
+                self.stats['wedge'] = self.stats.get('wedge', 0) + 1
+                return (self._emit_wedge(solid, wg_shear, name, indent,
+                                         is_detail=is_detail),
+                        True, 'wedge')
 
         # Phase 6: rotated box (unified box with angle). Tries
         # recognize_rotated_box which handles both single-axis rotation
@@ -2338,9 +2497,10 @@ class MapDSLEmitter:
         # emits as box() with angle parameter.
         if self.use_phase6:
             rb = recognize_rotated_box(solid)
-            if rb is not None and rb.angle is not None:
-                self.stats['angled_wall'] += 1
-                return (self._emit_rotated_box(solid, rb, name, indent,
+            if rb is not None and (rb.angle is not None or
+                                   getattr(rb, 'shear', None) is not None):
+                self.stats['angled_wall'] = self.stats.get('angled_wall', 0) + 1
+                return (self._emit_box(solid, rb, name, indent,
                                                 is_detail=is_detail),
                         True, 'angled_wall')
 
@@ -2362,6 +2522,13 @@ class MapDSLEmitter:
             if pr is not None:
                 self.stats['prism'] += 1
                 return (self._emit_prism(solid, pr, name, indent,
+                                          is_detail=is_detail),
+                        True, 'prism')
+            # Try sheared prism (Z-shift shear → tilted caps)
+            pr_shear = recognize_prism_sheared(solid)
+            if pr_shear is not None:
+                self.stats['prism'] = self.stats.get('prism', 0) + 1
+                return (self._emit_prism(solid, pr_shear, name, indent,
                                           is_detail=is_detail),
                         True, 'prism')
 
@@ -2417,12 +2584,16 @@ class MapDSLEmitter:
         """Emit `brush "name" func = detail { box((min) (max)) mat = "..." }`.
 
         If box.angle is set, emits as box((min) (max), "mat", angle=(rx ry rz)).
+        If box.shear is set, emits as box((min) (max), "mat", shear=(sxy sxz syx syz szx szy)).
         """
         mat = _dominant_material(solid.sides)
         lines = [f"{indent}brush {self._fmt_name(name)}{'func = detail ' if is_detail else ''}{{"]
 
+        # Check if this is a sheared box (has shear)
+        shear = getattr(box, 'shear', None)
         # Check if this is a rotated box (has angle)
         angle = getattr(box, 'angle', None)
+
         if angle is not None and angle != (0, 0, 0):
             # Emit as box with angle: box((min) (max), "mat", angle=(rx ry rz))
             parts = [
@@ -2432,6 +2603,18 @@ class MapDSLEmitter:
                 parts.append(f' "{mat}"')
             ax = angle
             parts.append(f" angle=({_fmt_float(ax[0])} {_fmt_float(ax[1])} {_fmt_float(ax[2])})")
+            # Also add shear= if present (shear + rotate combo)
+            if shear is not None and any(abs(s) > 0.01 for s in shear):
+                parts.append(f' shear=({_fmt_float(shear[0])} {_fmt_float(shear[1])} {_fmt_float(shear[2])} {_fmt_float(shear[3])} {_fmt_float(shear[4])} {_fmt_float(shear[5])})')
+            lines.append(f"{indent}    {''.join(parts)})")
+        elif shear is not None and any(abs(s) > 0.01 for s in shear):
+            # Sheared box (no rotation)
+            parts = [
+                f"box(({self._fmt_pt(box.min)}) ({self._fmt_pt(box.max)})",
+            ]
+            if mat:
+                parts.append(f' "{mat}"')
+            parts.append(f' shear=({_fmt_float(shear[0])} {_fmt_float(shear[1])} {_fmt_float(shear[2])} {_fmt_float(shear[3])} {_fmt_float(shear[4])} {_fmt_float(shear[5])})')
             lines.append(f"{indent}    {''.join(parts)})")
         else:
             # Standard axis-aligned box
@@ -2493,6 +2676,14 @@ class MapDSLEmitter:
         if hasattr(cyl, 'angle') and cyl.angle is not None and any(abs(a) > 0.01 for a in cyl.angle):
             rx, ry, rz = cyl.angle
             parts.append(f' angle=({_fmt_float(rx)} {_fmt_float(ry)} {_fmt_float(rz)})')
+        # Add scale= kwarg if the cylinder is elliptical (scaled)
+        if hasattr(cyl, 'scale') and cyl.scale is not None and any(abs(s - 1.0) > 0.01 for s in cyl.scale):
+            sx, sy, sz = cyl.scale
+            parts.append(f' scale=({_fmt_float(sx)} {_fmt_float(sy)} {_fmt_float(sz)})')
+        # Add shear= kwarg if the cylinder is sheared
+        if hasattr(cyl, 'shear') and cyl.shear is not None and any(abs(s) > 0.01 for s in cyl.shear):
+            sh = cyl.shear
+            parts.append(f' shear=({_fmt_float(sh[0])} {_fmt_float(sh[1])} {_fmt_float(sh[2])} {_fmt_float(sh[3])} {_fmt_float(sh[4])} {_fmt_float(sh[5])})')
         lines.append(f"{indent}    {''.join(parts)})")
         lines.append(f"{indent}}}")
         return "\n".join(lines)
@@ -2500,7 +2691,7 @@ class MapDSLEmitter:
     def _emit_wedge(self, solid, wg: WedgeRec,
                     name: Optional[str], indent: str,
                     is_detail: bool = False) -> str:
-        """Emit `brush "name" func = detail { wedge((min) (max), "dir", "mat", angle=...) }`."""
+        """Emit `brush "name" func = detail { wedge((min) (max), "dir", "mat", angle=..., shear=...) }`."""
         lines = [f"{indent}brush {self._fmt_name(name)}{'func = detail ' if is_detail else ''}{{"]
         parts = [
             f"wedge(({self._fmt_pt(wg.min)}) ({self._fmt_pt(wg.max)})",
@@ -2512,6 +2703,10 @@ class MapDSLEmitter:
         if hasattr(wg, 'angle') and wg.angle is not None and any(abs(a) > 0.01 for a in wg.angle):
             rx, ry, rz = wg.angle
             parts.append(f' angle=({_fmt_float(rx)} {_fmt_float(ry)} {_fmt_float(rz)})')
+        # Add shear= kwarg if the wedge is sheared
+        if hasattr(wg, 'shear') and wg.shear is not None and any(abs(s) > 0.01 for s in wg.shear):
+            sx, sy, szx, syz, sz, szy = wg.shear
+            parts.append(f' shear=({_fmt_float(sx)} {_fmt_float(sy)} {_fmt_float(szx)} {_fmt_float(syz)} {_fmt_float(sz)} {_fmt_float(szy)})')
         lines.append(f"{indent}    {''.join(parts)})")
         lines.append(f"{indent}}}")
         return "\n".join(lines)
@@ -2538,7 +2733,7 @@ class MapDSLEmitter:
     def _emit_prism(self, solid, pr: PrismRec,
                     name: Optional[str], indent: str,
                     is_detail: bool = False) -> str:
-        """Emit `brush "name" func = detail { prism([(x y), ...], height, "axis", "mat") }`."""
+        """Emit `brush "name" func = detail { prism([(x y), ...], height, "axis", "mat", shear=...) }`."""
         lines = [f"{indent}brush {self._fmt_name(name)}{'func = detail ' if is_detail else ''}{{"]
         profile_str = ", ".join(f"({_fmt_float(x)} {_fmt_float(y)})"
                                 for x, y in pr.profile)
@@ -2549,6 +2744,10 @@ class MapDSLEmitter:
         ]
         if pr.material:
             parts.append(f' "{pr.material}"')
+        # Add shear= kwarg if the prism is sheared
+        if hasattr(pr, 'shear') and pr.shear is not None and any(abs(s) > 0.01 for s in pr.shear):
+            sh = pr.shear
+            parts.append(f' shear=({_fmt_float(sh[0])} {_fmt_float(sh[1])} {_fmt_float(sh[2])} {_fmt_float(sh[3])} {_fmt_float(sh[4])} {_fmt_float(sh[5])})')
         lines.append(f"{indent}    {''.join(parts)})")
         lines.append(f"{indent}}}")
         return "\n".join(lines)
@@ -2793,6 +2992,10 @@ class MapDSLEmitter:
             if cutter.angle is not None and any(abs(a) > 0.01 for a in cutter.angle):
                 rx, ry, rz = cutter.angle
                 parts.append(f' angle=({_fmt_float(rx)} {_fmt_float(ry)} {_fmt_float(rz)})')
+            # Add scale= kwarg if the cylinder is elliptical (scaled)
+            if getattr(cutter, 'scale', None) is not None and any(abs(s - 1.0) > 0.01 for s in cutter.scale):
+                sx, sy, sz = cutter.scale
+                parts.append(f' scale=({_fmt_float(sx)} {_fmt_float(sy)} {_fmt_float(sz)})')
             lines.append(f"{indent}    {''.join(parts)})")
             lines.append(f"{indent}}}")
             return "\n".join(lines), f'ref("{name}")'
@@ -3732,6 +3935,9 @@ def convert_vmf_text(vmf_text: str, phase: int = 6,
                      no_shortcuts: bool = False, no_box: bool = False,
                      no_multi: bool = False, legacy_emit: bool = False) -> str:
     """Convert VMF text to MapDSL text."""
+    # Reset the shear+rotation call counter for this map
+    import box_recognition
+    box_recognition._shear_rot_call_count.count = 0
     doc = _parse_vmf_document_rich(vmf_text)
     emitter = MapDSLEmitter(phase=phase, no_shortcuts=no_shortcuts, no_box=no_box,
                             no_multi=no_multi, legacy_emit=legacy_emit)

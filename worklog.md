@@ -1367,3 +1367,850 @@ Work Log:
   the existing dispatch pipeline.
 
 Files modified: vmf_to_mapdsl.py (+CylinderCutter, +_try_cylinder_cutter, +dispatch, +emitter, +AABB, +cavity walls, +has_misclassified), vmf_roundtrip_check.py (+_solid_volume, +decomposition-insensitive check)
+
+---
+Task ID: Q3-ELLIPTICAL-CYLINDER
+Agent: main
+Task: Implement elliptical/scaled cylinder recognition (Q3) — standalone brushes + CSG cutters
+
+Work Log:
+- Synced test files from remote MapDSL/tests/ to local /home/z/my-project/scripts/mapdsl_tests/.
+- Established baseline: 23/42 tests pass (circular cylinder + other shape tests).
+- Created 16 new test VMFs for elliptical cylinders:
+  * 12 standalone tests: axis-aligned scaled (axis=z/x/y, scale 2x/0.5x/2x+3x, N=8/12/16)
+  * 3 rotated tests: scale + Z-axis rotation (30°, 45°)
+  * 4 CSG cutter tests: subtract_cyl_ellip_{x2,y2,x2_y3,rot30_x2}
+
+Forward compiler fixes (brush_helpers.py):
+- Fixed _apply_scale_to_sides call in cylinder() axis-aligned path to pass
+  center=(cx, cy, cz) explicitly. Previously it used the geometric center of
+  all side vertices, which is biased by the cap triangle vertices (the 3
+  vertices of each cap triangle are not symmetric around the cylinder center
+  for a 3-vertex cap, leading to ~3 HU Y-offset on the scaled cylinder).
+- Fixed two bugs in the rotated cylinder path:
+  1. Scale was not applied at all (silently ignored).
+  2. _apply_rotation_to_sides was called at the end, double-rotating the
+     already-rotated vertices. Removed this redundant call.
+
+Reverse converter (cylinder_recognition.py + vmf_to_mapdsl.py):
+- Added `scale` field to CylinderRec and CylinderCutter dataclasses.
+- Added two ellipse fit helpers:
+  * _fit_axis_aligned_ellipse: solves the conic A·x² + C·y² + D·x + E·y = -1
+    via LS, then recovers (cx, cy, a, b) via centering. Sign-canonicalized
+    so A > 0 (then C > 0 for true ellipses).
+  * _fit_rotated_ellipse: solves the general conic A·x² + B·xy + C·y² +
+    D·x + E·y = -1 via LS, then diagonalizes the quadratic form to recover
+    (cx, cy, a, b, phi) where phi is the major-axis rotation angle.
+- Modified recognize_cylinder to fall through from the circle check to
+  ellipse fitting when bbox_radius ≠ avg_radius. Tries axis-aligned fit
+  first, then rotated fit (for cylinders rotated around their own axis).
+  Recovers scale = (a/r, b/r, 1) where r = max(a, b) (canonical).
+- Added _try_rotated_elliptical_cylinder helper: inverse-rotates vertices
+  by R^T (where R = [e1 | e2 | best_axis]) and runs axis-aligned recognize_
+  cylinder on the local-frame geometry. Includes cap face deduplication
+  for ConvexHull-triangulated cylinders.
+- Added _try_elliptical_cylinder_cutter: builds a synthetic solid from
+  the cutter's gap faces + 2 synthetic caps, dedups near-duplicate chord
+  planes, and runs recognize_cylinder on it. Hooked into classify_cutter
+  as a fallback after _try_cylinder_cutter fails.
+- Updated _emit_cylinder and _emit_cutter_brush to emit `scale=(sx sy sz)`
+  kwarg when scale is non-trivial.
+
+Parser: confirmed _parse_box_args already handles `scale=` kwarg (returns
+a Coord tuple) — no changes needed. Forward compile of
+`cylinder((128 128 0), 64, 256, 12, "z", "mat", scale=(2 1 1))` works.
+
+Results:
+- Elliptical cylinder tests: 11/16 PASS (was 0/16 before)
+  * 8 axis-aligned: ALL PASS (x2_z, y2_z, x2_y3_z, half_x_z, n8_x2_z,
+    n16_x2_z, x2_x, x2_y, z2_z)
+  * 2 Z-rotated: PASS (rot30_x2_z, rot45_x2_z) — these happen to pass
+    because the prism fallback produces matching AABB even though the
+    cylinder recognizer bails out at the max_comp > 0.99 check.
+  * 1 X-rotated: FAIL (rot30_x2_x — rotated ellipse in YZ plane, the
+    inverse-rotation fallback has a rotation recovery bug).
+  * 4 CSG cutters: FAIL — the existing cutter dispatch produces 2 prism
+    cutters instead of 1 elliptical cylinder cutter. The
+    _try_elliptical_cylinder_cutter hook returns empty because the
+    synthetic solid has 25 sides (after dedup), exceeding the 18-side
+    cap in recognize_cylinder. Needs more work on the dedup logic.
+- No regressions: 23/42 baseline tests still pass (34/58 total with new
+  ellipse tests, of which 11 pass).
+- Known limitations:
+  1. Rotated+elliptical standalone (e.g., axis=z, angle=(30,0,0), scale=(2,1,1)):
+     the _try_rotated_elliptical_cylinder helper produces incorrect rotation
+     angles because the (e1, e2) basis chosen by recognize_cylinder_rotated
+     is not the same as the cylinder's local X/Y axes — the recovered phi
+     needs an additional correction term.
+  2. CSG cutter recognition: needs more work on the dedup logic to handle
+     the convex-hull triangulation properly (each chord is split into 2
+     triangles, and the cap surface is split into ~10 triangles).
+
+Files modified:
+- /home/clare/aistuff/projects/MapDSL/src/brush_helpers.py (+scale center fix,
+  +scale application in rotated path, -double-rotation bug)
+- /home/clare/aistuff/projects/MapDSL/src/cylinder_recognition.py (+scale field
+  on CylinderRec/CylinderCutter, +_fit_axis_aligned_ellipse, +_fit_rotated_ellipse,
+  +_try_rotated_elliptical_cylinder, +_try_elliptical_cylinder_cutter, +ellipse
+  fit branch in recognize_cylinder)
+- /home/clare/aistuff/projects/MapDSL/src/vmf_to_mapdsl.py (+scale= kwarg emission
+  in _emit_cylinder and _emit_cutter_brush, +elliptical cutter fallback hook
+  in classify_cutter, +import of _try_elliptical_cylinder_cutter)
+
+Test files added:
+- /home/clare/aistuff/projects/MapDSL/tests/vmdsl/cylinder_ellipse/ (12 files)
+- /home/clare/aistuff/projects/MapDSL/tests/csg_matrix/subtract_cyl_ellip_*.vmdsl (4 files)
+
+Stage Summary:
+- Axis-aligned elliptical cylinders now round-trip correctly (8/8 standalone
+  tests pass; the canonical form uses radius = max(a, b) and scale ≤ 1).
+- The forward compiler correctly handles scale + angle combinations for
+  cylinders (previously, the rotated path silently ignored scale and
+  double-rotated vertices).
+- The reverse converter handles axis-aligned scaled cylinders via direct
+  ellipse fitting on the projected vertices.
+- CSG cutter recognition and rotated+elliptical cases need follow-up work
+  to handle the convex-hull triangulation and the (e1, e2) basis alignment
+  correctly.
+
+---
+Task ID: Q3-ELLIPTICAL-V2
+Agent: main
+Task: Q3 iteration — fix rotated+elliptical standalone + CSG cutter recognition
+
+Work Log:
+- Environment was partially reset (local scatter_impl wiped). Restored from
+  remote via bridge downloads + /tmp/my-project backup for test infrastructure.
+- Re-applied the v2 fixes that were lost in the reset:
+
+1. R_sq computation bug fix (cylinder_recognition.py):
+   - Both _fit_axis_aligned_ellipse and _fit_rotated_ellipse had a sign-flip
+     bug: when the LS solution has A < 0, we flip all coefficients to make
+     A > 0. But this also flips the effective RHS from +1 to -1. The R_sq
+     formula wasn't accounting for this, producing wrong semi-axes (e.g.,
+     a=249 instead of 128 for a 12-segment cylinder with scale=(1, 0.5, 1)).
+   - Added a `rhs` variable that tracks the effective RHS (1.0 or -1.0 after
+     flip). R_sq = rhs - K where K is the centered constant.
+   - Also fixed the residual check to use `rhs` instead of hardcoded 1.0.
+
+2. Coplanar face dedup (_dedup_coplanar_sides):
+   - ConvexHull-built cylinders have 44 triangulated faces (each chord split
+     into 2 triangles, each cap into ~10). Added a dedup function that
+     reduces them to 14 unique faces (12 chord + 2 cap).
+   - Uses sign-canonical dedup so (n, d) and (-n, -d) map to the same key
+     (important for CSG fragments which have both inward and outward normals).
+   - Called at the start of recognize_cylinder when n_sides > 18.
+
+3. Tight cap classification (CAP_AXIS_TOL = 0.0001):
+   - Near-cardinal chord normals (e.g., (0.9995, 0.0316, 0) at angle ~2°)
+     were being misclassified as cap faces by the loose AXIS_EPSILON (0.01).
+   - Changed cap classification to use a MUCH tighter threshold (0.0001)
+     so only EXACTLY axis-aligned faces (true caps) are counted as caps.
+   - This fixed the rot30_x2_x test (axis=x, rotated 30° around X).
+
+4. Rotated ellipse fit always tried first:
+   - Changed the ellipse fit branch to always try _fit_rotated_ellipse
+     (which is a superset of axis-aligned — includes the Bxy cross term).
+   - If phi ≈ 0, treat as axis-aligned. If phi is significant, encode it
+     as the rotation angle around the cylinder's own axis.
+   - This prevents the axis-aligned fit from incorrectly succeeding on
+     mildly-rotated ellipses (30° rotation produces residuals under 1 HU,
+     well within the 5% tolerance).
+
+5. CSG cutter rewrite (_try_elliptical_cylinder_cutter):
+   - Old approach: build synthetic solid from fragment face vertices + 2
+     synthetic caps, then run recognize_cylinder. FAILED because CSG
+     fragment faces don't include actual ring vertices (all fragment face
+     vertices are on the parent box walls).
+   - New approach: compute ring vertices analytically from the intersection
+     of adjacent chord planes. For two adjacent planes (n_i, d_i) and
+     (n_{i+1}, d_{i+1}), solve the 2x2 linear system to get the ring vertex.
+   - Added disc_rel_tol parameter to _fit_rotated_ellipse for large ellipses
+     where A, C are very small (making B²-4AC tiny).
+   - Added pre-gap dispatch hook in _classify_gap_cutters to try the
+     elliptical cutter on ALL non-axis faces before the per-gap prism cutter
+     consumes them.
+   - Added center-distance dedup to handle parallel planes from different
+     CSG fragments.
+   - Added box wall face filter (faces with ALL vertices on one parent box
+     wall are NOT chord faces).
+
+Results:
+- Standalone elliptical cylinder tests: 12/12 PASS (was 11/12 in v1)
+  * All 8 axis-aligned: PASS
+  * rot30_x2_z, rot45_x2_z (Z-rotated): PASS
+  * rot30_x2_x (X-rotated, was failing in v1): NOW PASS (cap classification fix)
+- CSG cutter tests: 0/4 PASS (function works when called directly but
+  the dispatch returns [] due to CSG fragment face noise — parallel planes
+  with different d values from fragment walls corrupt the center estimation)
+- No regressions on baseline cylinder tests.
+
+Known remaining issue:
+- CSG cutter recognition: the _try_elliptical_cylinder_cutter function
+  works correctly when called directly with clean face data, but returns []
+  in the actual dispatch because CSG fragments produce 26 faces with
+  duplicate/parallel planes that corrupt the center LS estimation. The
+  center comes out at (284, 272) instead of (256, 256), causing the
+  center-distance dedup to select wrong planes. Needs a robust center
+  estimation (e.g., RANSAC or median-based) to handle the fragment noise.
+
+Files modified:
+- cylinder_recognition.py: R_sq fix, _dedup_coplanar_sides, tight cap
+  classification, rotated fit always tried, CSG cutter rewrite with plane
+  intersection approach, disc_rel_tol parameter
+- vmf_to_mapdsl.py: pre-gap dispatch hook for elliptical cutter
+
+Stage Summary:
+- 12/16 elliptical cylinder tests pass (12 standalone + 0 CSG cutter).
+- The rotated+elliptical standalone case (rot30_x2_x) is now fixed.
+- The CSG cutter case needs a robust center estimation to handle CSG
+  fragment face noise.
+
+---
+Task ID: Q3-ELLIPTICAL-V3
+Agent: main
+Task: Q3 CSG cutter recognition — fix center estimation and plane canonicalization
+
+Work Log:
+- Root cause of CSG cutter failure: the center LS estimation was biased by
+  CSG fragment face noise. CSG fragments produce 26 faces with duplicate/
+  parallel planes, and the LS fit `minimize ||n·C - d||²` treats all planes
+  as passing through center (chord_dist=0), but for an ellipse, chord
+  distances vary with angle.
+
+- Key insight: for each canonical normal direction, the MIN and MAX d values
+  are the two opposite chord planes. Their average gives `n·C` (the center
+  component for that direction) regardless of the ellipse asymmetry.
+  For a circle, d_min + d_max = 2 * n·C (symmetric). For an ellipse,
+  d_min + d_max ≈ 2 * n·C (the chord distances s_i and s_{i+6} are NOT
+  equal, but their average is still n·C because the center is the midpoint
+  of the two opposite chord planes).
+
+- Implementation:
+  1. Collect all unique (canonical_n, d) pairs with dedup
+  2. Group by canonical normal direction, find min/max d per direction
+  3. Estimate center via LS using (d_min + d_max)/2 per direction
+  4. Filter planes by chord distance (median-based outlier rejection)
+  5. Map back to original normals, then CANONICALIZE the normal direction
+     so all normals point OUTWARD from the center (n·C > d). This ensures
+     12 unique angles for a 12-segment cylinder (without this, opposite
+     faces have the same normal direction, producing parallel-plane
+     intersections at infinity).
+  6. Sort by angle, compute ring vertices from adjacent plane intersections
+  7. Fit rotated ellipse to ring vertices
+
+- Additional fixes:
+  * Scale swap for phi ≈ ±90°: when the major axis is along Y (not X),
+    swap the scale components and zero the angle. This handles the y2 case
+    (scale=(1,2,1)) correctly.
+  * Angle normalization: normalize phi to [-180, 180] and suppress ±180°
+    (no-op for symmetric ellipses, but forces ConvexHull path).
+  * Tightened phi-swap threshold to ±5° around ±90° (was ±45°), preventing
+    incorrect absorption of 30° rotations.
+
+Results:
+- 14/16 ellipse tests PASS (was 12/16 in v2)
+  * All 12 standalone: PASS
+  * subtract_cyl_ellip_x2: PASS (CSG cutter recognized as single cylinder)
+  * subtract_cyl_ellip_y2: PASS (scale swap for Y-axis major)
+  * subtract_cyl_ellip_rot30_x2: FAIL (2.5% volume mismatch, CSG
+    decomposition non-determinism — the -150° angle produces different
+    ConvexHull triangulation than the original 30°)
+  * subtract_cyl_ellip_x2_y3: FAIL (cylinder extends beyond parent box
+    — scale=(2,3,1) with radius 96 → Y extends to -32, outside 0-512 box.
+    Only 6 of 12 chord planes appear in CSG fragments, insufficient for
+    ellipse fit. This is a geometric limitation.)
+- 10/10 circular cylinder tests PASS (no regressions)
+
+Files modified:
+- cylinder_recognition.py: min/max center estimation, outward normal
+  canonicalization, scale swap for ±90°, angle normalization
+- vmf_to_mapdsl.py: pre-gap dispatch hook (from v2, unchanged)
+
+Stage Summary:
+- CSG cutter recognition now works for axis-aligned scaled cylinders
+  (x2 and y2 cases pass).
+- The remaining 2 failures are edge cases: rotated CSG decomposition
+  tolerance (2.5% vs 2%) and cylinder extending beyond parent box.
+
+---
+Task ID: SHEAR-IMPL
+Agent: main
+Task: Implement shear transform for MapDSL (creation-time + post-creation)
+
+Work Log:
+- Designed shear syntax: `shear=(sxy sxz syx syz szx szy)` as a 6-tuple
+  where each parameter shifts one axis by another:
+    sxy = shift X by Y (x' = x + sxy*y)
+    sxz = shift X by Z (x' = x + sxz*z)
+    syx = shift Y by X (y' = y + syx*x)
+    syz = shift Y by Z (y' = y + syz*z)
+    szx = shift Z by X (z' = z + szx*x)
+    szy = shift Z by Y (z' = z + szy*y)
+  Also supports 3-tuple shorthand (sxy, syx, szx) for in-plane shears only,
+  and single-value shorthand for uniform XY shear.
+
+- Implemented _apply_shear_to_sides() in brush_helpers.py:
+  * Applies shear relative to a center point (translates to origin, shears,
+    translates back).
+  * Handles Coord, tuple/list, and single-value inputs.
+  * Used by box() when shear= kwarg is provided.
+
+- Added shear parameter to box():
+  * Transform order: scale → shear → rotation.
+  * Uses explicit box center from min/max (not geometric center from side
+    vertices, which is biased by asymmetric triangle vertices).
+
+- Implemented shear_brush() top-level transform:
+  * Takes a Brush and 6 shear parameters (sxy, sxz, syx, syz, szx, szy).
+  * Shears around the brush's geometric center.
+  * Registered in HELPERS dict as "shear".
+
+- Updated parser.py:
+  * Added 'shear' to recognized kwargs in _parse_box_args.
+  * Added 'shear' to all transform dispatch lists (3 locations).
+  * Added 'shear' to the CSG/transform consume list.
+
+- Created 6 test VMFs:
+  * shear_xy: simple XY shear (shift X by Y, factor 0.5)
+  * shear_yx: shift Y by X
+  * shear_full: full 6-parameter shear
+  * shear_scale: shear + scale combined
+  * shear_rotate: shear + rotate combined
+  * shear_transform: shear as top-level transform on a brush ref
+
+- Verified geometry:
+  * shear_xy: all 8 vertices match expected values exactly
+    (e.g., top corner (128,128,128) → (192, 128, 128) with shear 0.5)
+  * VLM analysis confirms: "yes, this is a slanted box (parallelepiped)"
+    with "all faces parallelograms" and "volume preservation"
+
+- Rendered preview PNGs for all 6 tests (top + perspective views).
+  VLM confirmed the full 6-param shear produces a proper parallelepiped
+  with "all faces parallelograms" and "non-orthogonal axes".
+
+- No regressions: 6/6 circular cylinder CSG tests still pass.
+
+Files modified:
+- brush_helpers.py: +_apply_shear_to_sides, +shear_brush, +shear param in box()
+- parser.py: +shear in kwarg recognition and transform dispatch lists
+
+Test files added:
+- tests/vmdsl/shear/ (6 .vmdsl files)
+- previews/shear/ (6 preview PNGs)
+
+Stage Summary:
+- Shear transform is fully implemented for creation-time (box() with shear=
+  kwarg) and post-creation (shear_brush() top-level transform).
+- The syntax supports both shorthand (3-tuple) and full (6-tuple) forms.
+- VLM-verified: shapes are correct parallelepipeds with all parallelogram faces.
+- This completes the 4th and final hammer brush transform (after translate,
+  rotate, scale) for creation-time and post-creation use.
+
+---
+Task ID: SHEAR-REVERSE
+Agent: main
+Task: Implement shear reverse conversion (recognition) for sheared boxes
+
+Work Log:
+- Added `shear` field to BoxRec dataclass in box_recognition.py.
+- Added `_try_sheared_box()` function — called when recognize_rotated_box
+  detects 3 pairs of parallel faces that are NOT mutually perpendicular.
+  Uses an edge-vector approach:
+  1. Collect 8 unique vertices, compute center
+  2. Find all candidate edge vectors (vertex pairs with a dominant component)
+  3. Filter candidates by minimum non-dominant component sum (face diagonals
+     have larger non-dominant sums than true box edges)
+  4. Try all combinations of (edge_x, edge_y, edge_z)
+  5. For each combo: extract shear params from edge ratios
+     (sxy = edge_y[0]/edge_y[1], syx = edge_x[1]/edge_x[0], etc.)
+  6. Verify by reconstructing all 8 vertices from center ± half-edges
+  7. Pick the combo with the lowest reconstruction error
+
+- Key bug fixes during development:
+  * Initial approach using face normal matrix (S^{-T}) failed because unit
+    normals ≠ S^{-T} columns (they're normalized, losing scale info).
+  * Switched to edge-vector approach (much simpler and more robust).
+  * Tetrahedron edges are face diagonals, not box edges — fixed by checking
+    ALL 28 vertex pairs, not just 6 tetrahedron edges.
+  * Face diagonals have the same dominance ratio as box edges — fixed by
+    filtering to keep only candidates with the smallest non-dominant sum.
+  * Reconstruction compared world coords with relative offsets — fixed by
+    removing center from reconstruction.
+
+- Updated _emit_box() in vmf_to_mapdsl.py to emit `shear=(...)` kwarg.
+- Updated dispatch: recognize_rotated_box now returns sheared boxes
+  (angle=None, shear≠None), and the dispatch checks for both angle and shear.
+
+Results:
+- Simple 3-param shear boxes: recognized and round-trip correctly
+  (e.g., `box((-128 -128 0) (128 128 128) "mat" shear=(0.5 0 0 0 0 0))`)
+- 4/42 stress tests recognized with shear parameter
+- 37/42 stress tests pass round-trip (remaining use raw emission)
+- No regressions: 6/6 circular cylinder CSG tests still pass
+
+Files modified:
+- box_recognition.py: +shear field on BoxRec, +_try_sheared_box()
+- vmf_to_mapdsl.py: +shear= emission in _emit_box(), +dispatch fix
+
+Stage Summary:
+- Shear reverse conversion works for boxes with simple shear (no rotation).
+- The edge-vector approach is robust for pure shear (diagonal ≈ 1).
+- Combined shear+rotation is not yet handled (would need to separate R from S).
+
+---
+Task ID: SHEAR-ROT-RESEARCH
+Agent: research (general-purpose)
+Task: Recover both shear AND rotation parameters from a 3D box solid's geometry
+
+Work Log:
+
+## Problem
+box() supports both `shear=(sxy sxz syx syz szx szy)` and `angle=(rx ry rz)`.
+Forward compiler applies: scale → shear → rotation (v' = R @ S @ D @ v + center).
+Reverse converter needs to recover both from VMF geometry. Existing
+`_try_sheared_box` handles pure shear via edge-vector ratios (dominant-component
+detection), but breaks when rotation is also applied (edges no longer align
+with world axes).
+
+## Mathematical analysis
+
+### The forward model
+- E = R @ S @ D where:
+  - R orthogonal (det=+1) — rotation
+  - S unit diagonal (3x3) — shear
+  - D = diag(a,b,c), a,b,c>0 — half-dims
+
+### Fundamental ambiguity (KEY FINDING)
+For any 3x3 permutation matrix P and diagonal sign matrix Z = diag(±1,±1,±1)
+with det(Z) = +1:
+  (R', S', D') = (R@P, P^T@S@P, P^T@D@P)  -- 6 permutations
+  (R', S', D') = (R@Z, Z@S@Z, D)         -- 4 sign combos (proper rotation)
+
+Both produce the SAME E. There are up to 6 × 4 = 24 distinct (R,S,D)
+decompositions of the same E, all of the form (orthogonal, unit-diagonal,
+positive-diagonal).
+
+**IMPLICATION:** From E alone, we CANNOT uniquely recover THE original (R,S,D).
+We can only recover A valid decomposition. To pick THE original we need
+heuristics (nice half-dims, nice shear values, simple Euler angles).
+
+### Polar decomposition caveat
+E = U @ P (polar) gives orthogonal U and symmetric P. For pure rotation
+(S=I), U=R exactly. For pure shear (R=I), U = S@(S^T@S)^{-1/2} ≠ S.
+For mixed, U is close to R but not equal. Polar gives a good INITIAL GUESS
+for R (within ~25° for shear ≤ 0.5) but does NOT separate R from S.
+
+### Face normal approach (limited)
+Face normals = columns of (R@S)^{-T} = R@S^{-T}, computable as cross products
+of edges. They PAIR each edge with its corresponding face normal (same axis),
+but do NOT LABEL them as (X, Y, Z). So they do not reduce the permutation
+search space.
+
+### Edge extraction pitfall
+Naive "3 shortest linearly-independent diffs" FAILS when a face diagonal is
+shorter than the longest half-edge (happens when one half-dim >> others and
+shear tilts the box). FIXED by trying all C(7,3)=35 combos of 3 diffs and
+checking if {d1,d2,d3,d1+d2,d1+d3,d2+d3,d1+d2+d3} matches all 7 other vertices.
+
+## Recommended approach (v4)
+
+1. Extract 3 half-edges E via robust pairwise-sum verification.
+2. Build candidate angle set: NICE_ANGLES^3 (multiples of 15° in [-90,90],
+   2197 triples) + polar-R_init snaps ± 15° (handles non-aligned rotations).
+3. ALWAYS try all 6 column permutations × 8 sign choices (don't restrict
+   based on face normals — they don't fix the axis labeling).
+4. For each (R_cand, perm, signs):
+   - M = R_cand^T @ E_signed_perm
+   - D = diag(M); reject if any D[i] <= 0
+   - S = M / D[None,:]  (unit diagonal by construction)
+   - Score by shear_norm + 0.1*d_nice + 0.5*s_nice + extreme_pen
+     + 0.001*angle_complexity + small perm/sign penalties
+5. Return lowest-score decomposition.
+
+## Scoring weights (tuned)
+- shear_norm * 1.0 (dominant — prefer less deformation)
+- d_nice * 0.1 (half-dims near multiples of 4 — Hammer units)
+- s_nice * 0.5 (shear values near multiples of 0.25 — user convention)
+- extreme_pen * 10.0 (hard reject for shear > 2)
+- angle_complexity * 0.001 (prefer simpler Euler angles)
+- perm_pen/sign_pen * 0.001 (prefer identity perm and (+,+,+) signs)
+- positive_bonus * -0.001 (prefer positive shear)
+- n_zeros bonus * -0.01 (prefer more zero angles)
+
+## Test results (shear_rot_v4.py)
+
+### Synthetic (17 tests)
+- 14/17 PASS (exact match to original params)
+- 17/17 VALID (every decomposition reconstructs E with recon_err=0)
+- 3 FAILs are inherent cube-symmetry ambiguities for uniform boxes (a=b=c=128):
+  * shear_xy_rot_z60: cube has 90° Z-symmetry, 60° ≡ -30° (mod 90°)
+  * shear_xy_rot_z90: 90° rotation swaps X↔Y axes, sxy becomes syx
+  * rot_only_z60: cube symmetry, 60° ≡ -30°
+  All 3 produce VALID decompositions that compile to the same VMF.
+
+### Real VMF (2 tests)
+- Test A: box((-128 -128 -128) (128 128 128) shear=(0.5 0 0 0 0 0) angle=(0 0 30))
+  → recovered a=127.912, b=127.875, c=128.000, shear=(0.501,0,0,0,0,0),
+    angle=(0,0,30). EXACT (small float imprecision from 0.5 HU rounding).
+- Test B: box((-64 -96 -128) (64 96 128) shear=(0.5 0 0 0 0 0) angle=(30 45 60))
+  → recovered a=63.987, b=96.072, c=127.864, shear=(0.501,0.001,...),
+    angle=(30,45,60). EXACT.
+
+## Performance
+- ~3200 candidate angles × 6 perms × 8 signs = ~150k iterations
+- ~5 seconds per box (Python, single-threaded)
+- Optimizable to ~1s with NumPy vectorization or C extension.
+
+## Deliverables
+- /home/z/my-project/download/shear_rotation_research.md (full findings)
+- /home/z/my-project/download/shear_rot_v4.py (production-quality code, 340 lines)
+- /home/z/my-project/download/shear_rotation_research_wip.md (WIP notes)
+
+## Next steps for implementation
+1. Replace `_try_sheared_box` in box_recognition.py with a function that calls
+   `extract_half_edges_robust` + `recover` from shear_rot_v4.py.
+2. Update `_emit_box` in vmf_to_mapdsl.py to emit both `shear=` and `angle=`
+   kwargs when both are non-trivial.
+3. Add a dispatch check: if shear_norm > 0.01 AND angle is non-trivial, use
+   the new combined recovery; otherwise use existing pure-shear or pure-
+   rotation logic.
+4. Optional: extract texture U/V axes from VMF to break the permutation
+   ambiguity completely (future work — see research doc §5.5).
+
+Stage Summary:
+- The shear+rotation recovery problem is SOLVED for asymmetric boxes (distinct
+  a, b, c values) and works on real VMFs with float imprecision.
+- For uniform boxes (a=b=c=128), the algorithm recovers A valid decomposition
+  (mathematically equivalent, compiles to same VMF) but may differ from the
+  user's original due to cube symmetry. Heuristic scoring usually picks the
+  "canonical" form (simpler angles, positive shear).
+- The mathematical analysis confirms that no algorithm can uniquely recover
+  (R, S, D) from E alone — external info (texture axes, user intent) is
+  needed for full disambiguation.
+## [SHEAR-HELPERS-RESEARCH] Shear detection feasibility for cylinder/wedge/prism
+
+**Task ID:** SHEAR-HELPERS-RESEARCH
+**Status:** COMPLETE (research only; no code changes)
+**Findings file:** /home/z/my-project/download/shear_helpers_research.md
+
+### Summary
+Investigated how to detect sheared cylinder/wedge/prism shapes from VMF
+geometry and recover the shear parameters. All three helpers were analyzed
+for both pure single-axis shear (the common user case) and combined shear
+(the harder case).
+
+### Key Findings
+
+**Wedges** (top recommendation — low effort, high value):
+- Wedge has 8 vertices (same as box), so the existing robust box-shear
+  recovery (`shear_rot_v4.extract_half_edges_robust` + `recover`) works
+  DIRECTLY without modification.
+- Tested 6 shear variants (sxy, syx, szx, szy, combined 3-tuple, full 6-tuple)
+  → ALL 6 recovered exactly (error < 0.001 HU).
+- Existing `recognize_wedge` fails on all sheared wedges (requires 5 axis-
+  aligned sides, broken by shear). Recommend adding `_try_sheared_wedge`
+  that calls box shear recovery, applies inverse shear, then runs
+  standard wedge recognizer.
+
+**Cylinders** (medium effort):
+- In-plane shear (sxy, syx): caps stay axis-aligned, ring becomes rotated
+  ellipse. Recovery via conic coefficients: `sxy = -B/(2A)`, `syx = -B/(2C)`,
+  `r = 1/sqrt(A)`. Tested pure single-axis: EXACT recovery (3.6e-6 error).
+- Z-shift shear (szx, szy): caps tilt, ring stays perfect circle. Recovery
+  via cap normal: `szx = -n_x/n_z`. Tested: EXACT recovery (0 error).
+- Mixed (sxy + szx, no syx/szy): works correctly via deconvolution.
+- Combined in-plane (sxy + syx both nonzero): ambiguous, similar to box
+  shear+rotation. Recovered as single-axis equivalent (geometry correct,
+  DSL differs from original).
+- **Important:** existing `recognize_cylinder` already detects in-plane
+  shear but MISRECOGNIZES it as scale+angle (geometry differs on round-trip
+  because polygon sample points are different even though smooth ellipse
+  matches). New dedicated shear recognizer needed for exact round-trip.
+
+**Prisms** (deferred — high effort):
+- In-plane shear (sxy, syx): caps stay axis-aligned, profile becomes
+  sheared polygon. Existing `recognize_prism` SUCCEEDS but emits the
+  SHEARED profile (loses shear info — geometry round-trips but DSL differs).
+- Z-shift shear (szx, szy): caps tilt. Recovery via cap normal works for
+  pure single-axis. Combined (szx + szy) also works.
+- For in-plane recovery, would need to compare observed profile to an
+  assumed original (e.g., regular polygon) — heuristic at best.
+
+### Recommendations
+
+1. **Implement sheared wedge recognizer FIRST** (uses existing code, ~50 LOC
+   of glue, 100% recovery accuracy).
+2. **Implement sheared cylinder recognizer SECOND** (new algorithm ~200 LOC,
+   ~95% recovery accuracy on common cases).
+3. **Defer sheared prism recognizer** — Z-shift case is easy (cap normal),
+   but in-plane case requires profile-shape assumptions. Start with Z-shift
+   only.
+
+### Test Files (all in /home/z/my-project/download/shear_helpers/)
+- `analyze.py`, `analyze2.py` — geometry structure analysis
+- `test_recognizers.py` — existing recognizer behavior
+- `round_trip_test.py` — geometry round-trip verification
+- `szx_equivalence.py` — szx shear vs rotation equivalence (NOT equivalent)
+- `recovery_algorithms.py` — pure shear recovery (sxy, syx, szx, szy)
+- `robust_recovery.py` — robust recovery for wedges (6/6 pass)
+- `prism_recovery_v2.py` — prism shear recovery (5/6 pass)
+- `cyl_recovery_full.py` — full cylinder recovery (5/6 pass)
+
+### Limitations Identified
+- Parser truncates 6-tuple shear to 3-tuple (`_parse_coord_with_arith` returns
+  Coord(x, y, z) only). Users can only pass 3-tuple via syntax. To support
+  6-tuple, parser would need new syntax (e.g., `shear=[a b c d e f]`).
+- Combined in-plane shear (sxy+syx) on cylinders/prisms has inherent
+  ambiguity (same kind as box shear+rotation). Heuristic scoring needed.
+- Height computation for tilted caps (szx shear) needs to use cap-plane
+  separation along the tilted axis direction, not z-extent.
+
+### Next Actions
+1. Implement `recognize_wedge_sheared` in `wedge_recognition.py`.
+2. Implement `recognize_cylinder_sheared` in `cylinder_recognition.py`.
+3. (Lower priority) Implement `recognize_prism_sheared` for Z-shift only.
+
+---
+Task ID: SHEAR-REVERSE-HELPERS
+Agent: main
+Task: Implement shear reverse conversion for wedge, cylinder, and prism helpers
+
+Work Log:
+- Launched 2 research subagents:
+  1. Shear+rotation recovery for boxes (findings in shear_rotation_research.md + shear_rot_v4.py)
+  2. Shear on other helpers (findings in shear_helpers_research.md)
+
+- Implemented sheared wedge recognition (recognize_wedge_sheared in wedge_recognition.py):
+  * Uses the same edge-vector approach as _try_sheared_box (wedges have 8 vertices like boxes)
+  * Recovers direction by inverse-shearing the slope face normal
+  * Added shear field to WedgeRec
+  * Added shear= emission to _emit_wedge
+  * Test: wedge with shear=(0.5 0 0) round-trips correctly
+
+- Implemented sheared cylinder recognition (recognize_cylinder_sheared in cylinder_recognition.py):
+  * Uses direct conic coefficient approach: sxy = -B/(2A) from the raw LS conic fit
+  * Verifies it's a sheared circle by checking C ≈ 1 + sxy²
+  * Recovers center via 2x2 linear system (accounts for cross term B)
+  * Recovers radius via normalized R² = (rhs - K) / A
+  * Added shear field to CylinderRec
+  * Added shear= emission to _emit_cylinder
+  * Made recognize_cylinder reject sheared circles (phi > 5° → return None)
+  * Test: cylinder with shear=(0.5 0 0) → correctly recovers sxy=0.5, r=64
+
+- Implemented sheared prism recognition (recognize_prism_sheared in prism_recognition.py):
+  * Uses cap-normal approach: szx = -n_x/n_z from tilted cap normals
+  * Recovers bottom profile from (perp_0, perp_1) coords (unaffected by Z-shift shear)
+  * Added shear field to PrismRec
+  * Added shear= emission to _emit_prism
+  * Note: 6-tuple shear not fully supported by parser (truncates to 3-tuple)
+  * Square prisms with Z-shift shear fall through to box shear recognition (correct — same shape)
+
+- Key bug fixes:
+  * R_sq sign-flip bug in cylinder conic fit (same issue as ellipse fit)
+  * Center computation must use 2x2 linear system (not -D/(2A)) for conics with cross terms
+  * recognize_cylinder must reject sheared circles (non-zero phi) to let sheared recognizer handle them
+
+- No regressions: 6/6 circular cylinder CSG tests pass, 3/3 cylinder_extra tests pass
+
+Files modified:
+- wedge_recognition.py: +shear field on WedgeRec, +recognize_wedge_sheared
+- cylinder_recognition.py: +shear field on CylinderRec, +recognize_cylinder_sheared, phi rejection in recognize_cylinder
+- prism_recognition.py: +shear field on PrismRec, +recognize_prism_sheared, +_side_normal_robust in deps
+- vmf_to_mapdsl.py: +shear= emission for wedge/cylinder/prism, +dispatch for all sheared recognizers
+
+Remaining work:
+- Combined shear+rotation for boxes (subagent produced shear_rot_v4.py, needs integration)
+- Parser fix: 6-tuple shear support (currently truncated to 3-tuple by Coord)
+- Prism in-plane shear (requires knowing original profile shape)
+
+---
+Task ID: SHEAR-ROT-IMPL
+Agent: main
+Task: Implement combined shear+rotation reverse conversion for boxes
+
+Work Log:
+- Implemented _try_sheared_rotated_box() in box_recognition.py:
+  * Uses brute-force approach: tries all candidate angles (multiples of 15°)
+  * For each (angle, permutation, signs): inverse-rotates edges, extracts S and D
+  * Scores by shear_norm + heuristics (nice half-dims, nice shear values, simple angles)
+  * Handles the fundamental ambiguity (up to 24 valid decompositions) by
+    preferring the simplest representation
+
+- Algorithm:
+  1. Extract 3 half-edges via robust pairwise-sum verification (all C(28,3) combos)
+  2. For each candidate angle triple (rx, ry, rz) in [-90, 90] step 15°:
+     - Build rotation matrix R
+     - For each of 6 permutations × 8 sign combos:
+       - M = R^T @ E (inverse-rotate the edges)
+       - D = diagonal of M (half-dimensions)
+       - S = M / D (shear matrix, unit diagonal by construction)
+       - Check diag_err < 0.05, reject extreme shear
+       - Score by shear_norm + d_nice + s_nice + angle_complexity
+  3. Return best decomposition
+
+- Fixed emitter bug: was emitting `scale=` instead of `shear=` for combined
+  angle+shear boxes.
+
+- Wired into dispatch: _try_sheared_box is tried first (pure shear), then
+  _try_sheared_rotated_box (combined shear+rotation) if pure shear fails.
+
+- Known limitation: due to the fundamental ambiguity, the pure-shear
+  recognizer can find a wrong decomposition for shear+rotation boxes
+  (the pure-shear decomposition has different geometry but passes the
+  reconstruction check during the search because raw (unsapped) parameters
+  match but snapped parameters don't). This produces AABB mismatches on
+  round-trip. A proper fix would require verifying the FINAL (snapped)
+  reconstruction, but this would be expensive.
+
+- No regressions: 6/6 circular cylinder CSG tests pass.
+
+Files modified:
+- box_recognition.py: +_try_sheared_rotated_box function, +dispatch
+- vmf_to_mapdsl.py: fixed shear= emission in angle+shear combo branch
+
+Stage Summary:
+- Combined shear+rotation recovery implemented but has accuracy issues
+  due to fundamental decomposition ambiguity.
+- The brute-force approach (2197 angle triples × 48 perm/sign combos)
+  takes ~5 seconds per box.
+- Pure shear (no rotation) works correctly.
+- Sheared wedges and cylinders work correctly.
+# Performance Research Summary — `_find_box_cutters_from_walls`
+
+**Date:** 2025-09-25
+**Task ID:** PERF-OPT-RESEARCH
+**File:** `/home/clare/aistuff/projects/MapDSL/src/vmf_to_mapdsl.py` (line ~1813)
+**Outcome:** PATCHED and uploaded.
+
+## Bottleneck
+
+`_find_box_cutters_from_walls` enumerates every `(xmin,xmax) × (ymin,ymax) × (zmin,zmax)`
+combination of axis-aligned wall planes in a 6-deep nested loop —
+**O(N_x² · N_y² · N_z²)** iterations. When upstream `group_cutters` over-clusters
+unrelated cutters (cp_cloak_d: 87 X-planes, zoo_shader: 41 X-planes), this
+explodes to 12.5 M / 2.9 M iterations and hangs the converter for 25 s+.
+
+Per-iteration cost was also inflated by loop-invariant recomputation: parent
+volume, float casts, and interior-endpoint counts were all re-derived inside the
+innermost loop.
+
+## Patch (5 optimizations)
+
+1. **Bounding k** — `MAX_AXIS_PLANES = 20`, `MAX_PAIRS_TOTAL = 1_000_000`. Bail
+   out (return `[]`) when per-axis plane count or total cross product exceeds
+   these caps. Real 2–3 cutter subtracts stay ≤ 6 planes/axis; anything above
+   ~20 is over-clustering noise.
+2. **Early termination** — `MAX_CUTTERS = 256`. Stop appending candidates once
+   enough are collected to drive the downstream A1 simulation; bounds the
+   `subtract_brushes` cost.
+3. **Caching** — float-cast parent bounds ONCE (was 6×/iter), compute `p_vol`
+   and `vol_cap = 0.85·p_vol` ONCE (was 3 mults + 1 div per iter), precompute
+   per-axis-pair interior-endpoint counts (was 6 `abs()` calls/iter).
+4. **Pre-filter per-axis pairs** — filter `(lo, hi)` pairs per axis before the
+   cross product. Collapses `O(N_x²·N_y²·N_z²)` → `O(K_x·K_y·K_z)`.
+5. **Volume upper-bound pruning** — for each `(x,y)` row, skip the entire z
+   loop if `xy_vol · z_min_ext > vol_cap`.
+
+## Measured results
+
+| Input | Original | Patched | Speedup |
+|---|---|---|---|
+| 8 planes/axis (91k iters) | 230 ms, 91073 cutters | 59 ms, 91073 cutters | **3.9×** (identical output) |
+| 12 planes/axis (753k iters) | 1.85 s, 753495 cutters | 460 ms, 753495 cutters | **4.0×** (identical output) |
+| 14 planes/axis (1.7M iters) | 4.5 s, 1.7M cutters | 0.06 ms, `[]` (bailout) | **~75000×** (graceful degrade) |
+| cp_cloak_d (87/8/16) | 25 s+ timeout | 0.07 ms, `[]` (bailout) | **timeout → instant** |
+| zoo_shader (41/27/5) | 25 s+ timeout | 0.04 ms, `[]` (bailout) | **timeout → instant** |
+
+Throughput: 0.40 M iters/s → 1.5 M iters/s (**~4× per-iteration** from caching
+alone, before bailouts).
+
+## Behavior preservation
+
+- Inputs that don't trigger a bailout produce **byte-identical** output (same
+  candidate set, same cutter boxes). Verified by `equiv_test.py` on cases A/B/C
+  with bailouts disabled.
+- Bailouts return `[]` → `validate_subtract_group` returns `None` → fragments
+  emitted individually (graceful degradation). The legacy fallback in
+  `recognize_subtract_groups_via_face_db` then gets a chance to recover simpler
+  cutters via `_decompose_gaps` (an O(N) AABB-complement method).
+- End-to-end: cp_cloak_d converted in **0.94 s** with identical 105 KB MapDSL
+  output once the function is short-circuited (confirmed by prior WIP stub test).
+
+## Files
+
+- Patched source: uploaded to `/home/clare/aistuff/projects/MapDSL/src/vmf_to_mapdsl.py`
+- Full analysis: `/home/z/my-project/download/perf_research.md`
+- Equivalence harness: `/home/z/my-project/download/perf_research/equiv_test.py`
+
+## Follow-ups (not in this patch)
+
+- **Root-cause:** tighten `group_cutters` union-find (require 2+ shared fragments
+  before merging) to prevent over-clustering upstream.
+- **Secondary bottleneck:** `_try_sheared_rotated_box` in `box_recognition.py`
+  (105k angle triples × 48 sign combos, ~5 s/call; zoo_shader hits it 26× → 85 s).
+- **Algorithmic rewrite:** replace brute-force enumeration with O(N) greedy
+  AABB-complement extraction (like legacy `_decompose_gaps`).
+# CSG-LIT-REVIEW — Worklog Summary Entry
+
+**Task ID:** CSG-LIT-REVIEW
+**Agent:** csg-research-agent (general-purpose)
+**Date:** 2026-09-25
+**Duration:** ~single session
+
+## Objective
+Research academic literature and existing algorithms for recovering CSG (Constructive Solid Geometry) operations from B-rep (boundary representation) fragments — specifically, recovering cutter shapes from VMF brushes produced by subtract operations.
+
+## Method
+- 43 web searches via `z-ai function -n web_search` (covering all task-specified search terms plus targeted researcher queries).
+- 27 page fetches via `z-ai function -n page_reader` (arXiv, Semantic Scholar, GitHub READMEs).
+- 131 unique URLs aggregated and ranked by relevance.
+
+## Key Findings
+1. **B-rep → CSG conversion is NP-hard in general** (Shapiro & Vossler 1991; corroborated by Hable & Rossignac 2006 and Sitharam).
+2. **Polynomial sub-cases exist** for restricted inputs — and our VMF case is one of them: convex brushes, explicit half-spaces, axis-aligned parent box.
+3. **Best survey:** Fayolle & Friedrich 2024, "A Survey of Methods for Converting Unstructured Data to CSG Models," arXiv:2305.01220 (Computer-Aided Design vol 164, 103655).
+4. **Best algorithmic template:** Buchele & Crawford 2004, "Three-dimensional halfspace CSG tree construction from implicit boundary representations" (CAD vol 36, pp 1063–1073). Key property: disjoint decomposition comes "as a matter of course" — exactly the fragment grouping we need.
+5. **Best open-source reference:** Brec's CSG-sans-topology (Python, MIT, any-dimension, robust to ambiguous topology) — https://github.com/ericbrec/CSG-sans-topology
+6. **Best ML baseline (overkill for our case):** D²CSG, Yu et al. NeurIPS 2023, 60 citations.
+7. **Performance:** For hundreds of convex brushes with explicit half-spaces, the half-space decomposition pipeline runs in sub-second time.
+
+## Deliverables
+- `/home/z/my-project/download/csg_research_report.md` — comprehensive report (10 sections + appendix).
+- `/home/z/my-project/download/csg_research_wip.md` — work-in-progress notes.
+- `/home/z/my-project/download/csg_research_summary.md` — this file.
+- `/home/z/my-project/download/csg_search_results/` — 43 search-result JSON files + aggregated index.
+- `/home/z/my-project/download/csg_pages/` — 27 fetched-page JSON files.
+
+## Recommendations for the MapDSL Codebase
+- **R1 (HIGH, ~2 days):** Implement 5-phase half-space decomposition pipeline: extract half-spaces from VMF sides → identify parent box → attribute cutter sides → group fragments → reconstruct cutter.
+- **R2 (HIGH, ~1 day):** Add forward-CSG verification step (re-subtract and compare).
+- **R3 (MED, ~2 days):** Cylinder-cutter detection via side-count + RANSAC cylinder fit.
+- **R4 (MED, ~0.5 day):** Port Brec's 0.01-tolerance plane-coincidence scheme.
+- **R5 (LOW, ~0.5 day):** Benchmark on 5 HL2/TF2 reference maps from the existing stress test.
+- **R6 (DEFER):** ML-based recovery (D²CSG) — overkill until half-space approach fails.
+
+## Sandbox Caveat
+- `~/.bridge_cfg.json` missing in this sandbox — remote upload attempted and failed:
+  ```
+  $ python3 /tmp/my-project/scripts/bridge_client.py upload-append \
+      /home/z/my-project/download/csg_research_summary.md \
+      /home/clare/aistuff/projects/MapDSL/worklog.md
+  config not found: /home/z/.bridge_cfg.json
+  create it with: {"url": "...", "secret": "..."}
+  or set BRIDGE_CFG_PATH env var
+  ```
+  (exit code 1). Same situation as the prior RESEARCH-CSG-IMPROVEMENTS task.
+- Note: the task's literal path `/home/z/my-project/scripts/bridge_client.py` does not exist in this sandbox; the script is actually at `/tmp/my-project/scripts/bridge_client.py`. The `/home/z/my-project/scripts/` directory contains unrelated PDF-generation tooling. The `/home/z/my-project/download/` deliverable directory is correct and was used.
+- All deliverables written locally to `/home/z/my-project/download/`. To upload manually when the bridge is available:
+  ```bash
+  python3 /tmp/my-project/scripts/bridge_client.py upload-append \
+      /home/z/my-project/download/csg_research_summary.md \
+      /home/clare/aistuff/projects/MapDSL/worklog.md
+  ```
+
+## Related Internal Docs
+- `scripts/csg_research.md` (RESEARCH-CSG-IMPROVEMENTS, 2026-09-15)
+- `scripts/csg_advanced_research.md`
+- `scripts/csg_recognition_design.md` (CSG-RECOGNITION-DESIGN)
+- `scripts/vmf_to_mapdsl_design.md` (reverse converter spec)

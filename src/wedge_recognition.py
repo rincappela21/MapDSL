@@ -31,6 +31,7 @@ class WedgeRec:
     direction: str   # "n", "s", "e", "w"
     material: str
     angle: tuple = None  # (rx, ry, rz) in degrees, or None if axis-aligned
+    shear: tuple = None  # (sxy, sxz, syx, syz, szx, szy) or None
 
 
 # ============================================================================
@@ -136,8 +137,203 @@ def recognize_wedge(solid) -> Optional[WedgeRec]:
 
 
 # ============================================================================
-# Rotated wedge recognizer (standalone, with angle recovery)
+# Sheared wedge recognizer (uses edge-vector approach, same as sheared box)
 # ============================================================================
+
+def recognize_wedge_sheared(solid) -> Optional[WedgeRec]:
+    """Recognize a sheared wedge.
+
+    A sheared wedge has 6 sides (same as a regular wedge), but the face
+    normals are NOT axis-aligned (except possibly the diagonal slope face).
+    The wedge has 8 vertices (like a box), so we can use the same edge-vector
+    approach as _try_sheared_box to recover the shear parameters.
+
+    Strategy:
+    1. Check if recognize_wedge fails (non-axis-aligned normals)
+    2. Collect 8 unique vertices
+    3. Find the 3 edge vectors (dominant component approach)
+    4. Extract shear parameters from edge ratios
+    5. Determine direction from the diagonal face normal (inverse-sheared)
+    """
+    import numpy as np
+    import math
+
+    deps = _get_deps()
+    _side_normal_robust = deps['_side_normal_robust']
+    _dominant_material = deps['_dominant_material']
+    _brush_bounds = deps['_brush_bounds']
+
+    if len(solid.sides) != 6:
+        return None
+
+    # Collect all face normals
+    normals = []
+    for side in solid.sides:
+        n = _side_normal_robust(side)
+        if n is None:
+            return None
+        nl = math.sqrt(n[0]**2 + n[1]**2 + n[2]**2)
+        normals.append((n[0]/nl, n[1]/nl, n[2]/nl))
+
+    # Find the diagonal (slope) face — it's the one whose normal has a
+    # significant Z component AND a significant horizontal component.
+    # In a sheared wedge, the slope face normal is still the one with
+    # the largest |Z| component (among non-vertical faces).
+    slope_idx = None
+    max_z = 0
+    for i, n in enumerate(normals):
+        if abs(n[2]) > max_z and abs(n[2]) < 0.99:  # not a cap (vertical)
+            max_z = abs(n[2])
+            slope_idx = i
+    if slope_idx is None:
+        return None
+
+    # Collect all unique vertices
+    all_pts = []
+    for side in solid.sides:
+        for p in (side.p1, side.p2, side.p3):
+            all_pts.append((float(p[0]), float(p[1]), float(p[2])))
+
+    unique_pts = []
+    seen = set()
+    for p in all_pts:
+        key = (round(p[0] * 2) / 2, round(p[1] * 2) / 2, round(p[2] * 2) / 2)
+        if key not in seen:
+            seen.add(key)
+            unique_pts.append(key)
+
+    if len(unique_pts) != 8:
+        return None  # a wedge must have exactly 8 unique vertices
+
+    # Compute center and offsets
+    pts_arr = np.array(unique_pts)
+    center = pts_arr.mean(axis=0)
+    offsets = pts_arr - center
+
+    # Find candidate edges (same approach as _try_sheared_box)
+    candidates = {0: [], 1: [], 2: []}
+    for i in range(8):
+        for j in range(i + 1, 8):
+            diff = offsets[j] - offsets[i]
+            length = np.linalg.norm(diff)
+            if length < 1.0:
+                continue
+            abs_diff = [abs(diff[k]) for k in range(3)]
+            max_comp = max(abs_diff)
+            max_idx = abs_diff.index(max_comp)
+            dominance = max_comp / length
+            if dominance < 0.5:
+                continue
+            if max_comp < 2 * sorted(abs_diff)[1] and sorted(abs_diff)[0] > 1.0:
+                continue
+            non_dom_sum = sum(abs_diff) - max_comp
+            candidates[max_idx].append((diff, non_dom_sum))
+
+    # Filter to keep candidates with minimum non-dom sum
+    filtered = {0: [], 1: [], 2: []}
+    for axis in range(3):
+        if not candidates[axis]:
+            continue
+        min_sum = min(ns for _, ns in candidates[axis])
+        threshold = min_sum * 1.1 + 1.0
+        for diff, ns in candidates[axis]:
+            if ns <= threshold:
+                filtered[axis].append(diff)
+
+    if not filtered[0] or not filtered[1] or not filtered[2]:
+        return None
+
+    # Try all combinations and verify
+    best_result = None
+    best_error = float('inf')
+
+    for ex in filtered[0]:
+        for ey in filtered[1]:
+            for ez in filtered[2]:
+                if ex[0] < 0: ex = -ex
+                if ey[1] < 0: ey = -ey
+                if ez[2] < 0: ez = -ez
+
+                if abs(ex[0]) < 1.0 or abs(ey[1]) < 1.0 or abs(ez[2]) < 1.0:
+                    continue
+                a = ex[0] / 2.0
+                b = ey[1] / 2.0
+                c = ez[2] / 2.0
+                syx = float(ex[1] / ex[0])
+                szx = float(ex[2] / ex[0])
+                sxy = float(ey[0] / ey[1])
+                szy = float(ey[2] / ey[1])
+                sxz = float(ez[0] / ez[2])
+                syz = float(ez[1] / ez[2])
+
+                def _snap(v, tol=0.001):
+                    return 0.0 if abs(v) < tol else v
+                sxy = _snap(sxy); sxz = _snap(sxz)
+                syx = _snap(syx); syz = _snap(syz)
+                szx = _snap(szx); szy = _snap(szy)
+
+                if all(abs(v) < 0.01 for v in [sxy, sxz, syx, syz, szx, szy]):
+                    continue
+                if any(abs(v) > 2.0 for v in [sxy, sxz, syx, syz, szx, szy]):
+                    continue
+
+                # Verify by reconstruction
+                S = np.array([[1, sxy, sxz], [syx, 1, syz], [szx, szy, 1]])
+                half_edges = [a * S[:, 0], b * S[:, 1], c * S[:, 2]]
+                expected_verts = []
+                for sx in [-1, 1]:
+                    for sy in [-1, 1]:
+                        for sz in [-1, 1]:
+                            v = sx * half_edges[0] + sy * half_edges[1] + sz * half_edges[2]
+                            expected_verts.append(v)
+
+                error = 0.0
+                for av in offsets:
+                    min_dist = min(np.linalg.norm(av - ev) for ev in expected_verts)
+                    error += min_dist
+                if error < best_error:
+                    best_error = error
+                    best_result = (sxy, sxz, syx, syz, szx, szy, a, b, c)
+
+    if best_result is None or best_error > 5.0:
+        return None
+
+    sxy, sxz, syx, syz, szx, szy, a, b, c = best_result
+
+    # Determine direction from the slope face normal.
+    # Inverse-shear the slope normal to get the local-frame direction.
+    S = np.array([[1, sxy, sxz], [syx, 1, syz], [szx, szy, 1]])
+    S_inv = np.linalg.inv(S)
+    slope_n = np.array(normals[slope_idx])
+    # Make sure the normal points "up" (positive Z in local frame)
+    if slope_n[2] < 0:
+        slope_n = -slope_n
+    local_n = S_inv.T @ slope_n  # transform normal to local frame
+    # In local frame, the slope direction is the horizontal component
+    h_x = local_n[0]
+    h_y = local_n[1]
+    if abs(h_y) > abs(h_x):
+        direction = "n" if h_y > 0 else "s"
+    else:
+        direction = "e" if h_x > 0 else "w"
+
+    # Compute unrotated (unsheared) min/max
+    def _snap_v(v):
+        return round(float(v) * 4.0) / 4.0
+    mn = tuple(_snap_v(center[i] - d) for i, d in enumerate([a, b, c]))
+    mx = tuple(_snap_v(center[i] + d) for i, d in enumerate([a, b, c]))
+
+    mat = _dominant_material(solid.sides)
+    shear_tuple = (
+        round(sxy, 3), round(sxz, 3),
+        round(syx, 3), round(syz, 3),
+        round(szx, 3), round(szy, 3),
+    )
+
+    return WedgeRec(
+        min=mn, max=mx, direction=direction, material=mat,
+        shear=shear_tuple,
+    )
 
 def recognize_wedge_rotated(solid) -> Optional[WedgeRec]:
     """Recognize a rotated wedge built via ConvexHull (angle= parameter).
