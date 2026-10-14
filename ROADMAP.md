@@ -14,8 +14,9 @@ criterion so "done" is never a judgement call.
 
 | Check | Result | Command |
 |---|---|---|
-| Regression harness | **47 passed, 0 failed** | `python src/verify_fixes.py` |
-| Round-trip matrix | **38 / 88 (43%)** | `python tests/run_tests.py` |
+| Regression harness | **53 passed, 0 failed** (47 at baseline + 6 added by Phase 1) | `python src/verify_fixes.py` |
+| Round-trip matrix | **87 / 88 (99%)** — was 38/88 (43%) before Phase 1 | `python tests/run_tests.py` |
+| Helper coverage on `tests/out/vmf` | **29.5%** with the guard, 95.8% without (see Phase 1) | `python tests/measure_recognition_fidelity.py tests/out/vmf` |
 | All fixtures compile → reverse → recompile | 88/88 | (stage columns in the report) |
 | Example compiles | **17 / 18** (1 intentional failure: `broken_test.vmdsl`) | `for f in examples/*.vmdsl; do python src/mapdsl.py compile "$f" -o /tmp/x.vmf; done` |
 | Preview render | OK (PNG emitted) | `python src/mapdsl.py preview …` |
@@ -145,21 +146,29 @@ that the generator reaches that region of the space).
 
 ## Phase 3 — Fix the recognition classes (3–5 days, driven by Phase 2)
 
-Fix in this order — highest fail-count and highest leverage first:
+**Reframed after Phase 1 ran.** The guard rejects any recognition that does not
+reproduce the solid. That fixed the geometry (round-trip 38 → 87) but dropped
+helper coverage on the transform fixtures from 95.8% to 29.5% — 63 candidates
+are now thrown away as wrong. So Phase 3 is no longer "make the round-trip
+pass" (it does); it is **make those recognitions correct so they pass
+validation again** — recovering helper fidelity *without* losing geometry.
+
+The success metric is therefore **helper coverage at a fixed round-trip
+baseline**: raise coverage while `python tests/run_tests.py` stays ≥ 87/88.
+Measure with `python tests/measure_recognition_fidelity.py tests/out/vmf`
+(reports on vs off).
 
 1. **Shear + rotated box** — `src/box_recognition.py`
-   (`_try_sheared_box`, `_try_sheared_rotated_box`). This is the `shear_stress`
-   block: 7/42 → target **≥ 30/42**.
-2. **Rotated box, non-45° / multi-axis** — `rotated_box` 4/14 → target
-   **≥ 12/14**. Looks like axis/angle canonicalisation + fragment precision.
-3. **Recognizer preemption in interaction cases** — `interaction` 1/3. Your own
-   review flags the "bevel claims a 45° clip first" ordering problem; fix the
-   dispatch order / claims so a solid isn't stolen by the wrong recognizer.
-4. **Rotated elliptical cylinder** — `cyl_ellip_rot30_x2_x` (1 fixture).
+   (`_try_sheared_box`, `_try_sheared_rotated_box`). Accounts for most of the
+   63 rejections.
+2. **Sheared cylinder / prism / wedge** — the `*_shear_*` fixtures.
+3. **Recognizer preemption in interaction cases** — `interact_rotbox_subtract`
+   is the one remaining round-trip failure.
+4. **Rotated elliptical cylinder** — `cyl_ellip_rot30_x2_x`.
 
-**Exit:** per-directory targets above hit, **no regressions**, and every
-remaining failure documented with its reason in a failure-notes file. Report the
-before/after matrix numbers.
+**Exit:** helper coverage back above ~90% while round-trip stays ≥ 87/88 and
+**no fixture regresses**; every remaining rejection documented with its reason.
+Report before/after for *both* numbers.
 
 ---
 
@@ -239,6 +248,45 @@ Every phase reports **before/after numbers** from `src/verify_fixes.py` and
 `tests/run_tests.py`. No phase is "done" on prose alone, and no check is
 weakened to make a number look better — a FAIL that is understood and documented
 is worth more than a threshold quietly relaxed.
+
+---
+
+## Landed — Phase 0 + Phase 1
+
+### Phase 0 (commit `dbe0c52`)
+- Replaced the root `vmf_to_mapdsl.py` (a byte-identical copy of the `src/` file)
+  with a thin delegating launcher; deleted the dead `vmf_to_mapdsl_local.py`
+  fork and the `*.before_debug_visgroups` backups.
+- Corrected the docs against measured behaviour: `subtract`/`intersect`/`hull`
+  work; **`union` silently emits nothing** (root cause found in the parser's
+  CSG consume list). Guide's duplicate `## 17` renumbered to 21.
+- Added `run.py test` + `.github/workflows/ci.yml`; set `core.filemode=false`
+  (Windows cannot store the exec bit, which kept the tree permanently dirty).
+
+### Phase 1 (self-validating recognition)
+Added a guard in `src/vmf_to_mapdsl.py`: a candidate recognition is re-compiled
+and its half-space set compared to the original solid; on mismatch the solid
+falls back to `raw`. `--no-validate` bypasses it.
+
+| Metric | Before | After |
+|---|---|---|
+| Round-trip PASS | 38/88 (43%) | **87/88 (99%)** |
+| Regressions | — | **0** (49 fixed, 1 still failing) |
+| `verify_fixes` | 47/47 | **53/53** (+6 guard tests) |
+| Suite runtime | 493 s | 486 s (no measurable cost) |
+| Helper coverage (`tests/out/vmf`) | 95.8% | 29.5% (**the cost**) |
+
+**Interpretation:** the 49 fixtures that flipped to PASS prove the rejected
+recognitions were emitting *wrong geometry* — had they been faithful, keeping
+them would also have passed. So the guard is not over-rejecting; it is
+exposing that the shear/rotated-box recognizers were confidently wrong. The
+coverage drop is real and is exactly what Phase 2/3 exist to recover.
+
+**Caveat on the coverage number:** the 88-fixture corpus is 56 shear/rotbox
+stress cases, so 29.5% is *not* representative of normal maps — on the real map
+`multi_subtract_test.vmf` validation changed nothing (100% helper coverage both
+ways, ~1% runtime cost), because those solids take the multi-brush subtract
+path rather than the single-solid recognizers.
 
 ---
 

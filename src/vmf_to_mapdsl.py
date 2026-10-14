@@ -2399,6 +2399,90 @@ def recognize_subtract_groups(solids: list, consumed: list = None) -> list:
 
 
 
+# ── Recognition self-validation (ROADMAP Phase 1) ─────────────────────────
+# A recognizer can return a confident but WRONG shape — for example a sheared
+# box is recovered as `wedge(...) shear=...` and loses ~20% of its volume.  The
+# helpers below let the emitter re-compile a candidate recognition and check it
+# reproduces the original solid, so a bad recognition becomes a safe `raw`
+# fallback instead of silent geometry corruption.
+#
+# The comparison is on the solid's half-space set (unit normal + plane offset),
+# which is tessellation-independent: a triangulated face collapses onto the same
+# plane as its siblings, so 14 triangulated sides compare equal to 6 logical
+# faces.  (n, d) and (-n, -d) describe the same plane, so the sign is
+# canonicalised — that makes the check robust to whichever winding convention
+# the VMF or the forward helper happened to use.
+_PLANE_NORMAL_QUANTUM = 5e-3   # unit-normal component granularity
+_PLANE_OFFSET_QUANTUM = 0.25   # HU
+
+
+def _side_points(side):
+    """Return a 3-tuple of (x, y, z) points for a side, or None.
+
+    Handles both `vmf_mesh.Side` (p1/p2/p3 as ndarrays) and `ast_nodes.Side`
+    (plane.p1/p2/p3 as Coord objects).
+    """
+    if hasattr(side, 'p1'):
+        raw = (side.p1, side.p2, side.p3)
+    elif hasattr(side, 'plane') and hasattr(getattr(side, 'plane'), 'p1'):
+        raw = (side.plane.p1, side.plane.p2, side.plane.p3)
+    else:
+        return None
+    out = []
+    for p in raw:
+        if hasattr(p, 'x'):
+            out.append((float(p.x), float(p.y), float(p.z)))
+            continue
+        try:
+            out.append((float(p[0]), float(p[1]), float(p[2])))
+        except (TypeError, IndexError, ValueError):
+            return None
+    return tuple(out)
+
+
+def _plane_key(side):
+    """Canonical (nx, ny, nz, d) key for a side's plane, or None if degenerate."""
+    pts = _side_points(side)
+    if pts is None:
+        return None
+    (ax, ay, az), (bx, by, bz), (cx, cy, cz) = pts
+    ux, uy, uz = bx - ax, by - ay, bz - az
+    vx, vy, vz = cx - ax, cy - ay, cz - az
+    nx = uy * vz - uz * vy
+    ny = uz * vx - ux * vz
+    nz = ux * vy - uy * vx
+    length = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if length < 1e-9:
+        return None
+    nx, ny, nz = nx / length, ny / length, nz / length
+    d = nx * ax + ny * ay + nz * az
+
+    # Pick a canonical sign so (n, d) and (-n, -d) map to the same key.
+    flip = d < -1e-9
+    if not flip and abs(d) <= 1e-9:
+        if abs(nx) > 1e-9:
+            flip = nx < 0
+        elif abs(ny) > 1e-9:
+            flip = ny < 0
+        else:
+            flip = nz < 0
+    if flip:
+        nx, ny, nz, d = -nx, -ny, -nz, -d
+
+    qn, qo = _PLANE_NORMAL_QUANTUM, _PLANE_OFFSET_QUANTUM
+    return (round(nx / qn), round(ny / qn), round(nz / qn), round(d / qo))
+
+
+def _plane_set(sides):
+    """Frozenset of canonical plane keys for a collection of sides."""
+    keys = set()
+    for side in sides or ():
+        key = _plane_key(side)
+        if key is not None:
+            keys.add(key)
+    return frozenset(keys)
+
+
 class MapDSLEmitter:
     """Emits MapDSL source from a VmfDocument.
 
@@ -2411,9 +2495,15 @@ class MapDSLEmitter:
       phase >= 6: angled_wall, prism, bevel, clip (new helpers)
     """
 
+    # Recognitions trusted without re-validation.  `box` is a strict
+    # six-axis-face check that is both reliable and the overwhelming majority
+    # of solids on real maps (~80%), and `raw` is already the exact side data
+    # by construction — validating either would only cost time.
+    _VALIDATION_EXEMPT = frozenset({'box', 'raw', 'displacement'})
+
     def __init__(self, phase: int = 5, no_shortcuts: bool = False,
                  no_box: bool = False, no_multi: bool = False,
-                 legacy_emit: bool = False):
+                 legacy_emit: bool = False, validate_recognitions: bool = True):
         self.phase = phase
         self.use_shortcuts = phase >= 3 and not no_shortcuts
         self.use_box = phase >= 2 and not no_box
@@ -2422,6 +2512,13 @@ class MapDSLEmitter:
         self.use_phase5 = phase >= 5                    # cylinder, wedge (single-brush)
         self.use_phase6 = phase >= 6                    # angled_wall, prism, bevel, clip
         self.legacy_emit = legacy_emit                   # Phase D: False=chamfer(), True=bevel()/clip()
+        # Phase 1 self-validation: re-compile each candidate recognition and
+        # reject it if it does not reproduce the original solid.
+        self.validate_recognitions = validate_recognitions
+        self.n_validated = 0
+        self.n_rejected = 0
+        # Memoise by the solid's plane set — maps repeat identical geometry.
+        self._validation_cache: dict = {}
         # Brush name counter (for solids without a targetname).
         self._world_brush_counter = 0
         self._entity_brush_counter = {}
@@ -2448,6 +2545,66 @@ class MapDSLEmitter:
 
     def emit_solid(self, solid, name: Optional[str] = None,
                    indent: str = "", is_entity_brush: bool = False) -> tuple:
+        """Emit one solid as MapDSL, rejecting recognitions that don't reproduce it.
+
+        Phase 1 (ROADMAP.md): trust nothing a recognizer claims.  The candidate
+        is re-compiled and compared against the original solid; if it is not
+        the same shape, the solid falls back to `raw`, which is geometrically
+        faithful by construction.  This converts silent geometry corruption
+        into a safe loss of helper fidelity.
+        """
+        text, recognized, kind = self._emit_solid_dispatch(
+            solid, name, indent, is_entity_brush)
+
+        if (not self.validate_recognitions or not recognized
+                or kind in self._VALIDATION_EXEMPT):
+            return text, recognized, kind
+
+        if self._recognition_is_faithful(solid, text):
+            self.n_validated += 1
+            return text, recognized, kind
+
+        # Rejected: undo the helper stat the dispatch recorded, count the
+        # rejection, and emit the exact side data instead.
+        if self.stats.get(kind):
+            self.stats[kind] -= 1
+        self.stats['raw'] += 1
+        self.n_rejected += 1
+        is_detail = bool(getattr(solid, 'func_detail', False))
+        return (self._emit_raw_brush(solid, name, indent, is_detail=is_detail),
+                False, 'raw')
+
+    def _recognition_is_faithful(self, solid, text: str) -> bool:
+        """True if re-compiling `text` reproduces `solid`'s exact geometry."""
+        planes = _plane_set(getattr(solid, 'sides', ()))
+        if not planes:
+            return False
+        # Key on the candidate text as well as the solid: the verdict is a
+        # property of the (text, original shape) PAIR, so caching on the shape
+        # alone would leak one candidate's verdict onto another.
+        cache_key = (planes, text)
+        cached = self._validation_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        ok = False
+        try:
+            from parser import parse
+            # grid = "1": the comparison must not be fooled by grid snapping.
+            ast = parse('mapversion = "1"\ngrid = "1"\n' + text)
+            if not getattr(ast, 'errors', None):
+                brushes = [b for b in ast.brushes if getattr(b, 'sides', None)]
+                ok = len(brushes) == 1 and _plane_set(brushes[0].sides) == planes
+        except Exception:
+            # Something we cannot even re-compile is not something to trust.
+            ok = False
+
+        self._validation_cache[cache_key] = ok
+        return ok
+
+    def _emit_solid_dispatch(self, solid, name: Optional[str] = None,
+                             indent: str = "",
+                             is_entity_brush: bool = False) -> tuple:
         """Emit one solid as MapDSL.
 
         Returns (text, was_recognized: bool, kind: str).
@@ -3537,6 +3694,11 @@ class MapDSLEmitter:
                 )
                 if stats_line:
                     out.append(f"// Helper stats: {stats_line}")
+            if self.validate_recognitions:
+                out.append(
+                    f"// Recognition validation: validated={self.n_validated} "
+                    f"rejected={self.n_rejected}"
+                )
             out.append("")
 
         # Entities
@@ -3995,14 +4157,16 @@ def _side_normal_robust(side):
 
 def convert_vmf_text(vmf_text: str, phase: int = 6,
                      no_shortcuts: bool = False, no_box: bool = False,
-                     no_multi: bool = False, legacy_emit: bool = False) -> str:
+                     no_multi: bool = False, legacy_emit: bool = False,
+                     validate_recognitions: bool = True) -> str:
     """Convert VMF text to MapDSL text."""
     # Reset the shear+rotation call counter for this map
     import box_recognition
     box_recognition._shear_rot_call_count.count = 0
     doc = _parse_vmf_document_rich(vmf_text)
     emitter = MapDSLEmitter(phase=phase, no_shortcuts=no_shortcuts, no_box=no_box,
-                            no_multi=no_multi, legacy_emit=legacy_emit)
+                            no_multi=no_multi, legacy_emit=legacy_emit,
+                            validate_recognitions=validate_recognitions)
     return emitter.emit_document(doc)
 
 
@@ -4066,7 +4230,8 @@ def _lookup_recognition(recognition_map: dict, name: Optional[str]) -> bool:
 def convert_vmf_text_debug(vmf_text: str, phase: int = 6,
                            no_shortcuts: bool = False, no_box: bool = False,
                            no_multi: bool = False,
-                           legacy_emit: bool = False) -> str:
+                           legacy_emit: bool = False,
+                           validate_recognitions: bool = True) -> str:
     """Round-trip VMF → MapDSL → VMF with debug visgroups.
 
     Returns VMF text where all original visgroups are stripped and replaced
@@ -4090,6 +4255,7 @@ def convert_vmf_text_debug(vmf_text: str, phase: int = 6,
     reverse_emitter = MapDSLEmitter(
         phase=phase, no_shortcuts=no_shortcuts, no_box=no_box,
         no_multi=no_multi, legacy_emit=legacy_emit,
+        validate_recognitions=validate_recognitions,
     )
     mapdsl_text = reverse_emitter.emit_document(doc)
     recognition_map = reverse_emitter.recognition_map
@@ -4180,7 +4346,8 @@ def convert_file(input_path: str, output_path: Optional[str] = None,
                  phase: int = 6, no_shortcuts: bool = False,
                  no_box: bool = False, no_multi: bool = False,
                  legacy_emit: bool = False,
-                 debug_visgroups: bool = False) -> str:
+                 debug_visgroups: bool = False,
+                 validate_recognitions: bool = True) -> str:
     """Convert a .vmf file.
 
     If `debug_visgroups` is False (default): produces .vmdsl MapDSL text.
@@ -4192,11 +4359,13 @@ def convert_file(input_path: str, output_path: Optional[str] = None,
         out = convert_vmf_text_debug(
             text, phase=phase, no_shortcuts=no_shortcuts, no_box=no_box,
             no_multi=no_multi, legacy_emit=legacy_emit,
+            validate_recognitions=validate_recognitions,
         )
     else:
         out = convert_vmf_text(
             text, phase=phase, no_shortcuts=no_shortcuts, no_box=no_box,
             no_multi=no_multi, legacy_emit=legacy_emit,
+            validate_recognitions=validate_recognitions,
         )
     if output_path:
         Path(output_path).write_text(out, encoding='utf-8')
@@ -4243,6 +4412,10 @@ Debug mode (round-trip with debug visgroups):
                     help='Disable multi-brush recognition (stairs/hollow). Faster on large maps.')
     ap.add_argument('--legacy-emit', action='store_true',
                     help='Emit old bevel()/clip() syntax instead of unified chamfer() syntax.')
+    ap.add_argument('--no-validate', action='store_true',
+                    help='Skip recognition self-validation. Faster on very large maps, '
+                         'but a misrecognised solid then emits a confidently wrong '
+                         'helper call instead of falling back to raw sides.')
     ap.add_argument('--debug-visgroups', action='store_true',
                     help='Debug mode: round-trip VMF → MapDSL → VMF, strip all original '
                          'visgroups, and tag every brush with one of two new visgroups '
@@ -4255,6 +4428,7 @@ Debug mode (round-trip with debug visgroups):
         phase=args.phase, no_shortcuts=args.no_shortcuts, no_box=args.no_box,
         no_multi=args.no_multi, legacy_emit=args.legacy_emit,
         debug_visgroups=args.debug_visgroups,
+        validate_recognitions=not args.no_validate,
     )
     if not args.output:
         sys.stdout.write(text)

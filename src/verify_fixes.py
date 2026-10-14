@@ -275,5 +275,50 @@ test("FooBarBaz spawnflag records a warning",
      any("FooBarBaz" in e.message and e.severity == "warning" for e in ast.errors),
      f"errors={[e.message for e in ast.errors]}")
 
+print("\n=== Phase 1 (ROADMAP): recognition self-validation ===")
+# The guard must ACCEPT a recognition that reproduces the solid exactly and
+# REJECT one that does not.  These test the mechanism rather than any single
+# recognizer bug, so they stay valid as recognition accuracy improves.
+import vmf_to_mapdsl as _v
+
+_ref_ast = parse('brush "a" { box((0 0 0) (128 128 128), "dev/dev_measurewall01a") }')
+_ref_solid = _ref_ast.brushes[0] if _ref_ast.brushes else None
+_em = _v.MapDSLEmitter()
+
+if _ref_solid is None:
+    test("guard test fixture parses", False, "reference box did not parse")
+else:
+    test("guard accepts an exact re-emission",
+         _em._recognition_is_faithful(
+             _ref_solid,
+             'brush "a" { box((0 0 0) (128 128 128), "dev/dev_measurewall01a") }'),
+         "exact re-emission was rejected")
+    test("guard rejects a different size",
+         not _em._recognition_is_faithful(
+             _ref_solid,
+             'brush "a" { box((0 0 0) (64 64 64), "dev/dev_measurewall01a") }'),
+         "a half-size box was accepted as the same shape")
+    test("guard rejects a different shape",
+         not _em._recognition_is_faithful(
+             _ref_solid,
+             'brush "a" { wedge((0 0 0) (128 128 128) "w" "dev/dev_measurewall01a") }'),
+         "a wedge was accepted as a box")
+
+test("validation is on by default",
+     _v.MapDSLEmitter().validate_recognitions is True)
+test("validation can be disabled",
+     _v.MapDSLEmitter(validate_recognitions=False).validate_recognitions is False)
+
+try:
+    _help = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve().parent / 'vmf_to_mapdsl.py'), '--help'],
+        capture_output=True, text=True, encoding='utf-8', errors='replace',
+        timeout=60, cwd=str(_REPO_ROOT),
+    )
+    test("--no-validate is exposed on the CLI", '--no-validate' in _help.stdout,
+         "flag missing from --help")
+except subprocess.TimeoutExpired:
+    test("--no-validate is exposed on the CLI", False, "--help timed out")
+
 print(f"\n\n=== SUMMARY: {passed} passed, {failed} failed ===")
 sys.exit(0 if failed == 0 else 1)
