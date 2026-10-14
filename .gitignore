@@ -6,3 +6,8 @@ __pycache__/
 # Generated test fixtures and run artifacts (see tests/gen_*.py, tests/run_tests.py)
 tests/generated/
 tests/out/
+
+# Local archive of superseded or foreign content — kept on disk, not tracked.
+# Currently holds the old worklog (which had been overwritten with unrelated
+# research notes) so it stops polluting `git status` without being lost.
+archive/
