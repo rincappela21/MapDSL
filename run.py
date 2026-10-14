@@ -17,14 +17,26 @@ Usage:
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 SRC = ROOT / "src"
+TESTS = ROOT / "tests"
 VENV = ROOT / ".venv"
 REQUIREMENTS = ROOT / "requirements.txt"
+
+# The round-trip suite is expected to have failures while the recognition work
+# in ROADMAP.md is in progress, so `run.py test` asserts it has not REGRESSED
+# rather than that it is fully green. CI fails if the pass count drops below
+# this number; raise it whenever a phase improves the number.
+BASELINE_FILE = TESTS / "roundtrip_baseline.txt"
+
+# Fixtures that are expected to fail to compile (intentionally malformed).
+EXPECTED_COMPILE_FAILURES = {"broken_test.vmdsl"}
 
 # Make the src/ modules (including console_compat) importable.
 if str(SRC) not in sys.path:
@@ -97,6 +109,7 @@ def _usage() -> str:
         "  check <file.vmdsl>        — validate MapDSL syntax + assets\n"
         "  preview <file.vmf>        — render a preview PNG\n"
         "  vmf_to_mapdsl <file.vmf>  — convert VMF back to MapDSL\n"
+        "  test [--quick]            — run the full check suite (CI gate)\n"
         "  setup                     — create/refresh the .venv and install deps\n"
     )
 
@@ -162,6 +175,113 @@ def _module_available(python: Path, module: str) -> bool:
         return False
 
 
+def _run(cmd: list[str], cwd: Path | None = None) -> tuple[int, str]:
+    """Run a command and return (returncode, combined output).
+
+    Never raises on a non-zero exit — the caller decides what is a failure.
+    """
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", cwd=str(cwd) if cwd else None)
+        return p.returncode, (p.stdout or "") + (p.stderr or "")
+    except OSError as e:
+        return 127, f"ERROR: {e}"
+
+
+def _read_baseline() -> int | None:
+    try:
+        return int(BASELINE_FILE.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _stage_compileall(py: Path) -> bool:
+    rc, out = _run([str(py), "-m", "compileall", "-q", "src", "tests", "research"], cwd=ROOT)
+    ok = rc == 0
+    print(f"  compileall (src, tests, research) .......... {'PASS' if ok else 'FAIL'}")
+    if not ok:
+        print(out[-1500:])
+    return ok
+
+
+def _stage_verify_fixes(py: Path) -> bool:
+    rc, out = _run([str(py), str(SRC / "verify_fixes.py")], cwd=ROOT)
+    summary = next((ln.strip() for ln in reversed(out.splitlines()) if "SUMMARY" in ln), "")
+    ok = rc == 0 and "0 failed" in summary
+    print(f"  verify_fixes ({summary or 'no summary'}) ... {'PASS' if ok else 'FAIL'}")
+    if not ok:
+        print(out[-1500:])
+    return ok
+
+
+def _stage_examples(py: Path) -> bool:
+    """Every example must compile except the deliberately-malformed ones."""
+    unexpected = []
+    examples = sorted((ROOT / "examples").glob("*.vmdsl"))
+    with tempfile.TemporaryDirectory(prefix="mapdsl_runpy_") as tmp:
+        out_vmf = Path(tmp) / "example.vmf"
+        for f in examples:
+            rc, out = _run([str(py), str(SRC / "mapdsl.py"), "compile", str(f),
+                            "-o", str(out_vmf)], cwd=ROOT)
+            if rc != 0 and f.name not in EXPECTED_COMPILE_FAILURES:
+                unexpected.append(f.name)
+                print(f"    unexpected failure: {f.name}\n{out[-600:]}")
+    ok = not unexpected
+    print(f"  examples compile ({len(examples)} files, {len(EXPECTED_COMPILE_FAILURES)} expected fail) ... "
+          f"{'PASS' if ok else 'FAIL'}")
+    return ok
+
+
+def _stage_roundtrip(py: Path) -> bool:
+    """Round-trip matrix: assert no regression against the recorded baseline."""
+    baseline = _read_baseline()
+    if baseline is None:
+        print(f"  round-trip vs baseline ......... FAIL (cannot read {BASELINE_FILE.name})")
+        return False
+    rc, out = _run([str(py), str(TESTS / "run_tests.py")], cwd=ROOT)
+    m = re.search(r"Round-trip PASS:\s+(\d+)/(\d+)", out)
+    if not m:
+        print("  round-trip vs baseline ......... FAIL (could not read a pass count)")
+        print(out[-1500:])
+        return False
+    passed, total = int(m.group(1)), int(m.group(2))
+    if passed < baseline:
+        print(f"  round-trip vs baseline ......... FAIL ({passed}/{total} < baseline {baseline})")
+        print(out[-1500:])
+        return False
+    note = f" (improved by {passed - baseline}; consider raising the baseline)" if passed > baseline else ""
+    print(f"  round-trip vs baseline ({baseline}) ... PASS ({passed}/{total}){note}")
+    return True
+
+
+def run_checks(quick: bool) -> int:
+    """Run the whole check suite. Returns 0 only if every stage passed."""
+    py, which = _choose_interpreter()
+    print("=== MapDSL check suite ===")
+    print(f"Interpreter: {py} ({which})")
+    print()
+
+    failures = 0
+    if not _stage_compileall(py):
+        failures += 1
+    if not _stage_verify_fixes(py):
+        failures += 1
+    if not _stage_examples(py):
+        failures += 1
+
+    if quick:
+        print("  round-trip vs baseline ......... SKIPPED (--quick)")
+    elif not _stage_roundtrip(py):
+        failures += 1
+
+    print()
+    if failures:
+        print(f"=== {failures} STAGE(S) FAILED ===")
+        return 1
+    print("=== ALL CHECKS PASSED ===")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     # Unicode usage text (—) must not depend on the console code page.
     enable_utf8_console()
@@ -173,6 +293,8 @@ def main(argv: list[str]) -> int:
     cmd = argv[0]
     if cmd == "setup":
         return setup_venv()
+    if cmd == "test":
+        return run_checks(quick="--quick" in argv[1:])
 
     if cmd not in _COMMANDS:
         print(f"error: unknown command {cmd!r}\n", file=sys.stderr)

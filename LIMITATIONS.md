@@ -6,11 +6,27 @@ reference when authoring maps — avoid relying on these features.
 ## NOT Implemented
 
 ### CSG Operations (§5.10-5.13)
-- `subtract(A, B)` — MVP stub only (centroid-based culling, not proper CSG)
-- `intersect(A, B)` — returns A unchanged
-- `union(A, B)` — returns [A, B] (no merging)
-- `hull(A, B)` — returns A unchanged
-- Proper Sutherland-Hodgman 3D clipping is not implemented
+
+*Status verified empirically by compiling two overlapping boxes through each
+operation — `A = (0 0 0)-(128 128 128)`, `B = (64 64 0)-(192 192 128)`.*
+
+- `subtract(A, B)` — **works.** Produces a correct convex decomposition
+  (2 pieces for the boxes above, matching `A \ B`). May still create sliver
+  brushes on edge cases.
+- `intersect(A, B)` — **works.** Returns the true intersection
+  (verified: `(64 64 0)-(128 128 128)`).
+- `hull(A, B)` — **works.** Returns the convex envelope
+  (verified: `(0 0 0)-(192 192 128)`).
+- `union(A, B)` — **BROKEN: silently emits nothing.** Both input brushes are
+  dropped, so any `union(...)` deletes geometry with no error and no warning.
+  Root cause: the parser marks every `ref()` argument of `union` as
+  `_csg_consumed` (`src/parser.py`, the CSG consume list), but `union_brushes`
+  (`src/brush_helpers.py`) returns *those same brush objects* as its result —
+  so consuming the inputs consumes the result too. Workaround: declare the two
+  brushes as separate top-level brushes, which is what `union` is defined to
+  produce anyway.
+- Clipping is implemented with `scipy.spatial` (`HalfspaceIntersection` /
+  `ConvexHull`), not Sutherland-Hodgman 3D clipping.
 
 ### Displacement Features (§4.11)
 - `offsets` and `offset_normals` sub-blocks are auto-generated as zeros

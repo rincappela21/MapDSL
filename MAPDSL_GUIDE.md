@@ -27,6 +27,7 @@
 18. [CLI Reference](#18-cli-reference)
 19. [Known Limitations](#19-known-limitations)
 20. [Valid Material & Model Names](#20-valid-material--model-names)
+21. [Reachability Validation](#21-reachability-validation)
 
 ---
 
@@ -229,7 +230,7 @@ subtract(ref("wall"), ref("cutter"))   # Carve a hole — produces 3 brushes
 | `subtract(A, B)` | Remove B's volume from A | Multiple convex brushes (A minus B) |
 | `intersect(A, B)` | Keep overlapping volume | 1 brush (A ∩ B) |
 | `hull(A, B)` | Convex envelope | 1 brush containing both |
-| `union(A, B)` | Passthrough | [A, B] as separate brushes |
+| `union(A, B)` | Passthrough | ⚠️ **Broken — emits nothing, see §19** |
 
 **Input brushes are consumed** — the original `wall` and `cutter` are NOT emitted. Only the CSG result brushes appear in the VMF.
 
@@ -582,6 +583,7 @@ Global flags: `--strict`, `--no-warn <class>`, `-v`, `--validate-only`
 
 - **CSG subtract**: Produces correct convex pieces but may create sliver brushes on edge cases
 - **`intersect`**: Works but returns a single brush (no multi-piece support)
+- **`union`**: **Broken** — silently emits *nothing* (both input brushes are dropped). Do not use; declare the brushes separately instead. See §5.
 - **Displacement**: `offsets`, `offset_normals`, `allowed_verts` auto-generated as defaults
 - **Prefab params**: `height` override scales Z; other params not fully wired
 - **Poisson disk sampling**: Not implemented (use `uniform` or `stratified`)
@@ -665,7 +667,7 @@ Global flags: `--strict`, `--no-warn <class>`, `-v`, `--validate-only`
 
 ---
 
-## 17. Reachability Validation
+## 21. Reachability Validation
 
 ### Reach Points
 

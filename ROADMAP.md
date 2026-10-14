@@ -172,9 +172,17 @@ Each item ships with a fixture in `tests/` and an entry deleted from
    `src/parser.py`, and unlocks classname / keyvalue / I/O-signature validation
    (the guide already warns about outputs to nonexistent entities; FGD makes it
    exact). Also fixes spawnflag *names* in reverse conversion.
-2. **Real CSG** — `intersect` / `hull` / `union`. Either implement properly
-   (Sutherland–Hodgman 3D) or remove from both docs. Do not leave the guide and
-   LIMITATIONS contradicting each other.
+2. **Real CSG** — `intersect` / `hull` / `union`. `subtract`, `intersect` and
+   `hull` are **verified working**; only `union` is broken (see below). Either
+   fix it or remove it from both docs — do not leave the guide and LIMITATIONS
+   contradicting each other.
+   - **`union(A, B)` is a confirmed silent-failure bug** (`src/parser.py`, CSG
+     consume list): the parser marks union's `ref()` arguments `_csg_consumed`,
+     but `union_brushes` (`src/brush_helpers.py`) returns *those same brush
+     objects* as its result — so consuming the inputs consumes the result and
+     both brushes vanish with no error. Either drop `union` from the consume
+     list, or have `union_brushes` return copies. Only exercised by a generated
+     fixture outside the round-trip harness, so the fix is low-risk.
 3. **Texture system** — `align = world|face`, `scale = N`, `lock = true`.
 4. **Displacement** — `subdiv`, real `offsets`/`offset_normals`/`allowed_verts`,
    and reject displacement-on-brush-entity (spec requires an error).
