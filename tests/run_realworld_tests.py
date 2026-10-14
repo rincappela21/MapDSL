@@ -1,29 +1,62 @@
 #!/usr/bin/env python3
 """Run the VMF→MapDSL converter on real-world maps and report recognition stats.
 
-Tests all large VMF files in /home/z/scatter_impl/ and reports:
+Runs the converter over the bundled real-world sample maps and reports:
 - Total solids
 - Recognition breakdown (box, cylinder, wedge, stairs, hollow, angled_wall, prism, bevel, clip, subtract)
 - Coverage percentage (recognized vs raw fallback)
 - Time taken
 - Any errors/crashes
+
+Cross-platform: paths are derived from this file, and the map directory can
+be pointed elsewhere with the MAPDSL_VMF_DIR environment variable. Missing
+maps are skipped rather than crashing.
 """
+import os
 import sys
 import time
 from pathlib import Path
-sys.path.insert(0, '/home/z/scatter_impl')
-sys.path.insert(0, '/home/z/scatter_impl/preview')
+
+# Repo-relative module discovery (works on any OS and cwd).
+_TESTS_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _TESTS_DIR.parent
+_SRC_DIR = _REPO_ROOT / "src"
+for _p in (str(_SRC_DIR), str(_SRC_DIR / "preview")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 import vmf_to_mapdsl as v
 import vmf_mesh
+from console_compat import enable_utf8_console
 
-VMF_FILES = [
-    "/home/z/scatter_impl/showcase.vmf",
-    "/home/z/scatter_impl/ultimate_stress.vmf",
-    "/home/z/scatter_impl/stress_test.vmf",
-    "/home/z/scatter_impl/map.vmf",
-    "/home/z/scatter_impl/project_frostpoint.vmf",
-    "/home/z/scatter_impl/project_frostpoint2.vmf",
+enable_utf8_console()
+
+# Where the sample .vmf files live. Override with MAPDSL_VMF_DIR=...
+if os.environ.get("MAPDSL_VMF_DIR"):
+    _VMF_DIRS = [Path(os.environ["MAPDSL_VMF_DIR"])]
+else:
+    _VMF_DIRS = [_REPO_ROOT, _REPO_ROOT / "proof_of_concept"]
+
+_SAMPLE_NAMES = [
+    "showcase.vmf",
+    "ultimate_stress.vmf",
+    "stress_test.vmf",
+    "map.vmf",
+    "project_frostpoint.vmf",
+    "project_frostpoint2.vmf",
 ]
+
+
+def _find_map(name: str) -> str:
+    """Return the first existing path for *name* across the search dirs."""
+    for d in _VMF_DIRS:
+        candidate = d / name
+        if candidate.exists():
+            return str(candidate)
+    return str(_VMF_DIRS[0] / name)   # reported as SKIP by main()
+
+
+VMF_FILES = [_find_map(n) for n in _SAMPLE_NAMES]
 
 
 def analyze_vmf(vmf_path: str):
@@ -96,7 +129,9 @@ def analyze_vmf(vmf_path: str):
     print(f"  Output lines: {output_lines}")
 
     # Save the output
-    out_path = f"/tmp/my-project/scripts/mapdsl_tests/rev/{name}_rev.vmdsl"
+    out_dir = _TESTS_DIR / "out" / "realworld"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / f"{name}_rev.vmdsl"
     Path(out_path).write_text(result, encoding='utf-8')
     print(f"  Saved: {out_path}")
 

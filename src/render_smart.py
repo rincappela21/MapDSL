@@ -5,7 +5,13 @@ place the camera INSIDE the skybox looking at the play-area centroid.
 For maps without skybox (yay2), just use the standard 3/4 view.
 """
 import sys
-sys.path.insert(0, '/home/z/my-project/mapdsl_restore/src')
+from pathlib import Path as _Path
+
+# Put this file's directory (src/) and its preview/ subdir on sys.path so the
+# ``preview`` package imports below resolve regardless of the cwd or platform.
+_SRC_DIR = _Path(__file__).resolve().parent
+sys.path.insert(0, str(_SRC_DIR))
+sys.path.insert(0, str(_SRC_DIR / "preview"))
 
 import numpy as np
 import trimesh

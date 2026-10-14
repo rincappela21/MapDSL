@@ -3,28 +3,43 @@
 
 The full maps have 6,000-10,000 solids; the O(n²) BFS would take hours.
 We extract the first 500 solids from each map for a representative sample.
+
+The maps are not bundled with the repo; point MAPDSL_TF2_DIR at a folder of
+decompiled .vmf files to use them (missing maps are skipped, not fatal).
 """
+import os
 import sys
 import time
 import tempfile
 from pathlib import Path
-sys.path.insert(0, '/home/z/scatter_impl')
-sys.path.insert(0, '/home/z/scatter_impl/preview')
+
+# Repo-relative module discovery (works on any OS and cwd).
+_TESTS_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _TESTS_DIR.parent
+_SRC_DIR = _REPO_ROOT / "src"
+for _p in (str(_SRC_DIR), str(_SRC_DIR / "preview")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 import vmf_to_mapdsl as v
 import vmf_mesh
+from console_compat import enable_utf8_console
 
-TF2_MAPS = [
-    "/tmp/tf2maps/pl_frostcliff_d.vmf",
-    "/tmp/tf2maps/koth_king_d.vmf",
-    "/tmp/tf2maps/cp_coldfront_d.vmf",
-    "/tmp/tf2maps/ctf_doublecross_event_d.vmf",
-    "/tmp/tf2maps/cp_sunshine_d.vmf",
-    "/tmp/tf2maps/cp_snakewater_final1_d.vmf",
-    "/tmp/tf2maps/pl_goldrush_d.vmf",
-    "/tmp/tf2maps/koth_slasher_d.vmf",
-]
+enable_utf8_console()
 
-OUT_DIR = Path("/tmp/my-project/scripts/mapdsl_tests/tf2_rev")
+_TF2_DIR = Path(os.environ.get("MAPDSL_TF2_DIR", str(Path(tempfile.gettempdir()) / "tf2maps")))
+TF2_MAPS = [str(_TF2_DIR / n) for n in (
+    "pl_frostcliff_d.vmf",
+    "koth_king_d.vmf",
+    "cp_coldfront_d.vmf",
+    "ctf_doublecross_event_d.vmf",
+    "cp_sunshine_d.vmf",
+    "cp_snakewater_final1_d.vmf",
+    "pl_goldrush_d.vmf",
+    "koth_slasher_d.vmf",
+)]
+
+OUT_DIR = _TESTS_DIR / "out" / "tf2_rev"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 SUBSET_SIZE = 500
@@ -100,8 +115,8 @@ def analyze_vmf(vmf_path: str):
     subset_solids = solids[:SUBSET_SIZE]
     print(f"  Subset: {len(subset_solids)} solids (first {SUBSET_SIZE})")
     
-    # Write subset VMF
-    tmp_path = f"/tmp/tf2_{name}_subset.vmf"
+    # Write subset VMF (cross-platform temp location)
+    tmp_path = str(Path(tempfile.gettempdir()) / f"tf2_{name}_subset.vmf")
     write_subset_vmf(subset_solids, entities, tmp_path)
     
     # Parse subset to verify

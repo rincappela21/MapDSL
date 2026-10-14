@@ -33,20 +33,27 @@ import time
 from pathlib import Path
 from collections import defaultdict
 
-# --- Make the scatter_impl importable ---
-sys.path.insert(0, '/home/z/scatter_impl')
-sys.path.insert(0, '/home/z/scatter_impl/preview')
+# --- Repo-relative module discovery (works on any OS and cwd) ---
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+for _p in (str(_REPO_ROOT / "src"), str(_REPO_ROOT / "src" / "preview")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 import vmf_to_mapdsl as v   # noqa: E402
+from console_compat import enable_utf8_console   # noqa: E402
 
 
 # ============================================================================
 # Test inputs
 # ============================================================================
 
+import os
+import tempfile
+# Decompiled TF2 maps are not bundled; point MAPDSL_TF2_DIR at a folder of them.
+_TF2_DIR = Path(os.environ.get("MAPDSL_TF2_DIR", str(Path(tempfile.gettempdir()) / "tf2maps")))
 TF2_MAPS = {
-    'goldrush':    '/tmp/tf2maps/pl_goldrush_d.vmf',
-    'koth_king':   '/tmp/tf2maps/koth_king_d.vmf',
-    'snakewater':  '/tmp/tf2maps/cp_snakewater_final1_d.vmf',
+    'goldrush':    str(_TF2_DIR / 'pl_goldrush_d.vmf'),
+    'koth_king':   str(_TF2_DIR / 'koth_king_d.vmf'),
+    'snakewater':  str(_TF2_DIR / 'cp_snakewater_final1_d.vmf'),
 }
 
 # Default subset size — small enough to keep snakewater under ~2 minutes
@@ -56,7 +63,7 @@ SNAKEWATER_N = 80
 
 # Synthetic test VMFs (known TRUE positives) — used to measure false-negative
 # rate of proposed heuristics.
-SYNTH_DIR = Path('/home/z/my-project/scripts/mapdsl_tests/vmf')
+SYNTH_DIR = _REPO_ROOT / 'tests' / 'out' / 'vmf'
 
 
 # ============================================================================
@@ -717,6 +724,7 @@ def analyze_synthetic():
 # ============================================================================
 
 def main():
+    enable_utf8_console()
     ap = argparse.ArgumentParser()
     ap.add_argument('--map', choices=list(TF2_MAPS.keys()) + ['all'],
                     default='all')
@@ -785,7 +793,7 @@ def main():
 
     if args.json:
         Path(args.json).write_text(json.dumps(results, indent=2, default=str),
-                                    encoding='utf-8')
+                                   encoding='utf-8')
         print(f"\nJSON written: {args.json}")
 
 

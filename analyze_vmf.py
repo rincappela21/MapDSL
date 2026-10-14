@@ -1,6 +1,7 @@
 import re, sys
 
-with open(sys.argv[1]) as f:
+# Explicit UTF-8 (Windows would otherwise default to the ANSI code page).
+with open(sys.argv[1], encoding='utf-8', errors='replace') as f:
     content = f.read()
 
 # Find all solid blocks

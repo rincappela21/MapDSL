@@ -2,3 +2,7 @@ __pycache__/
 *.pyc
 .venv/
 *.vmf.bak
+
+# Generated test fixtures and run artifacts (see tests/gen_*.py, tests/run_tests.py)
+tests/generated/
+tests/out/

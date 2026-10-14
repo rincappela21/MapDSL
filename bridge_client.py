@@ -86,7 +86,7 @@ def load_cfg():
             f"or set BRIDGE_CFG_PATH env var"
         )
     try:
-        with CFG_PATH.open() as f:
+        with CFG_PATH.open(encoding='utf-8') as f:
             cfg = json.load(f)
     except json.JSONDecodeError as e:
         sys.exit(f"config file is not valid JSON: {e}")

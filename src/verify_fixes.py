@@ -4,7 +4,14 @@
 Each test exercises one specific fix from the audit.
 """
 import sys
-sys.path.insert(0, '/home/z/scatter_impl')
+from pathlib import Path
+
+# Make sure this script's own directory (src/) is importable on any platform.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from console_compat import enable_utf8_console
+
+enable_utf8_console()
 
 from parser import parse
 from emitter import VMFEmitter
@@ -35,8 +42,12 @@ for src in [
 ]:
     try:
         result = subprocess.run(
-            ['python3', '-c', f'from parser import parse; parse({src!r})'],
-            capture_output=True, text=True, timeout=5,
+            [sys.executable, '-c', f'from parser import parse; parse({src!r})'],
+            # 20s, not 5s: an infinite loop still trips this, but a cold
+            # first import of numpy/scipy (Windows AV scan) no longer does.
+            capture_output=True, text=True, timeout=20,
+            encoding='utf-8', errors='replace',
+            cwd=str(Path(__file__).resolve().parent),
         )
         test(f"no hang: {src[:50]}...", result.returncode in (0, 1),
              f"exit={result.returncode}")
@@ -44,12 +55,24 @@ for src in [
         test(f"no hang: {src[:50]}...", False, "TIMED OUT (infinite loop)")
 
 print("\n=== Phase 1.2: check subcommand crash ===")
-result = subprocess.run(
-    ['python3', 'mapdsl.py', 'check', 'helpers_test.vmdsl'],
-    capture_output=True, text=True, timeout=10, cwd='/home/z/scatter_impl',
-)
-test("mapdsl.py check doesn't crash", result.returncode == 0,
-     f"exit={result.returncode} {result.stderr[:200]}")
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+try:
+    result = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve().parent / 'mapdsl.py'),
+         'check', str(_REPO_ROOT / 'examples' / 'helpers_test.vmdsl')],
+        # 60s, not 10s: `check` loads the asset DB and the first run on a cold
+        # machine can exceed 10s. Crucially this is guarded — an unguarded
+        # TimeoutExpired used to abort the whole suite instead of failing
+        # just this one check.
+        capture_output=True, text=True, timeout=60,
+        encoding='utf-8', errors='replace',
+        cwd=str(_REPO_ROOT),
+    )
+    test("mapdsl.py check doesn't crash", result.returncode == 0,
+         f"exit={result.returncode} {result.stderr[:200]}")
+except subprocess.TimeoutExpired:
+    test("mapdsl.py check doesn't crash", False,
+         "TIMED OUT after 60s")
 
 print("\n=== Phase 1.3: multi-brush guard list ===")
 # Each of these should error, not silently flatten

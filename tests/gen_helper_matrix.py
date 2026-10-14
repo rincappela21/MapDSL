@@ -6,13 +6,21 @@ polyhedron, extrude, revolve, arch, stairs, hollow, angled_wall, prism,
 bevel, clip) at multiple sizes/parameters. Used to test both forward
 compilation (VMF generation) and reverse conversion (VMF detection).
 
-Output: /home/z/my-project/scripts/mapdsl_tests/vmdsl/helper_matrix/<helper>_<variant>.vmdsl
+Output: <repo>/tests/generated/helper_matrix/<helper>_<variant>.vmdsl
 """
 from __future__ import annotations
 import sys
 from pathlib import Path
 
-OUT_DIR = Path("/home/z/my-project/scripts/mapdsl_tests/vmdsl/helper_matrix")
+# Shared console helper (keeps Unicode output working on Windows).
+_SRC = Path(__file__).resolve().parent.parent / "src"
+if str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
+from console_compat import enable_utf8_console  # noqa: E402
+
+enable_utf8_console()
+
+OUT_DIR = Path(__file__).resolve().parent / "generated" / "helper_matrix"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 PARENT_MATERIAL = "dev/dev_measurewall01a"

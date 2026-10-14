@@ -20,6 +20,7 @@ from pathlib import Path
 # Make sure we can find our modules
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from console_compat import enable_utf8_console
 from lexer import lex
 from parser import parse
 from emitter import emit_vmf
@@ -70,6 +71,8 @@ def compile_file(input_path: str, output_path: str = None,
 
 
 def main():
+    # Ensure Unicode diagnostics (✗ ⚠ ✓ ℹ →) never crash on Windows consoles.
+    enable_utf8_console()
     parser = argparse.ArgumentParser(description='MapDSL Compiler')
     # Global flags that apply to compile and check
     parser.add_argument('--strict', action='store_true',

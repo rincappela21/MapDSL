@@ -10,11 +10,13 @@ import json
 import difflib
 from pathlib import Path
 from ast_nodes import MapFile, Brush, Entity
+from console_compat import enable_utf8_console
 
 
 class AssetValidator:
     def __init__(self, asset_db_path: str):
-        with open(asset_db_path) as f:
+        # Explicit UTF-8 (Windows would otherwise default to the ANSI code page).
+        with open(asset_db_path, encoding='utf-8') as f:
             db = json.load(f)
         self.materials = set(db.get("materials", []))
         self.models = set(db.get("models", []))
@@ -166,6 +168,9 @@ class AssetValidator:
     
     def print_report(self, issues: list[dict]):
         """Print a human-readable validation report."""
+        # The report uses ✓ / ✗ / ⚠ / ℹ glyphs; make sure writing them to a
+        # Windows console can't raise UnicodeEncodeError.
+        enable_utf8_console()
         errors = [i for i in issues if i["severity"] == "error"]
         warnings = [i for i in issues if i["severity"] == "warning"]
         infos = [i for i in issues if i["severity"] == "info"]

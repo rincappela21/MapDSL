@@ -436,6 +436,13 @@ class VMFEmitter:
         lines.append(f'{indent}\teditor')
         lines.append(f'{indent}\t{{')
         lines.append(f'{indent}\t\t"color" "0 160 249"')
+        # Debug-mode visgroup tagging: if the brush has a `_debug_visgroup_id`
+        # in helper_params (set by vmf_to_mapdsl.py --debug-visgroups), emit
+        # it as the solid's visgroupid. This lets the user toggle visibility
+        # of "Recovered" vs "Not Recovered" brushes directly in Hammer.
+        debug_vg = brush.helper_params.get('_debug_visgroup_id')
+        if debug_vg is not None:
+            lines.append(f'{indent}\t\t"visgroupid" "{int(debug_vg)}"')
         lines.append(f'{indent}\t\t"visgroupshown" "1"')
         lines.append(f'{indent}\t\t"visgroupautoshown" "1"')
         lines.append(f'{indent}\t}}')
@@ -1290,7 +1297,19 @@ class VMFEmitter:
                 if self.visgroup_id <= max_scatter_id:
                     self.visgroup_id = max_scatter_id + 1
             for vg in user_visgroups:
-                vid = self.alloc_visgroup_id()
+                # Respect an explicit 'visgroupid' if the caller set one
+                # (used by vmf_to_mapdsl.py --debug-visgroups to force
+                # IDs 1=Recovered and 2=Not Recovered so brushes can be
+                # tagged with the matching visgroupid at parse time).
+                explicit_vid = vg.get('visgroupid')
+                if explicit_vid is not None:
+                    vid = int(explicit_vid)
+                    # Keep the emitter's counter in sync so a subsequent
+                    # alloc_visgroup_id() won't collide with our explicit ID.
+                    if self.visgroup_id <= vid:
+                        self.visgroup_id = vid + 1
+                else:
+                    vid = self.alloc_visgroup_id()
                 color = vg.get('color', '128 128 128')
                 lines.append("\t\tvisgroup")
                 lines.append("\t\t{")
@@ -1447,9 +1466,20 @@ class VMFEmitter:
         # world
         # Filter out CSG-consumed brushes (input brushes that were subtracted/intersected/etc).
         # These are marked with _csg_consumed = True in helper_params by the parser.
-        world_brushes = [b for b in m.brushes
-                         if b.func != 'detail'
-                         and not b.helper_params.get('_csg_consumed', False)]
+        #
+        # Debug-mode (--debug-visgroups): keep func_detail brushes in the
+        # world block so each one can be individually tagged with its own
+        # visgroupid. Otherwise they'd be re-wrapped into a single
+        # func_detail entity and we'd lose per-brush visgroup control.
+        if getattr(self, '_debug_no_func_detail_wrap', False):
+            world_brushes = [b for b in m.brushes
+                             if not b.helper_params.get('_csg_consumed', False)]
+            detail_brushes = []
+        else:
+            world_brushes = [b for b in m.brushes
+                             if b.func != 'detail'
+                             and not b.helper_params.get('_csg_consumed', False)]
+            detail_brushes = [b for b in m.brushes if b.func == 'detail']
         parts.append(self.emit_world(world_brushes, m.header))
         parts.append("")
 
@@ -1459,7 +1489,6 @@ class VMFEmitter:
             parts.append("")
 
         # func_detail
-        detail_brushes = [b for b in m.brushes if b.func == 'detail']
         if detail_brushes:
             detail_ent = Entity(classname='func_detail')
             detail_ent.brushes = detail_brushes

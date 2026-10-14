@@ -11,13 +11,23 @@ Compares:
 - Raw Python tuples (no numpy)
 - Raw Python + Numba @njit
 """
+import os
 import sys
 import time
 import math
+import tempfile
 import numpy as np
+from pathlib import Path
 
-sys.path.insert(0, '/home/z/scatter_impl')
-sys.path.insert(0, '/home/z/scatter_impl/preview')
+# Repo-relative module discovery (works on any OS and cwd).
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+for _p in (str(_REPO_ROOT / "src"), str(_REPO_ROOT / "src" / "preview")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from console_compat import enable_utf8_console
+
+enable_utf8_console()
 
 # --- Version 1: Current numpy implementation ---
 
@@ -228,7 +238,9 @@ def benchmark_real_conversion():
     import vmf_mesh
     from pathlib import Path
     
-    vmf_path = "/tmp/tf2maps/cp_coldfront_d.vmf"
+    # Point MAPDSL_TF2_DIR at a folder of decompiled maps to run this benchmark.
+    _tf2_dir = Path(os.environ.get("MAPDSL_TF2_DIR", str(Path(tempfile.gettempdir()) / "tf2maps")))
+    vmf_path = str(_tf2_dir / "cp_coldfront_d.vmf")
     if not Path(vmf_path).exists():
         print("  SKIP: TF2 map not found")
         return None

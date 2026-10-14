@@ -5,12 +5,21 @@ Tests the scaling limits of both forward compilation and reverse conversion.
 For example: 1, 5, 10, 25, 50 angled_wall brushes, or 1, 3, 6, 10 subtract
 operations with different cutter types.
 
-Output: /home/z/my-project/scripts/mapdsl_tests/vmdsl/count_sweep/<helper>_<count>.vmdsl
+Output: <repo>/tests/generated/count_sweep/<helper>_<count>.vmdsl
 """
 from __future__ import annotations
+import sys
 from pathlib import Path
 
-OUT_DIR = Path("/home/z/my-project/scripts/mapdsl_tests/vmdsl/count_sweep")
+# Shared console helper (keeps Unicode output working on Windows).
+_SRC = Path(__file__).resolve().parent.parent / "src"
+if str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
+from console_compat import enable_utf8_console  # noqa: E402
+
+enable_utf8_console()
+
+OUT_DIR = Path(__file__).resolve().parent / "generated" / "count_sweep"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 PARENT_MATERIAL = "dev/dev_measurewall01a"

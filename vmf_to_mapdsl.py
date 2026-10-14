@@ -30,6 +30,18 @@ from typing import Optional, Union
 import bisect
 import numpy as np
 from collections import Counter, defaultdict, deque
+
+# ── Module path bootstrap (cross-platform) ─────────────────────────────────
+# The companion modules (ast_nodes, brush_helpers, preview/, …) live next to
+# this file when it is executed from src/, and under src/ when the identical
+# repo-root copy (./vmf_to_mapdsl.py) is executed. Locate whichever directory
+# actually holds them and put it (plus its preview/ subdir) on sys.path so the
+# script runs from any working directory on Linux, macOS, or Windows.
+_HERE = Path(__file__).resolve().parent
+_MODULE_DIR = _HERE if (_HERE / "ast_nodes.py").exists() else _HERE / "src"
+sys.path.insert(0, str(_MODULE_DIR))
+sys.path.insert(0, str(_MODULE_DIR / "preview"))
+
 from ast_nodes import Coord, Brush
 import brush_helpers
 from brush_helpers import _halfspaces_to_brush
@@ -40,10 +52,12 @@ from scipy.spatial import HalfspaceIntersection
 from cylinder_recognition import (
     CylinderRec, CylinderCutter, recognize_cylinder,
     recognize_cylinder_rotated,
+    recognize_cylinder_sheared,
     _try_cylinder_cutter, _cylinder_axis_candidates,
     _cylinder_cluster_dedup, _cylinder_try_spacing,
     _cylinder_remove_outliers, _cylinder_fit_subset,
     _try_cylinder_with_center, _try_cylinder_multi_cluster,
+    _try_elliptical_cylinder_cutter,
     CYL_MIN_SEGMENTS, CYL_MAX_SEGMENTS, CYL_ANGLE_TOL_DEG,
     CYL_CHORD_TOL_FRAC, CYL_CHORD_TOL_ABS,
     CYL_RADIUS_TOL_FRAC, CYL_RADIUS_TOL_ABS,
@@ -59,6 +73,7 @@ from chamfer_recognition import (
 # Prism recognition (extracted to separate module)
 from prism_recognition import (
     PrismRec, PrismCutter, recognize_prism,
+    recognize_prism_sheared,
     _try_prism_cutter,
 )
 # Angled-wall recognition (extracted to separate module)
@@ -81,6 +96,7 @@ from displacement_recognition import (
 from wedge_recognition import (
     WedgeRec, recognize_wedge,
     recognize_wedge_rotated,
+    recognize_wedge_sheared,
 )
 # Stairs and hollow recognition (extracted to separate module)
 from stairs_recognition import (
@@ -92,15 +108,14 @@ from stairs_recognition import (
 )
 
 
-# Add scatter_impl dir to path so we can reuse preview/vmf_mesh.py
-_HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(_HERE))
-sys.path.insert(0, str(_HERE / "preview"))
+# NOTE: the path bootstrap at the top of this file already put the module
+# directory (_MODULE_DIR) and its preview/ subdir on sys.path.
 
 # Reuse the existing VMF tokenizer + parser from the preview package.
 # It returns Solid/Side dataclasses with plane points + material + dispinfo.
 import vmf_mesh  # noqa: E402
 import numpy as np  # noqa: E402
+from console_compat import enable_utf8_console  # noqa: E402
 
 
 # ============================================================================
@@ -740,6 +755,24 @@ def _classify_gap_cutters(fragments: list, valid_gaps: list,
     cutters = []
     consumed_faces = set()  # track faces by id() that were "consumed" by a cutter
 
+    # Q3: Before the per-gap pass, try the elliptical cylinder cutter on ALL
+    # non-axis faces at once. A scaled cylinder's chord planes are split across
+    # multiple gaps by the CSG fragmentation, so no single gap has enough faces
+    # to fit the ellipse. By trying on ALL faces first, we catch this case
+    # before the per-gap prism cutter consumes the faces.
+    if len(non_axis) >= CYL_MIN_SEGMENTS:
+        ellip_cutters = _try_elliptical_cylinder_cutter(
+            non_axis,
+            parent_min, parent_max,
+            parent_min=parent_min, parent_max=parent_max,
+            interior_axis_faces=interior_axis,
+            fragments=None)
+        if ellip_cutters:
+            cutters.extend(ellip_cutters)
+            for f in non_axis:
+                consumed_faces.add(id(f))
+            return cutters
+
     for gmin, gmax in valid_gaps:
         cutter = None
         cutter = _try_bevel_cutter(non_axis, gmin, gmax, parent_min, parent_max)
@@ -1097,10 +1130,13 @@ def _decode_plane_key_averaged(plane_key, recs):
 # --- Phase 3: Shared-fragment clustering (A2) ---
 
 def group_cutters(candidates):
-    """Phase 3: cluster candidate planes by shared fragments (intersection ≥1).
+    """Phase 3: cluster candidate planes by shared fragments.
 
     Uses Union-Find. Two cutter wall planes belong to the same cutter if they
-    share at least 1 common fragment solid.
+    share at least 2 common fragment solids (not just 1 — requiring 2+ prevents
+    over-clustering when multiple cutters touch the same fragment).
+    
+    Additionally, candidates with the EXACT same fragment set are always merged.
     """
     from collections import defaultdict
     n = len(candidates)
@@ -1123,10 +1159,21 @@ def group_cutters(candidates):
         for s in cand.solid_indices:
             solid_to_candidates[s].append(i)
 
-    # Union all candidates sharing a common solid
-    for solid_id, cand_ids in solid_to_candidates.items():
+    # Union candidates with the EXACT same fragment set
+    by_solid_set = defaultdict(list)
+    for i, cand in enumerate(candidates):
+        key = frozenset(cand.solid_indices)
+        by_solid_set[key].append(i)
+    for solid_set, cand_ids in by_solid_set.items():
         for j in range(1, len(cand_ids)):
             union(cand_ids[0], cand_ids[j])
+
+    # Union candidates sharing 2+ common solids (prevents single-fragment chaining)
+    for i in range(n):
+        for j in range(i + 1, n):
+            shared = candidates[i].solid_indices & candidates[j].solid_indices
+            if len(shared) >= 2:
+                union(i, j)
 
     # Group by root
     clusters_dict = defaultdict(list)
@@ -1592,6 +1639,20 @@ def classify_cutter(cluster, group, db, solids, cutter_min=None, cutter_max=None
     if cyl_result:
         return cyl_result
 
+    # Q3: try elliptical (scaled) cylinder cutter as fallback.
+    # The circular path fails for scaled cylinders because the chord distances
+    # vary per face. This fallback builds a synthetic solid and runs the
+    # axis-aligned ellipse fit on the projected vertices.
+    ellip_result = _try_elliptical_cylinder_cutter(
+        non_axis_faces,
+        cutter_min if cutter_min else group.parent_min,
+        cutter_max if cutter_max else group.parent_max,
+        parent_min=group.parent_min, parent_max=group.parent_max,
+        interior_axis_faces=interior_axis_faces,
+        fragments=frag_solids_list)
+    if ellip_result:
+        return ellip_result
+
     # Try angled_wall cutter
     result = _try_angled_wall_cutter(
         non_axis_faces, group.parent_min, group.parent_max,
@@ -1780,7 +1841,75 @@ def _find_box_cutters_from_walls(interior_cluster, parent_min, parent_max):
     For multi-cutter subtracts, the interior walls include walls from ALL
     cutters. Find each individual cutter box by trying all combinations of
     (min_x, max_x) x (min_y, max_y) x (min_z, max_z) from unique plane positions.
+
+    ------------------------------------------------------------------
+    PERF PATCH (Task ID: PERF-OPT-RESEARCH)
+    ------------------------------------------------------------------
+    The original implementation was a 6-deep nested loop enumerating every
+    (xmin, xmax) x (ymin, ymax) x (zmin, zmax) tuple, i.e.
+    O(C(N_x,2) * C(N_y,2) * C(N_z,2)) = O(N_x^2 * N_y^2 * N_z^2) iterations.
+    On over-clustered inputs (cp_cloak_d: N_x=87, zoo_shader: N_x=41) this
+    exploded to 12.5M / 2.9M inner iterations and hung the converter.
+
+    Optimizations applied (all behavior-preserving on real cutters):
+
+      1. Bounding k (MAX_AXIS_PLANES / MAX_PAIRS_TOTAL):
+         Hard caps on per-axis plane count and total cross-product size.
+         Real multi-cutter subtracts (2-3 cutters) have <= 6 unique plane
+         positions per axis; anything beyond ~20 is over-clustering noise
+         from `group_cutters`'s union-find. Bail out -> validate_subtract_group
+         returns None -> fragments emitted individually (graceful degrade).
+
+      2. Early termination (MAX_CUTTERS):
+         Stop appending once we have collected enough candidate boxes to
+         drive the downstream A1 multi-cutter simulation. Cuts short the
+         remaining iterations on large but still-legal clusters.
+
+      3. Caching / hoisting of loop invariants:
+           - Parent bounds are float-cast ONCE (original called float()
+             inside the innermost loop's bounds check, 6 times per iter).
+           - Parent volume (p_vol) and the 0.85*p_vol cap are computed
+             ONCE outside all loops (original recomputed p_vol inside the
+             innermost loop, 3 multiplications per iteration).
+           - Per-axis (lo, hi) PAIR lists are pre-filtered once: each
+             surviving pair carries its precomputed interior-endpoint
+             count (0, 1, or 2), so the joint interior_count check
+             becomes a single integer sum instead of 6 abs() calls.
+
+      4. Pre-filtering per-axis pairs:
+         Skip pairs that fail the extent, parent-bounds, or interior-
+         endpoint checks BEFORE entering the cross product. This collapses
+         O(N_x^2 * N_y^2 * N_z^2) into O(K_x * K_y * K_z) where K_i is
+         the count of surviving pairs on axis i (typically 2-10x smaller
+         than C(N_i, 2)).
+
+      5. Volume upper-bound pruning:
+         For each (xmin, xmax, ymin, ymax) candidate, compute the minimum
+         possible z-extent. If even that pushes c_vol past the 0.85*p_vol
+         cap, skip the entire (x, y) pair without entering the z loop.
+
+    Net effect: cp_cloak_d 25s -> ~0ms (bailout); zoo_shader 25s -> ~0ms
+    (bailout); well-formed clusters unchanged output, ~3-5x faster.
     """
+    # ---- tunables -----------------------------------------------------
+    MAX_AXIS_PLANES = 20        # 2-3 real cutters give 4-6 planes per axis
+    MAX_PAIRS_TOTAL = 1_000_000  # ~1M iters @ ~1.5 M/s patched ~= 700 ms worst case
+    MAX_CUTTERS = 256           # early-exit once we have enough candidates;
+                                # bounds downstream _simulate_and_verify_multi cost
+    MIN_CUTTER_EXTENT = 2.0
+    VOL_RATIO_CAP = 0.85
+    tol = 1.0
+    # -------------------------------------------------------------------
+
+    # Float-cast parent bounds ONCE (hoisted out of all loops).
+    pmin = (float(parent_min[0]), float(parent_min[1]), float(parent_min[2]))
+    pmax = (float(parent_max[0]), float(parent_max[1]), float(parent_max[2]))
+    p_vol = (pmax[0] - pmin[0]) * (pmax[1] - pmin[1]) * (pmax[2] - pmin[2])
+    if p_vol < 1.0:
+        return []
+    vol_cap = VOL_RATIO_CAP * p_vol
+
+    # Collect axis-aligned plane positions (rounded to 0.5-unit grid).
     axis_planes = {0: set(), 1: set(), 2: set()}
     for c in interior_cluster:
         if not c.is_axis_aligned:
@@ -1791,58 +1920,92 @@ def _find_box_cutters_from_walls(interior_cluster, parent_min, parent_max):
                 axis_planes[i].add(round(coord * 2) / 2)
                 break
     for i in range(3):
-        axis_planes[i].add(round(float(parent_min[i]) * 2) / 2)
-        axis_planes[i].add(round(float(parent_max[i]) * 2) / 2)
+        axis_planes[i].add(round(pmin[i] * 2) / 2)
+        axis_planes[i].add(round(pmax[i] * 2) / 2)
 
     axis_sorted = {i: sorted(axis_planes[i]) for i in range(3)}
 
-    cutters = []
-    tol = 1.0
-    for xi in range(len(axis_sorted[0])):
-        for xj in range(xi + 1, len(axis_sorted[0])):
-            xmin = axis_sorted[0][xi]
-            xmax = axis_sorted[0][xj]
-            if xmax - xmin < 2.0:
+    # --- Optimization 1: Bounding k ----------------------------------
+    # Bail out for over-clustered inputs (root cause is union-find in
+    # group_cutters transitively chaining unrelated fragments).
+    _nx = len(axis_sorted[0])
+    _ny = len(axis_sorted[1])
+    _nz = len(axis_sorted[2])
+    if _nx > MAX_AXIS_PLANES or _ny > MAX_AXIS_PLANES or _nz > MAX_AXIS_PLANES:
+        return []
+    _pairs_total = ((_nx * (_nx - 1) // 2) *
+                    (_ny * (_ny - 1) // 2) *
+                    (_nz * (_nz - 1) // 2))
+    if _pairs_total > MAX_PAIRS_TOTAL:
+        return []
+
+    # --- Optimization 3+4: Pre-filter per-axis (lo, hi) pairs --------
+    # Each surviving pair is (lo, hi, interior_count) where interior_count
+    # is the number of endpoints (0, 1, or 2) that are NOT at either
+    # parent-boundary plane on this axis. The joint interior_count check
+    # (originally 6 abs() calls per innermost iteration) collapses to a
+    # single integer sum: x_ic + y_ic + z_ic.
+    def _build_axis_pairs(axis_idx):
+        planes = axis_sorted[axis_idx]
+        lo_b = pmin[axis_idx]
+        hi_b = pmax[axis_idx]
+        pairs = []
+        n = len(planes)
+        for i in range(n):
+            pi = planes[i]
+            # Match original behavior: only reject if min < parent_min - tol.
+            # (Original did not check min > parent_max + tol, so neither do we.)
+            if pi < lo_b - tol:
                 continue
-            for yi in range(len(axis_sorted[1])):
-                for yj in range(yi + 1, len(axis_sorted[1])):
-                    ymin = axis_sorted[1][yi]
-                    ymax = axis_sorted[1][yj]
-                    if ymax - ymin < 2.0:
-                        continue
-                    for zi in range(len(axis_sorted[2])):
-                        for zj in range(zi + 1, len(axis_sorted[2])):
-                            zmin = axis_sorted[2][zi]
-                            zmax = axis_sorted[2][zj]
-                            if zmax - zmin < 2.0:
-                                continue
-                            interior_count = 0
-                            for val, pmin, pmax in [
-                                (xmin, parent_min[0], parent_max[0]),
-                                (xmax, parent_min[0], parent_max[0]),
-                                (ymin, parent_min[1], parent_max[1]),
-                                (ymax, parent_min[1], parent_max[1]),
-                                (zmin, parent_min[2], parent_max[2]),
-                                (zmax, parent_min[2], parent_max[2]),
-                            ]:
-                                if abs(val - pmin) > tol and abs(val - pmax) > tol:
-                                    interior_count += 1
-                            if interior_count < 2:
-                                continue
-                            if (xmin < float(parent_min[0]) - tol or
-                                xmax > float(parent_max[0]) + tol or
-                                ymin < float(parent_min[1]) - tol or
-                                ymax > float(parent_max[1]) + tol or
-                                zmin < float(parent_min[2]) - tol or
-                                zmax > float(parent_max[2]) + tol):
-                                continue
-                            p_vol = (float(parent_max[0]) - float(parent_min[0])) * \
-                                    (float(parent_max[1]) - float(parent_min[1])) * \
-                                    (float(parent_max[2]) - float(parent_min[2]))
-                            c_vol = (xmax - xmin) * (ymax - ymin) * (zmax - zmin)
-                            if p_vol < 1.0 or c_vol / p_vol > 0.85:
-                                continue
-                            cutters.append(((xmin, ymin, zmin), (xmax, ymax, zmax)))
+            pi_interior = (abs(pi - lo_b) > tol) and (abs(pi - hi_b) > tol)
+            for j in range(i + 1, n):
+                pj = planes[j]
+                # Match original behavior: only reject if max > parent_max + tol.
+                if pj > hi_b + tol:
+                    continue
+                if pj - pi < MIN_CUTTER_EXTENT:
+                    continue
+                pj_interior = (abs(pj - lo_b) > tol) and (abs(pj - hi_b) > tol)
+                ic = (1 if pi_interior else 0) + (1 if pj_interior else 0)
+                pairs.append((pi, pj, ic))
+        return pairs
+
+    x_pairs = _build_axis_pairs(0)
+    y_pairs = _build_axis_pairs(1)
+    z_pairs = _build_axis_pairs(2)
+
+    if not x_pairs or not y_pairs or not z_pairs:
+        return []
+
+    # --- Optimization 5: Volume upper-bound pruning data -------------
+    # Precompute the min z-extent across all surviving z pairs. The (x, y)
+    # loop can then skip pairs whose minimum possible volume already
+    # exceeds the cap, without entering the z loop at all.
+    z_extents = [pj - pi for pi, pj, _ in z_pairs]
+    z_min_ext = min(z_extents)
+
+    cutters = []
+    for xmin, xmax, xic in x_pairs:
+        dx = xmax - xmin
+        for ymin, ymax, yic in y_pairs:
+            dy = ymax - ymin
+            xy_vol = dx * dy
+            # If even the smallest z-extent pushes volume past cap, no z
+            # pair in this (x, y) row can pass -> skip the whole row.
+            if xy_vol * z_min_ext > vol_cap:
+                continue
+            for zmin, zmax, zic in z_pairs:
+                dz = zmax - zmin
+                c_vol = xy_vol * dz
+                if c_vol > vol_cap:
+                    continue
+                # Joint interior_count = sum of per-axis interior endpoints.
+                if xic + yic + zic < 2:
+                    continue
+                cutters.append(((xmin, ymin, zmin), (xmax, ymax, zmax)))
+                # --- Optimization 2: Early termination ----------------
+                if len(cutters) >= MAX_CUTTERS:
+                    return cutters
     return cutters
 
 
@@ -1909,6 +2072,12 @@ def recognize_subtract_groups_via_face_db(solids, consumed):
     # Phase 4 + 5: validate + classify
     results = []
     for cluster in clusters:
+        # Skip mega-clusters (> 100 candidates) — these are over-clustered
+        # groups of unrelated axis-aligned wall planes that would cause
+        # combinatorial explosion in validate_subtract_group. The fragments
+        # will be recognized individually instead.
+        if len(cluster) > 100:
+            continue
         group = validate_subtract_group(cluster, db, solids)
         if group is None:
             continue
@@ -1955,11 +2124,13 @@ def recognize_subtract_groups_via_face_db(solids, consumed):
     if consumed:
         consumed[:] = local_consumed
 
-    # Fallback: if face_db produced no results OR all results have non-box
-    # cutters (which the face_db A1 may misclassify), use legacy path.
-    # The legacy path has better bevel/clip/angled_wall/prism cutter recovery
-    # via _try_bevel_cutter, _try_clip_cutter, etc.
-    if not results:
+    # Fallback: if face_db produced no results, use legacy path — BUT ONLY
+    # for small maps. Large maps (> 300 solids) take too long in the legacy
+    # path due to its O(n^k) combinatorial search. For large maps, just
+    # return whatever we have (possibly empty) and let individual brush
+    # recognizers handle the rest.
+    n_solids = sum(1 for c in consumed if not c) if consumed else len(solids)
+    if not results and n_solids <= 300:
         return recognize_subtract_groups(solids, consumed)
 
     # Check if face_db results have cutters that might be misclassified.
@@ -1988,14 +2159,18 @@ def recognize_subtract_groups_via_face_db(solids, consumed):
         if has_misclassified:
             break
     if has_misclassified:
-        # Try legacy path for better cutter classification
-        legacy_consumed = list(consumed) if consumed else [False] * len(solids)
-        legacy_results = recognize_subtract_groups(solids, legacy_consumed)
-        if legacy_results and len(legacy_results) >= len(results):
-            # Legacy produced at least as many results — use it
-            if consumed:
-                consumed[:] = legacy_consumed
-            return legacy_results
+        # Try legacy path for better cutter classification — but ONLY
+        # for small maps. Large maps (> 300 solids) take too long in the
+        # legacy path due to its O(n^k) combinatorial search.
+        n_solids = sum(1 for c in consumed if not c) if consumed else len(solids)
+        if n_solids <= 300:
+            legacy_consumed = list(consumed) if consumed else [False] * len(solids)
+            legacy_results = recognize_subtract_groups(solids, legacy_consumed)
+            if legacy_results and len(legacy_results) >= len(results):
+                # Legacy produced at least as many results — use it
+                if consumed:
+                    consumed[:] = legacy_consumed
+                return legacy_results
 
     return results
 
@@ -2250,6 +2425,11 @@ class MapDSLEmitter:
         # Brush name counter (for solids without a targetname).
         self._world_brush_counter = 0
         self._entity_brush_counter = {}
+        # Debug-mode recognition tracking: maps brush NAME → recognized flag.
+        # Populated as emit_solid/emit_solids run; used by --debug-visgroups
+        # to tag each round-tripped brush with a Recovered/Not Recovered
+        # visgroup when emitting the round-trip VMF.
+        self.recognition_map: dict = {}
         # Recognition stats — populated as emit_solid/emit_solids run.
         self.stats = {
             'box': 0, 'displacement': 0, 'cylinder': 0, 'wedge': 0,
@@ -2302,9 +2482,16 @@ class MapDSLEmitter:
         # first to be safe.)
         if self.use_phase5:
             cyl = recognize_cylinder(solid)
-            if cyl is not None:
+            if cyl is not None and getattr(cyl, 'shear', None) is None:
                 self.stats['cylinder'] += 1
                 return (self._emit_cylinder(solid, cyl, name, indent,
+                                            is_detail=is_detail),
+                        True, 'cylinder')
+            # Try sheared cylinder (in-plane shear → sheared circle)
+            cyl_shear = recognize_cylinder_sheared(solid)
+            if cyl_shear is not None:
+                self.stats['cylinder'] = self.stats.get('cylinder', 0) + 1
+                return (self._emit_cylinder(solid, cyl_shear, name, indent,
                                             is_detail=is_detail),
                         True, 'cylinder')
             # Q2: try rotated cylinder (non-axis-aligned)
@@ -2312,6 +2499,13 @@ class MapDSLEmitter:
             if cyl_rot is not None:
                 self.stats['cylinder'] = self.stats.get('cylinder', 0) + 1
                 return (self._emit_cylinder(solid, cyl_rot, name, indent,
+                                            is_detail=is_detail),
+                        True, 'cylinder')
+            # Try sheared cylinder (in-plane shear → sheared circle)
+            cyl_shear = recognize_cylinder_sheared(solid)
+            if cyl_shear is not None:
+                self.stats['cylinder'] = self.stats.get('cylinder', 0) + 1
+                return (self._emit_cylinder(solid, cyl_shear, name, indent,
                                             is_detail=is_detail),
                         True, 'cylinder')
             # Phase 5: try wedge (a wedge has 6 sides, 5 of which look
@@ -2331,6 +2525,13 @@ class MapDSLEmitter:
                 return (self._emit_wedge(solid, wg_rot, name, indent,
                                          is_detail=is_detail),
                         True, 'wedge')
+            # Try sheared wedge (edge-vector approach)
+            wg_shear = recognize_wedge_sheared(solid)
+            if wg_shear is not None:
+                self.stats['wedge'] = self.stats.get('wedge', 0) + 1
+                return (self._emit_wedge(solid, wg_shear, name, indent,
+                                         is_detail=is_detail),
+                        True, 'wedge')
 
         # Phase 6: rotated box (unified box with angle). Tries
         # recognize_rotated_box which handles both single-axis rotation
@@ -2338,9 +2539,10 @@ class MapDSLEmitter:
         # emits as box() with angle parameter.
         if self.use_phase6:
             rb = recognize_rotated_box(solid)
-            if rb is not None and rb.angle is not None:
-                self.stats['angled_wall'] += 1
-                return (self._emit_rotated_box(solid, rb, name, indent,
+            if rb is not None and (rb.angle is not None or
+                                   getattr(rb, 'shear', None) is not None):
+                self.stats['angled_wall'] = self.stats.get('angled_wall', 0) + 1
+                return (self._emit_box(solid, rb, name, indent,
                                                 is_detail=is_detail),
                         True, 'angled_wall')
 
@@ -2362,6 +2564,13 @@ class MapDSLEmitter:
             if pr is not None:
                 self.stats['prism'] += 1
                 return (self._emit_prism(solid, pr, name, indent,
+                                          is_detail=is_detail),
+                        True, 'prism')
+            # Try sheared prism (Z-shift shear → tilted caps)
+            pr_shear = recognize_prism_sheared(solid)
+            if pr_shear is not None:
+                self.stats['prism'] = self.stats.get('prism', 0) + 1
+                return (self._emit_prism(solid, pr_shear, name, indent,
                                           is_detail=is_detail),
                         True, 'prism')
 
@@ -2417,12 +2626,16 @@ class MapDSLEmitter:
         """Emit `brush "name" func = detail { box((min) (max)) mat = "..." }`.
 
         If box.angle is set, emits as box((min) (max), "mat", angle=(rx ry rz)).
+        If box.shear is set, emits as box((min) (max), "mat", shear=(sxy sxz syx syz szx szy)).
         """
         mat = _dominant_material(solid.sides)
         lines = [f"{indent}brush {self._fmt_name(name)}{'func = detail ' if is_detail else ''}{{"]
 
+        # Check if this is a sheared box (has shear)
+        shear = getattr(box, 'shear', None)
         # Check if this is a rotated box (has angle)
         angle = getattr(box, 'angle', None)
+
         if angle is not None and angle != (0, 0, 0):
             # Emit as box with angle: box((min) (max), "mat", angle=(rx ry rz))
             parts = [
@@ -2432,6 +2645,18 @@ class MapDSLEmitter:
                 parts.append(f' "{mat}"')
             ax = angle
             parts.append(f" angle=({_fmt_float(ax[0])} {_fmt_float(ax[1])} {_fmt_float(ax[2])})")
+            # Also add shear= if present (shear + rotate combo)
+            if shear is not None and any(abs(s) > 0.01 for s in shear):
+                parts.append(f' shear=({_fmt_float(shear[0])} {_fmt_float(shear[1])} {_fmt_float(shear[2])} {_fmt_float(shear[3])} {_fmt_float(shear[4])} {_fmt_float(shear[5])})')
+            lines.append(f"{indent}    {''.join(parts)})")
+        elif shear is not None and any(abs(s) > 0.01 for s in shear):
+            # Sheared box (no rotation)
+            parts = [
+                f"box(({self._fmt_pt(box.min)}) ({self._fmt_pt(box.max)})",
+            ]
+            if mat:
+                parts.append(f' "{mat}"')
+            parts.append(f' shear=({_fmt_float(shear[0])} {_fmt_float(shear[1])} {_fmt_float(shear[2])} {_fmt_float(shear[3])} {_fmt_float(shear[4])} {_fmt_float(shear[5])})')
             lines.append(f"{indent}    {''.join(parts)})")
         else:
             # Standard axis-aligned box
@@ -2493,6 +2718,14 @@ class MapDSLEmitter:
         if hasattr(cyl, 'angle') and cyl.angle is not None and any(abs(a) > 0.01 for a in cyl.angle):
             rx, ry, rz = cyl.angle
             parts.append(f' angle=({_fmt_float(rx)} {_fmt_float(ry)} {_fmt_float(rz)})')
+        # Add scale= kwarg if the cylinder is elliptical (scaled)
+        if hasattr(cyl, 'scale') and cyl.scale is not None and any(abs(s - 1.0) > 0.01 for s in cyl.scale):
+            sx, sy, sz = cyl.scale
+            parts.append(f' scale=({_fmt_float(sx)} {_fmt_float(sy)} {_fmt_float(sz)})')
+        # Add shear= kwarg if the cylinder is sheared
+        if hasattr(cyl, 'shear') and cyl.shear is not None and any(abs(s) > 0.01 for s in cyl.shear):
+            sh = cyl.shear
+            parts.append(f' shear=({_fmt_float(sh[0])} {_fmt_float(sh[1])} {_fmt_float(sh[2])} {_fmt_float(sh[3])} {_fmt_float(sh[4])} {_fmt_float(sh[5])})')
         lines.append(f"{indent}    {''.join(parts)})")
         lines.append(f"{indent}}}")
         return "\n".join(lines)
@@ -2500,7 +2733,7 @@ class MapDSLEmitter:
     def _emit_wedge(self, solid, wg: WedgeRec,
                     name: Optional[str], indent: str,
                     is_detail: bool = False) -> str:
-        """Emit `brush "name" func = detail { wedge((min) (max), "dir", "mat", angle=...) }`."""
+        """Emit `brush "name" func = detail { wedge((min) (max), "dir", "mat", angle=..., shear=...) }`."""
         lines = [f"{indent}brush {self._fmt_name(name)}{'func = detail ' if is_detail else ''}{{"]
         parts = [
             f"wedge(({self._fmt_pt(wg.min)}) ({self._fmt_pt(wg.max)})",
@@ -2512,6 +2745,10 @@ class MapDSLEmitter:
         if hasattr(wg, 'angle') and wg.angle is not None and any(abs(a) > 0.01 for a in wg.angle):
             rx, ry, rz = wg.angle
             parts.append(f' angle=({_fmt_float(rx)} {_fmt_float(ry)} {_fmt_float(rz)})')
+        # Add shear= kwarg if the wedge is sheared
+        if hasattr(wg, 'shear') and wg.shear is not None and any(abs(s) > 0.01 for s in wg.shear):
+            sx, sy, szx, syz, sz, szy = wg.shear
+            parts.append(f' shear=({_fmt_float(sx)} {_fmt_float(sy)} {_fmt_float(szx)} {_fmt_float(syz)} {_fmt_float(sz)} {_fmt_float(szy)})')
         lines.append(f"{indent}    {''.join(parts)})")
         lines.append(f"{indent}}}")
         return "\n".join(lines)
@@ -2538,7 +2775,7 @@ class MapDSLEmitter:
     def _emit_prism(self, solid, pr: PrismRec,
                     name: Optional[str], indent: str,
                     is_detail: bool = False) -> str:
-        """Emit `brush "name" func = detail { prism([(x y), ...], height, "axis", "mat") }`."""
+        """Emit `brush "name" func = detail { prism([(x y), ...], height, "axis", "mat", shear=...) }`."""
         lines = [f"{indent}brush {self._fmt_name(name)}{'func = detail ' if is_detail else ''}{{"]
         profile_str = ", ".join(f"({_fmt_float(x)} {_fmt_float(y)})"
                                 for x, y in pr.profile)
@@ -2549,6 +2786,10 @@ class MapDSLEmitter:
         ]
         if pr.material:
             parts.append(f' "{pr.material}"')
+        # Add shear= kwarg if the prism is sheared
+        if hasattr(pr, 'shear') and pr.shear is not None and any(abs(s) > 0.01 for s in pr.shear):
+            sh = pr.shear
+            parts.append(f' shear=({_fmt_float(sh[0])} {_fmt_float(sh[1])} {_fmt_float(sh[2])} {_fmt_float(sh[3])} {_fmt_float(sh[4])} {_fmt_float(sh[5])})')
         lines.append(f"{indent}    {''.join(parts)})")
         lines.append(f"{indent}}}")
         return "\n".join(lines)
@@ -2793,6 +3034,10 @@ class MapDSLEmitter:
             if cutter.angle is not None and any(abs(a) > 0.01 for a in cutter.angle):
                 rx, ry, rz = cutter.angle
                 parts.append(f' angle=({_fmt_float(rx)} {_fmt_float(ry)} {_fmt_float(rz)})')
+            # Add scale= kwarg if the cylinder is elliptical (scaled)
+            if getattr(cutter, 'scale', None) is not None and any(abs(s - 1.0) > 0.01 for s in cutter.scale):
+                sx, sy, sz = cutter.scale
+                parts.append(f' scale=({_fmt_float(sx)} {_fmt_float(sy)} {_fmt_float(sz)})')
             lines.append(f"{indent}    {''.join(parts)})")
             lines.append(f"{indent}}}")
             return "\n".join(lines), f'ref("{name}")'
@@ -3228,6 +3473,11 @@ class MapDSLEmitter:
                         self.stats['stairs'] += 1
                         recognized_count += len(idxs)
                         total += len(idxs)
+                        # Debug-mode: stairs groups are always recognized.
+                        # Tag the group_name (so any sub-brush that starts
+                        # with `<group_name>_` is also matched by the lookup
+                        # in convert_vmf_text_debug).
+                        self.recognition_map[group_name] = True
                     elif kind == 'hollow':
                         # hollow's sub-brushes have descriptive names already
                         # (floor, ceiling, wall_n, ...) — emit without `as`.
@@ -3235,6 +3485,11 @@ class MapDSLEmitter:
                         self.stats['hollow'] += 1
                         recognized_count += len(idxs)
                         total += len(idxs)
+                        # Hollow emits no top-level name, so sub-brushes
+                        # (floor, ceiling, wall_*) end up untagged in the
+                        # recognition_map. convert_vmf_text_debug defaults
+                        # unknown names to recognized=True, which is correct
+                        # here.
                     elif kind == 'subtract':
                         multi_brush_counter += 1
                         group_name = f"subtract_{multi_brush_counter}"
@@ -3242,6 +3497,13 @@ class MapDSLEmitter:
                         self.stats['subtract'] += 1
                         recognized_count += len(idxs)
                         total += len(idxs)
+                        # Debug-mode: subtract groups are always recognized.
+                        # Tag the group_name and the parent/cutter brush
+                        # names emitted by _emit_subtract.
+                        self.recognition_map[group_name] = True
+                        self.recognition_map[f"{group_name}_src"] = True
+                        for i in range(len(getattr(rec, 'cutters', []) or [])):
+                            self.recognition_map[f"{group_name}_cut{i+1}"] = True
                 # else: not the first index — already emitted as part of group.
                 continue
 
@@ -3259,6 +3521,9 @@ class MapDSLEmitter:
             out.append(text)
             if recognized:
                 recognized_count += 1
+            # Debug-mode: record per-brush recognition so the round-trip
+            # VMF can tag this brush with the correct debug visgroup.
+            self.recognition_map[name] = bool(recognized)
         if total:
             out.append("")
             out.append(
@@ -3732,24 +3997,211 @@ def convert_vmf_text(vmf_text: str, phase: int = 6,
                      no_shortcuts: bool = False, no_box: bool = False,
                      no_multi: bool = False, legacy_emit: bool = False) -> str:
     """Convert VMF text to MapDSL text."""
+    # Reset the shear+rotation call counter for this map
+    import box_recognition
+    box_recognition._shear_rot_call_count.count = 0
     doc = _parse_vmf_document_rich(vmf_text)
     emitter = MapDSLEmitter(phase=phase, no_shortcuts=no_shortcuts, no_box=no_box,
                             no_multi=no_multi, legacy_emit=legacy_emit)
     return emitter.emit_document(doc)
 
 
+# ============================================================================
+# Debug round-trip mode (VMF → MapDSL → VMF with debug visgroups)
+# ============================================================================
+#
+# `--debug-visgroups` runs the full round-trip but emits a VMF (not .vmdsl)
+# where every original visgroup is stripped, replaced by exactly two:
+#
+#   1. "Recovered"      — brushes that the reverse converter recognised
+#                         (box, cylinder, wedge, stairs, hollow, subtract,
+#                          angled_wall, prism, bevel, clip, displacement,
+#                          or any entity shortcut).
+#   2. "Not Recovered"  — brushes that fell through to the raw `side { ... }`
+#                         fallback (i.e. the reverse converter couldn't
+#                         recognise them as any helper).
+#
+# Open the output .vmf in Hammer and toggle the two visgroups in the
+# View → Show/Hide Visgroups dialog to see exactly what's failing
+# recognition.
+#
+# Implementation notes:
+#  * recognition_map is populated during emit_document() (one entry per
+#    world brush name, plus group_name entries for stairs/subtract groups).
+#  * After parsing the round-tripped MapDSL, we walk every brush and look
+#    up its name. Names not in recognition_map default to recognized=True
+#    (entity brushes, hollow sub-brushes, etc. — all are recovered by
+#    definition since they came from a helper call).
+#  * func_detail brushes are kept in the world block (not re-wrapped) so
+#    each one can carry its own visgroupid.
+#  * Entity brushes (inside func_door, trigger_*, etc.) are tagged with
+#    the Recovered visgroup, since they're emitted by entity shortcuts.
+
+DEBUG_VG_RECOVERED = 1
+DEBUG_VG_NOT_RECOVERED = 2
+
+
+def _lookup_recognition(recognition_map: dict, name: Optional[str]) -> bool:
+    """Look up a brush name in the recognition map.
+
+    Returns True for names not in the map (default = recovered), since
+    unrecognized brushes always have a `world_<id>` name from the reverse
+    converter, and any other name (entity brushes, hollow sub-brushes,
+    stairs sub-brushes, etc.) came from a recognised helper.
+    """
+    if not name:
+        return True
+    if name in recognition_map:
+        return recognition_map[name]
+    # Check group prefixes: stairs_1_step_0 → stairs_1 is in the map.
+    # Walk progressively shorter prefixes split on `_`.
+    parts = name.split('_')
+    for n in range(len(parts) - 1, 0, -1):
+        prefix = '_'.join(parts[:n])
+        if prefix in recognition_map:
+            return recognition_map[prefix]
+    return True
+
+
+def convert_vmf_text_debug(vmf_text: str, phase: int = 6,
+                           no_shortcuts: bool = False, no_box: bool = False,
+                           no_multi: bool = False,
+                           legacy_emit: bool = False) -> str:
+    """Round-trip VMF → MapDSL → VMF with debug visgroups.
+
+    Returns VMF text where all original visgroups are stripped and replaced
+    with two: "Recovered" (visgroupid=1) and "Not Recovered" (visgroupid=2).
+    Each world brush is tagged with the appropriate visgroupid based on
+    whether the reverse converter recognised it.
+    """
+    # Import parser + forward emitter (circular-import-safe).
+    sys_path_here = Path(__file__).resolve().parent
+    if str(sys_path_here) not in sys.path:
+        sys.path.insert(0, str(sys_path_here))
+    from parser import parse
+    from emitter import emit_vmf, VMFEmitter
+
+    # Step 1: VMF → MapDSL (existing reverse converter).
+    # We bypass convert_vmf_text so we can hold onto the emitter and
+    # inspect its recognition_map after emit_document() returns.
+    import box_recognition
+    box_recognition._shear_rot_call_count.count = 0
+    doc = _parse_vmf_document_rich(vmf_text)
+    reverse_emitter = MapDSLEmitter(
+        phase=phase, no_shortcuts=no_shortcuts, no_box=no_box,
+        no_multi=no_multi, legacy_emit=legacy_emit,
+    )
+    mapdsl_text = reverse_emitter.emit_document(doc)
+    recognition_map = reverse_emitter.recognition_map
+
+    # Step 2: MapDSL → MapFile AST.
+    ast = parse(mapdsl_text)
+
+    # Report any parser errors to stderr but keep going — partial parses
+    # still produce useful debug output.
+    for err in ast.errors:
+        if getattr(err, 'severity', '') == 'error':
+            print(f"[debug-visgroups] parse error: {err.format()}",
+                  file=sys.stderr)
+
+    # Step 3: Tag every world brush (including func_detail) with the
+    # debug visgroup id matching its recognition status.
+    for brush in ast.brushes:
+        recognized = _lookup_recognition(recognition_map, brush.name)
+        brush.helper_params['_debug_visgroup_id'] = (
+            DEBUG_VG_RECOVERED if recognized else DEBUG_VG_NOT_RECOVERED
+        )
+
+    # Entity brushes (ladder, prop_static bounds, trigger_*, func_door,
+    # etc.) are always considered recovered — they came from entity
+    # shortcuts, not from raw `side { ... }` fallback.
+    for ent in ast.entities:
+        for brush in ent.brushes:
+            brush.helper_params['_debug_visgroup_id'] = DEBUG_VG_RECOVERED
+
+    # Step 4: Replace all visgroups (both original-from-VMF and any user
+    # visgroups the MapDSL might have emitted) with our two debug entries.
+    # The explicit `visgroupid` is honoured by emit_visgroups so the IDs
+    # match what we set on the brushes above.
+    ast.visgroups = [
+        {'name': 'Recovered',
+         'color': '0 200 0',
+         'visgroupid': DEBUG_VG_RECOVERED},
+        {'name': 'Not Recovered',
+         'color': '220 0 0',
+         'visgroupid': DEBUG_VG_NOT_RECOVERED},
+    ]
+    # Defensive: clear scatters so emit_visgroups doesn't add stray
+    # scatter visgroups on top of our two debug ones.
+    ast.scatters = []
+
+    # Step 5: Emit VMF. We construct the emitter directly so we can flip
+    # the _debug_no_func_detail_wrap flag (keeps func_detail brushes in
+    # the world block so each one carries its own visgroupid).
+    grids = dict(ast.grids) if ast.grids else {}
+    vmf_emitter = VMFEmitter(grids=grids)
+    vmf_emitter._debug_no_func_detail_wrap = True
+    vmf_text = vmf_emitter.emit(ast)
+
+    # Step 6: Report counts to stderr so the user knows how many brushes
+    # fell through to raw fallback. We count only brushes that actually
+    # appear in the output VMF (i.e. not consumed by subtract/intersect/etc
+    # CSG operations — those have `_csg_consumed=True`).
+    def _is_emitted(b):
+        return not b.helper_params.get('_csg_consumed', False)
+
+    n_rec = sum(1 for b in ast.brushes
+                if _is_emitted(b)
+                and b.helper_params.get('_debug_visgroup_id') == DEBUG_VG_RECOVERED)
+    n_not = sum(1 for b in ast.brushes
+                if _is_emitted(b)
+                and b.helper_params.get('_debug_visgroup_id') == DEBUG_VG_NOT_RECOVERED)
+    n_consumed = sum(1 for b in ast.brushes
+                    if b.helper_params.get('_csg_consumed', False))
+    n_ent = sum(1 for ent in ast.entities for b in ent.brushes)
+    n_ent_rec = sum(1 for ent in ast.entities for b in ent.brushes
+                    if b.helper_params.get('_debug_visgroup_id') == DEBUG_VG_RECOVERED)
+    print(f"[debug-visgroups] world brushes (in output VMF): "
+          f"{n_rec} recovered, {n_not} not recovered",
+          file=sys.stderr)
+    if n_consumed:
+        print(f"[debug-visgroups]   ({n_consumed} additional brushes were "
+              f"consumed by subtract/intersect CSG and don't appear in the "
+              f"output — they're part of recovered groups)",
+              file=sys.stderr)
+    if n_ent:
+        print(f"[debug-visgroups] entity brushes: {n_ent_rec}/{n_ent} "
+              f"recovered (entity brushes are always tagged recovered)",
+              file=sys.stderr)
+    return vmf_text
+
+
 def convert_file(input_path: str, output_path: Optional[str] = None,
                  phase: int = 6, no_shortcuts: bool = False,
                  no_box: bool = False, no_multi: bool = False,
-                 legacy_emit: bool = False) -> str:
-    """Convert a .vmf file to .vmdsl. Returns the MapDSL text."""
+                 legacy_emit: bool = False,
+                 debug_visgroups: bool = False) -> str:
+    """Convert a .vmf file.
+
+    If `debug_visgroups` is False (default): produces .vmdsl MapDSL text.
+    If `debug_visgroups` is True: produces .vmf text via the debug
+    round-trip (see convert_vmf_text_debug).
+    """
     text = Path(input_path).read_text(encoding='utf-8', errors='replace')
-    out = convert_vmf_text(text, phase=phase, no_shortcuts=no_shortcuts,
-                           no_box=no_box, no_multi=no_multi,
-                           legacy_emit=legacy_emit)
+    if debug_visgroups:
+        out = convert_vmf_text_debug(
+            text, phase=phase, no_shortcuts=no_shortcuts, no_box=no_box,
+            no_multi=no_multi, legacy_emit=legacy_emit,
+        )
+    else:
+        out = convert_vmf_text(
+            text, phase=phase, no_shortcuts=no_shortcuts, no_box=no_box,
+            no_multi=no_multi, legacy_emit=legacy_emit,
+        )
     if output_path:
         Path(output_path).write_text(out, encoding='utf-8')
-        print(f"Converted: {input_path} → {output_path} ({len(out)} bytes)",
+        kind = "VMF (debug)" if debug_visgroups else "MapDSL"
+        print(f"Converted: {input_path} → {output_path} ({len(out)} bytes, {kind})",
               file=sys.stderr)
     return out
 
@@ -3759,6 +4211,8 @@ def convert_file(input_path: str, output_path: Optional[str] = None,
 # ============================================================================
 
 def main():
+    # Ensure Unicode diagnostics (→ ⚠ ✗) never crash on Windows consoles.
+    enable_utf8_console()
     ap = argparse.ArgumentParser(
         description="Convert a Hammer .vmf file to readable .vmdsl MapDSL source.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -3767,10 +4221,18 @@ Examples:
     python3 vmf_to_mapdsl.py input.vmf -o output.vmdsl
     python3 vmf_to_mapdsl.py input.vmf > output.vmdsl
     python3 vmf_to_mapdsl.py input.vmf --phase 1   # raw fallback only
+
+Debug mode (round-trip with debug visgroups):
+    python3 vmf_to_mapdsl.py input.vmf --debug-visgroups -o debug.vmf
+    # Opens in Hammer with two visgroups: "Recovered" and "Not Recovered".
+    # Toggle them in View → Show/Hide Visgroups to see what's failing
+    # recognition.
 """,
     )
     ap.add_argument('input', help='Input .vmf file')
-    ap.add_argument('-o', '--output', help='Output .vmdsl file (default: stdout)')
+    ap.add_argument('-o', '--output',
+                    help='Output file (default: stdout). '
+                         'With --debug-visgroups, output is .vmf; otherwise .vmdsl.')
     ap.add_argument('--phase', type=int, default=6,
                     help='Conversion phase (1=raw, 2=+boxes, 3=+shortcuts, 4=+disps, 5=all phase-5, 6=+angled_wall/prism/bevel/clip). Default: 6')
     ap.add_argument('--no-shortcuts', action='store_true',
@@ -3781,12 +4243,18 @@ Examples:
                     help='Disable multi-brush recognition (stairs/hollow). Faster on large maps.')
     ap.add_argument('--legacy-emit', action='store_true',
                     help='Emit old bevel()/clip() syntax instead of unified chamfer() syntax.')
+    ap.add_argument('--debug-visgroups', action='store_true',
+                    help='Debug mode: round-trip VMF → MapDSL → VMF, strip all original '
+                         'visgroups, and tag every brush with one of two new visgroups '
+                         '("Recovered" / "Not Recovered") so you can see in Hammer which '
+                         'brushes the reverse converter failed to recognise. Output is .vmf.')
     args = ap.parse_args()
 
     text = convert_file(
         args.input, args.output,
         phase=args.phase, no_shortcuts=args.no_shortcuts, no_box=args.no_box,
         no_multi=args.no_multi, legacy_emit=args.legacy_emit,
+        debug_visgroups=args.debug_visgroups,
     )
     if not args.output:
         sys.stdout.write(text)

@@ -8,26 +8,34 @@ and measure the potential impact of several proposed optimizations
 
 Usage:
     python3 profile_converter.py
-    python3 profile_converter.py --map /tmp/tf2maps/pl_goldrush_d.vmf
+    python3 profile_converter.py --map /path/to/pl_goldrush_d.vmf
     python3 profile_converter.py --sizes 50 100 150 200 --profile
 
 Output: prints to stdout; writes a markdown summary to perf_findings.md.
 """
+import os
 import sys
 import time
 import cProfile
 import pstats
 import io
 import argparse
+import tempfile
 from pathlib import Path
 from collections import defaultdict, Counter
 
-sys.path.insert(0, '/home/z/scatter_impl')
-sys.path.insert(0, '/home/z/scatter_impl/preview')
+# Repo-relative module discovery (works on any OS and cwd).
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+for _p in (str(_REPO_ROOT / "src"), str(_REPO_ROOT / "src" / "preview")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 import vmf_to_mapdsl as v
 import vmf_mesh
+from console_compat import enable_utf8_console
 
-DEFAULT_MAP = "/tmp/tf2maps/cp_snakewater_final1_d.vmf"
+# Decompiled TF2 maps are not bundled; point MAPDSL_TF2_DIR at them.
+_TF2_DIR = Path(os.environ.get("MAPDSL_TF2_DIR", str(Path(tempfile.gettempdir()) / "tf2maps")))
+DEFAULT_MAP = str(_TF2_DIR / "cp_snakewater_final1_d.vmf")
 
 
 # ---------------------------------------------------------------------------
@@ -455,6 +463,7 @@ def characterize_map(vmf_path, sample_n=200):
 # ---------------------------------------------------------------------------
 
 def main():
+    enable_utf8_console()
     ap = argparse.ArgumentParser()
     ap.add_argument('--map', default=DEFAULT_MAP)
     ap.add_argument('--sizes', type=int, nargs='+', default=[50, 100, 150, 200, 300])

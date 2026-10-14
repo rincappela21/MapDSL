@@ -2,13 +2,30 @@
 """Run all MapDSL .vmdsl test files through the compiler and report
 errors/warnings per file. Used to verify Phase 1 fixes don't regress.
 
-Usage: python3 /home/z/scatter_impl/run_tests.py
+Cross-platform: locates the repository relative to this file, invokes the
+compiler with ``sys.executable`` (so the active interpreter is reused on
+Windows where ``python3`` may not exist), and decodes child output as UTF-8.
+
+Usage:
+    python src/run_tests.py
 """
 import os
 import sys
 import subprocess
+from pathlib import Path
 
-TEST_DIR = "/home/z/scatter_impl"
+_HERE = Path(__file__).resolve().parent
+REPO_ROOT = _HERE.parent
+MAPDSL_PY = _HERE / "mapdsl.py"
+
+# Compile into a scratch directory so the runner never rewrites the checked-in
+# .vmf files next to the .vmdsl sources.
+_OUT_DIR = REPO_ROOT / "tests" / "out" / "src_run_tests"
+
+# Directories that may contain the test fixtures (checked in order).
+_SEARCH_DIRS = [REPO_ROOT, REPO_ROOT / "examples",
+                REPO_ROOT / "proof_of_concept", REPO_ROOT / "tests"]
+
 TEST_FILES = [
     "broken_test.vmdsl",
     "courtyard_showcase.vmdsl",
@@ -24,34 +41,47 @@ TEST_FILES = [
     "spec_syntax_test.vmdsl",
 ]
 
+
+def _find_test(fname: str):
+    """Return the first existing path for *fname* across the search dirs."""
+    for d in _SEARCH_DIRS:
+        candidate = d / fname
+        if candidate.exists():
+            return candidate
+    return None
+
+
 def main():
-    os.chdir(TEST_DIR)
+    _OUT_DIR.mkdir(parents=True, exist_ok=True)
     summary = []
     for fname in TEST_FILES:
-        fpath = os.path.join(TEST_DIR, fname)
-        if not os.path.exists(fpath):
+        fpath = _find_test(fname)
+        if fpath is None:
             summary.append((fname, "MISSING", "", ""))
             continue
-        # Run mapdsl.py compile with a 15s timeout (in case of infinite loop regression)
+        out_vmf = _OUT_DIR / (Path(fname).stem + ".vmf")
+        # Run the compiler with a 15s timeout (guards against infinite-loop regressions).
         try:
             result = subprocess.run(
-                ["python3", "mapdsl.py", "compile", fpath],
+                [sys.executable, str(MAPDSL_PY), "compile", str(fpath),
+                 "-o", str(out_vmf)],
                 capture_output=True, text=True, timeout=15,
+                encoding="utf-8", errors="replace",
+                cwd=str(REPO_ROOT),
             )
             # Count errors/warnings by scanning stdout+stderr
             output = result.stdout + result.stderr
             errors = output.count("error:")
             warns = output.count("warning:")
-            # Also count CompileError objects in output
-            # (the compile pipeline prints "[error] xxx" lines)
-            summary.append((fname, "OK" if result.returncode == 0 else f"EXIT={result.returncode}",
-                           f"{errors} err", f"{warns} warn"))
-            # Show last few lines of stderr if any errors
+            summary.append((fname,
+                            "OK" if result.returncode == 0 else f"EXIT={result.returncode}",
+                            f"{errors} err", f"{warns} warn"))
+            # Show the error/traceback lines when something went wrong.
             if errors > 0 or "Traceback" in output:
                 print(f"\n=== {fname} ===")
-                # Print just the error/traceback lines
                 for line in output.splitlines():
-                    if "error" in line.lower() or "traceback" in line.lower() or "Error" in line:
+                    if ("error" in line.lower() or "traceback" in line.lower()
+                            or "Error" in line):
                         print(f"  {line}")
         except subprocess.TimeoutExpired:
             summary.append((fname, "TIMEOUT", "", ""))
@@ -64,5 +94,11 @@ def main():
     for fname, status, errs, warns in summary:
         print(f"{fname:<35} {status:<15} {errs:<10} {warns:<10}")
 
+    # Non-zero exit if any test file failed to compile.
+    failed = sum(1 for _, status, _, _ in summary
+                 if status not in ("OK",))
+    return 1 if failed else 0
+
+
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

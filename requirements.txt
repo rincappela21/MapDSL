@@ -1,7 +1,10 @@
 # MapDSL dependencies
 # Core compiler (parser, emitter, brush_helpers, CSG)
-numpy>=1.21,<2.0
-scipy>=1.7,<2.0
+# NOTE: numpy 2.x is supported. The old "<2.0" upper bound made the
+# dependency set uninstallable on Python 3.12+ (numpy 1.26 has no 3.13
+# wheels), so the upper bound is deliberately open.
+numpy>=1.21,<3.0
+scipy>=1.7,<3.0
 
 # Preview renderer
 Pillow>=9.0

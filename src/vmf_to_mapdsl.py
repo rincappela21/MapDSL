@@ -30,6 +30,18 @@ from typing import Optional, Union
 import bisect
 import numpy as np
 from collections import Counter, defaultdict, deque
+
+# ── Module path bootstrap (cross-platform) ─────────────────────────────────
+# The companion modules (ast_nodes, brush_helpers, preview/, …) live next to
+# this file when it is executed from src/, and under src/ when the identical
+# repo-root copy (./vmf_to_mapdsl.py) is executed. Locate whichever directory
+# actually holds them and put it (plus its preview/ subdir) on sys.path so the
+# script runs from any working directory on Linux, macOS, or Windows.
+_HERE = Path(__file__).resolve().parent
+_MODULE_DIR = _HERE if (_HERE / "ast_nodes.py").exists() else _HERE / "src"
+sys.path.insert(0, str(_MODULE_DIR))
+sys.path.insert(0, str(_MODULE_DIR / "preview"))
+
 from ast_nodes import Coord, Brush
 import brush_helpers
 from brush_helpers import _halfspaces_to_brush
@@ -96,15 +108,14 @@ from stairs_recognition import (
 )
 
 
-# Add scatter_impl dir to path so we can reuse preview/vmf_mesh.py
-_HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(_HERE))
-sys.path.insert(0, str(_HERE / "preview"))
+# NOTE: the path bootstrap at the top of this file already put the module
+# directory (_MODULE_DIR) and its preview/ subdir on sys.path.
 
 # Reuse the existing VMF tokenizer + parser from the preview package.
 # It returns Solid/Side dataclasses with plane points + material + dispinfo.
 import vmf_mesh  # noqa: E402
 import numpy as np  # noqa: E402
+from console_compat import enable_utf8_console  # noqa: E402
 
 
 # ============================================================================
@@ -2414,6 +2425,11 @@ class MapDSLEmitter:
         # Brush name counter (for solids without a targetname).
         self._world_brush_counter = 0
         self._entity_brush_counter = {}
+        # Debug-mode recognition tracking: maps brush NAME → recognized flag.
+        # Populated as emit_solid/emit_solids run; used by --debug-visgroups
+        # to tag each round-tripped brush with a Recovered/Not Recovered
+        # visgroup when emitting the round-trip VMF.
+        self.recognition_map: dict = {}
         # Recognition stats — populated as emit_solid/emit_solids run.
         self.stats = {
             'box': 0, 'displacement': 0, 'cylinder': 0, 'wedge': 0,
@@ -3457,6 +3473,11 @@ class MapDSLEmitter:
                         self.stats['stairs'] += 1
                         recognized_count += len(idxs)
                         total += len(idxs)
+                        # Debug-mode: stairs groups are always recognized.
+                        # Tag the group_name (so any sub-brush that starts
+                        # with `<group_name>_` is also matched by the lookup
+                        # in convert_vmf_text_debug).
+                        self.recognition_map[group_name] = True
                     elif kind == 'hollow':
                         # hollow's sub-brushes have descriptive names already
                         # (floor, ceiling, wall_n, ...) — emit without `as`.
@@ -3464,6 +3485,11 @@ class MapDSLEmitter:
                         self.stats['hollow'] += 1
                         recognized_count += len(idxs)
                         total += len(idxs)
+                        # Hollow emits no top-level name, so sub-brushes
+                        # (floor, ceiling, wall_*) end up untagged in the
+                        # recognition_map. convert_vmf_text_debug defaults
+                        # unknown names to recognized=True, which is correct
+                        # here.
                     elif kind == 'subtract':
                         multi_brush_counter += 1
                         group_name = f"subtract_{multi_brush_counter}"
@@ -3471,6 +3497,13 @@ class MapDSLEmitter:
                         self.stats['subtract'] += 1
                         recognized_count += len(idxs)
                         total += len(idxs)
+                        # Debug-mode: subtract groups are always recognized.
+                        # Tag the group_name and the parent/cutter brush
+                        # names emitted by _emit_subtract.
+                        self.recognition_map[group_name] = True
+                        self.recognition_map[f"{group_name}_src"] = True
+                        for i in range(len(getattr(rec, 'cutters', []) or [])):
+                            self.recognition_map[f"{group_name}_cut{i+1}"] = True
                 # else: not the first index — already emitted as part of group.
                 continue
 
@@ -3488,6 +3521,9 @@ class MapDSLEmitter:
             out.append(text)
             if recognized:
                 recognized_count += 1
+            # Debug-mode: record per-brush recognition so the round-trip
+            # VMF can tag this brush with the correct debug visgroup.
+            self.recognition_map[name] = bool(recognized)
         if total:
             out.append("")
             out.append(
@@ -3970,18 +4006,202 @@ def convert_vmf_text(vmf_text: str, phase: int = 6,
     return emitter.emit_document(doc)
 
 
+# ============================================================================
+# Debug round-trip mode (VMF → MapDSL → VMF with debug visgroups)
+# ============================================================================
+#
+# `--debug-visgroups` runs the full round-trip but emits a VMF (not .vmdsl)
+# where every original visgroup is stripped, replaced by exactly two:
+#
+#   1. "Recovered"      — brushes that the reverse converter recognised
+#                         (box, cylinder, wedge, stairs, hollow, subtract,
+#                          angled_wall, prism, bevel, clip, displacement,
+#                          or any entity shortcut).
+#   2. "Not Recovered"  — brushes that fell through to the raw `side { ... }`
+#                         fallback (i.e. the reverse converter couldn't
+#                         recognise them as any helper).
+#
+# Open the output .vmf in Hammer and toggle the two visgroups in the
+# View → Show/Hide Visgroups dialog to see exactly what's failing
+# recognition.
+#
+# Implementation notes:
+#  * recognition_map is populated during emit_document() (one entry per
+#    world brush name, plus group_name entries for stairs/subtract groups).
+#  * After parsing the round-tripped MapDSL, we walk every brush and look
+#    up its name. Names not in recognition_map default to recognized=True
+#    (entity brushes, hollow sub-brushes, etc. — all are recovered by
+#    definition since they came from a helper call).
+#  * func_detail brushes are kept in the world block (not re-wrapped) so
+#    each one can carry its own visgroupid.
+#  * Entity brushes (inside func_door, trigger_*, etc.) are tagged with
+#    the Recovered visgroup, since they're emitted by entity shortcuts.
+
+DEBUG_VG_RECOVERED = 1
+DEBUG_VG_NOT_RECOVERED = 2
+
+
+def _lookup_recognition(recognition_map: dict, name: Optional[str]) -> bool:
+    """Look up a brush name in the recognition map.
+
+    Returns True for names not in the map (default = recovered), since
+    unrecognized brushes always have a `world_<id>` name from the reverse
+    converter, and any other name (entity brushes, hollow sub-brushes,
+    stairs sub-brushes, etc.) came from a recognised helper.
+    """
+    if not name:
+        return True
+    if name in recognition_map:
+        return recognition_map[name]
+    # Check group prefixes: stairs_1_step_0 → stairs_1 is in the map.
+    # Walk progressively shorter prefixes split on `_`.
+    parts = name.split('_')
+    for n in range(len(parts) - 1, 0, -1):
+        prefix = '_'.join(parts[:n])
+        if prefix in recognition_map:
+            return recognition_map[prefix]
+    return True
+
+
+def convert_vmf_text_debug(vmf_text: str, phase: int = 6,
+                           no_shortcuts: bool = False, no_box: bool = False,
+                           no_multi: bool = False,
+                           legacy_emit: bool = False) -> str:
+    """Round-trip VMF → MapDSL → VMF with debug visgroups.
+
+    Returns VMF text where all original visgroups are stripped and replaced
+    with two: "Recovered" (visgroupid=1) and "Not Recovered" (visgroupid=2).
+    Each world brush is tagged with the appropriate visgroupid based on
+    whether the reverse converter recognised it.
+    """
+    # Import parser + forward emitter (circular-import-safe).
+    sys_path_here = Path(__file__).resolve().parent
+    if str(sys_path_here) not in sys.path:
+        sys.path.insert(0, str(sys_path_here))
+    from parser import parse
+    from emitter import emit_vmf, VMFEmitter
+
+    # Step 1: VMF → MapDSL (existing reverse converter).
+    # We bypass convert_vmf_text so we can hold onto the emitter and
+    # inspect its recognition_map after emit_document() returns.
+    import box_recognition
+    box_recognition._shear_rot_call_count.count = 0
+    doc = _parse_vmf_document_rich(vmf_text)
+    reverse_emitter = MapDSLEmitter(
+        phase=phase, no_shortcuts=no_shortcuts, no_box=no_box,
+        no_multi=no_multi, legacy_emit=legacy_emit,
+    )
+    mapdsl_text = reverse_emitter.emit_document(doc)
+    recognition_map = reverse_emitter.recognition_map
+
+    # Step 2: MapDSL → MapFile AST.
+    ast = parse(mapdsl_text)
+
+    # Report any parser errors to stderr but keep going — partial parses
+    # still produce useful debug output.
+    for err in ast.errors:
+        if getattr(err, 'severity', '') == 'error':
+            print(f"[debug-visgroups] parse error: {err.format()}",
+                  file=sys.stderr)
+
+    # Step 3: Tag every world brush (including func_detail) with the
+    # debug visgroup id matching its recognition status.
+    for brush in ast.brushes:
+        recognized = _lookup_recognition(recognition_map, brush.name)
+        brush.helper_params['_debug_visgroup_id'] = (
+            DEBUG_VG_RECOVERED if recognized else DEBUG_VG_NOT_RECOVERED
+        )
+
+    # Entity brushes (ladder, prop_static bounds, trigger_*, func_door,
+    # etc.) are always considered recovered — they came from entity
+    # shortcuts, not from raw `side { ... }` fallback.
+    for ent in ast.entities:
+        for brush in ent.brushes:
+            brush.helper_params['_debug_visgroup_id'] = DEBUG_VG_RECOVERED
+
+    # Step 4: Replace all visgroups (both original-from-VMF and any user
+    # visgroups the MapDSL might have emitted) with our two debug entries.
+    # The explicit `visgroupid` is honoured by emit_visgroups so the IDs
+    # match what we set on the brushes above.
+    ast.visgroups = [
+        {'name': 'Recovered',
+         'color': '0 200 0',
+         'visgroupid': DEBUG_VG_RECOVERED},
+        {'name': 'Not Recovered',
+         'color': '220 0 0',
+         'visgroupid': DEBUG_VG_NOT_RECOVERED},
+    ]
+    # Defensive: clear scatters so emit_visgroups doesn't add stray
+    # scatter visgroups on top of our two debug ones.
+    ast.scatters = []
+
+    # Step 5: Emit VMF. We construct the emitter directly so we can flip
+    # the _debug_no_func_detail_wrap flag (keeps func_detail brushes in
+    # the world block so each one carries its own visgroupid).
+    grids = dict(ast.grids) if ast.grids else {}
+    vmf_emitter = VMFEmitter(grids=grids)
+    vmf_emitter._debug_no_func_detail_wrap = True
+    vmf_text = vmf_emitter.emit(ast)
+
+    # Step 6: Report counts to stderr so the user knows how many brushes
+    # fell through to raw fallback. We count only brushes that actually
+    # appear in the output VMF (i.e. not consumed by subtract/intersect/etc
+    # CSG operations — those have `_csg_consumed=True`).
+    def _is_emitted(b):
+        return not b.helper_params.get('_csg_consumed', False)
+
+    n_rec = sum(1 for b in ast.brushes
+                if _is_emitted(b)
+                and b.helper_params.get('_debug_visgroup_id') == DEBUG_VG_RECOVERED)
+    n_not = sum(1 for b in ast.brushes
+                if _is_emitted(b)
+                and b.helper_params.get('_debug_visgroup_id') == DEBUG_VG_NOT_RECOVERED)
+    n_consumed = sum(1 for b in ast.brushes
+                    if b.helper_params.get('_csg_consumed', False))
+    n_ent = sum(1 for ent in ast.entities for b in ent.brushes)
+    n_ent_rec = sum(1 for ent in ast.entities for b in ent.brushes
+                    if b.helper_params.get('_debug_visgroup_id') == DEBUG_VG_RECOVERED)
+    print(f"[debug-visgroups] world brushes (in output VMF): "
+          f"{n_rec} recovered, {n_not} not recovered",
+          file=sys.stderr)
+    if n_consumed:
+        print(f"[debug-visgroups]   ({n_consumed} additional brushes were "
+              f"consumed by subtract/intersect CSG and don't appear in the "
+              f"output — they're part of recovered groups)",
+              file=sys.stderr)
+    if n_ent:
+        print(f"[debug-visgroups] entity brushes: {n_ent_rec}/{n_ent} "
+              f"recovered (entity brushes are always tagged recovered)",
+              file=sys.stderr)
+    return vmf_text
+
+
 def convert_file(input_path: str, output_path: Optional[str] = None,
                  phase: int = 6, no_shortcuts: bool = False,
                  no_box: bool = False, no_multi: bool = False,
-                 legacy_emit: bool = False) -> str:
-    """Convert a .vmf file to .vmdsl. Returns the MapDSL text."""
+                 legacy_emit: bool = False,
+                 debug_visgroups: bool = False) -> str:
+    """Convert a .vmf file.
+
+    If `debug_visgroups` is False (default): produces .vmdsl MapDSL text.
+    If `debug_visgroups` is True: produces .vmf text via the debug
+    round-trip (see convert_vmf_text_debug).
+    """
     text = Path(input_path).read_text(encoding='utf-8', errors='replace')
-    out = convert_vmf_text(text, phase=phase, no_shortcuts=no_shortcuts,
-                           no_box=no_box, no_multi=no_multi,
-                           legacy_emit=legacy_emit)
+    if debug_visgroups:
+        out = convert_vmf_text_debug(
+            text, phase=phase, no_shortcuts=no_shortcuts, no_box=no_box,
+            no_multi=no_multi, legacy_emit=legacy_emit,
+        )
+    else:
+        out = convert_vmf_text(
+            text, phase=phase, no_shortcuts=no_shortcuts, no_box=no_box,
+            no_multi=no_multi, legacy_emit=legacy_emit,
+        )
     if output_path:
         Path(output_path).write_text(out, encoding='utf-8')
-        print(f"Converted: {input_path} → {output_path} ({len(out)} bytes)",
+        kind = "VMF (debug)" if debug_visgroups else "MapDSL"
+        print(f"Converted: {input_path} → {output_path} ({len(out)} bytes, {kind})",
               file=sys.stderr)
     return out
 
@@ -3991,6 +4211,8 @@ def convert_file(input_path: str, output_path: Optional[str] = None,
 # ============================================================================
 
 def main():
+    # Ensure Unicode diagnostics (→ ⚠ ✗) never crash on Windows consoles.
+    enable_utf8_console()
     ap = argparse.ArgumentParser(
         description="Convert a Hammer .vmf file to readable .vmdsl MapDSL source.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -3999,10 +4221,18 @@ Examples:
     python3 vmf_to_mapdsl.py input.vmf -o output.vmdsl
     python3 vmf_to_mapdsl.py input.vmf > output.vmdsl
     python3 vmf_to_mapdsl.py input.vmf --phase 1   # raw fallback only
+
+Debug mode (round-trip with debug visgroups):
+    python3 vmf_to_mapdsl.py input.vmf --debug-visgroups -o debug.vmf
+    # Opens in Hammer with two visgroups: "Recovered" and "Not Recovered".
+    # Toggle them in View → Show/Hide Visgroups to see what's failing
+    # recognition.
 """,
     )
     ap.add_argument('input', help='Input .vmf file')
-    ap.add_argument('-o', '--output', help='Output .vmdsl file (default: stdout)')
+    ap.add_argument('-o', '--output',
+                    help='Output file (default: stdout). '
+                         'With --debug-visgroups, output is .vmf; otherwise .vmdsl.')
     ap.add_argument('--phase', type=int, default=6,
                     help='Conversion phase (1=raw, 2=+boxes, 3=+shortcuts, 4=+disps, 5=all phase-5, 6=+angled_wall/prism/bevel/clip). Default: 6')
     ap.add_argument('--no-shortcuts', action='store_true',
@@ -4013,12 +4243,18 @@ Examples:
                     help='Disable multi-brush recognition (stairs/hollow). Faster on large maps.')
     ap.add_argument('--legacy-emit', action='store_true',
                     help='Emit old bevel()/clip() syntax instead of unified chamfer() syntax.')
+    ap.add_argument('--debug-visgroups', action='store_true',
+                    help='Debug mode: round-trip VMF → MapDSL → VMF, strip all original '
+                         'visgroups, and tag every brush with one of two new visgroups '
+                         '("Recovered" / "Not Recovered") so you can see in Hammer which '
+                         'brushes the reverse converter failed to recognise. Output is .vmf.')
     args = ap.parse_args()
 
     text = convert_file(
         args.input, args.output,
         phase=args.phase, no_shortcuts=args.no_shortcuts, no_box=args.no_box,
         no_multi=args.no_multi, legacy_emit=args.legacy_emit,
+        debug_visgroups=args.debug_visgroups,
     )
     if not args.output:
         sys.stdout.write(text)

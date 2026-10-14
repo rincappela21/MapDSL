@@ -5,12 +5,21 @@ Generates .vmdsl files testing each CSG operation (subtract, intersect,
 union, hull) with various cutter types (box, bevel, angled_wall, prism,
 clip, bevel_brush). Tests both single-cutter and multi-cutter forms.
 
-Output: /home/z/my-project/scripts/mapdsl_tests/vmdsl/csg_matrix/<op>_<cutter>.vmdsl
+Output: <repo>/tests/generated/csg_matrix/<op>_<cutter>.vmdsl
 """
 from __future__ import annotations
+import sys
 from pathlib import Path
 
-OUT_DIR = Path("/home/z/my-project/scripts/mapdsl_tests/vmdsl/csg_matrix")
+# Shared console helper (keeps Unicode output working on Windows).
+_SRC = Path(__file__).resolve().parent.parent / "src"
+if str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
+from console_compat import enable_utf8_console  # noqa: E402
+
+enable_utf8_console()
+
+OUT_DIR = Path(__file__).resolve().parent / "generated" / "csg_matrix"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 PARENT_MATERIAL = "dev/dev_measurewall01a"

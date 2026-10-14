@@ -7,12 +7,14 @@ For each .vmdsl test file:
   3. Recompile the reversed .vmdsl to .vmf
   4. Compare the original and reversed VMFs (AABB-based)
 
-Reports per-test status and a summary at the end.
+Cross-platform: every path is derived from this file's location, child
+processes are launched with ``sys.executable`` (Windows has no ``python3``),
+and captured output is decoded as UTF-8.
 
 Usage:
-    python3 run_tests.py [--filter <pattern>]
-    python3 run_tests.py --filter subtract     # only run subtract tests
-    python3 run_tests.py --filter angled_wall  # only run angled_wall tests
+    python tests/run_tests.py [--filter <pattern>]
+    python tests/run_tests.py --filter subtract     # only run subtract tests
+    python tests/run_tests.py --filter angled_wall  # only run angled_wall tests
 """
 from __future__ import annotations
 import argparse
@@ -21,13 +23,27 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path("/home/z/my-project/scripts/mapdsl_tests")
-VMDSL_DIR = ROOT / "vmdsl"
-VMF_DIR = ROOT / "vmf"
-REV_DIR = ROOT / "rev"
-REV_VMF_DIR = ROOT / "rev_vmf"
-REPORTS_DIR = ROOT / "reports"
-SCATTER_IMPL = Path("/home/z/scatter_impl")
+TESTS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = TESTS_DIR.parent
+SRC_DIR = REPO_ROOT / "src"
+
+# Shared console helper (keeps Unicode output working on Windows).
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+from console_compat import enable_utf8_console  # noqa: E402
+
+enable_utf8_console()
+
+VMDSL_DIR = TESTS_DIR / "vmdsl"
+_OUT = TESTS_DIR / "out"
+VMF_DIR = _OUT / "vmf"
+REV_DIR = _OUT / "rev"
+REV_VMF_DIR = _OUT / "rev_vmf"
+REPORTS_DIR = _OUT / "reports"
+
+MAPDSL_PY = SRC_DIR / "mapdsl.py"
+REVERSE_PY = SRC_DIR / "vmf_to_mapdsl.py"
+ROUNDTRIP_CHECK_PY = SRC_DIR / "vmf_roundtrip_check.py"
 
 for d in [VMF_DIR, REV_DIR, REV_VMF_DIR, REPORTS_DIR]:
     d.mkdir(parents=True, exist_ok=True)
@@ -37,7 +53,8 @@ def run_cmd(cmd: list[str], timeout: float = 30.0) -> tuple[bool, str]:
     """Run a command, return (success, output)."""
     try:
         result = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout, cwd=SCATTER_IMPL
+            cmd, capture_output=True, text=True, timeout=timeout,
+            encoding="utf-8", errors="replace", cwd=REPO_ROOT,
         )
         return result.returncode == 0, result.stderr + result.stdout
     except subprocess.TimeoutExpired:
@@ -48,26 +65,28 @@ def run_cmd(cmd: list[str], timeout: float = 30.0) -> tuple[bool, str]:
 
 def compile_vmdsl(vmdsl_path: Path, vmf_path: Path) -> tuple[bool, str]:
     """Compile .vmdsl to .vmf."""
-    cmd = ["python3", "mapdsl.py", "compile", str(vmdsl_path), "-o", str(vmf_path)]
+    cmd = [sys.executable, str(MAPDSL_PY), "compile",
+           str(vmdsl_path), "-o", str(vmf_path)]
     return run_cmd(cmd, timeout=60.0)
 
 
 def reverse_vmf(vmf_path: Path, rev_vmdsl_path: Path) -> tuple[bool, str]:
     """Reverse-convert .vmf to .vmdsl."""
-    cmd = ["python3", "vmf_to_mapdsl.py", str(vmf_path), "--phase", "6",
+    cmd = [sys.executable, str(REVERSE_PY), str(vmf_path), "--phase", "6",
            "-o", str(rev_vmdsl_path)]
     return run_cmd(cmd, timeout=60.0)
 
 
 def recompile_vmdsl(vmdsl_path: Path, vmf_path: Path) -> tuple[bool, str]:
     """Recompile the reversed .vmdsl to .vmf."""
-    cmd = ["python3", "mapdsl.py", "compile", str(vmdsl_path), "-o", str(vmf_path)]
+    cmd = [sys.executable, str(MAPDSL_PY), "compile",
+           str(vmdsl_path), "-o", str(vmf_path)]
     return run_cmd(cmd, timeout=60.0)
 
 
 def compare_vmfs(vmf_a: Path, vmf_b: Path) -> tuple[bool, str]:
     """Compare two VMFs using the roundtrip checker."""
-    cmd = ["python3", "vmf_roundtrip_check.py", str(vmf_a), str(vmf_b)]
+    cmd = [sys.executable, str(ROUNDTRIP_CHECK_PY), str(vmf_a), str(vmf_b)]
     success, output = run_cmd(cmd, timeout=30.0)
     # The roundtrip checker prints [PASS] or [FAIL]
     aabb_pass = "[PASS] Solid AABBs match" in output
@@ -258,7 +277,7 @@ def main():
 
     # Write report
     report_path = REPORTS_DIR / f"test_report_{int(time.time())}.txt"
-    with open(report_path, 'w') as f:
+    with open(report_path, 'w', encoding='utf-8') as f:
         f.write(f"Test Report ({len(results)} tests)\n")
         f.write(f"Filter: {args.filter or '(none)'}\n\n")
         for r in results:
@@ -270,6 +289,9 @@ def main():
             f.write(f"({r['time_sec']:.1f}s)\n")
     print(f"\nReport written to {report_path}")
 
+    # Non-zero exit when any round-trip failed (useful for CI).
+    return 1 if failures or n == 0 else 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

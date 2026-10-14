@@ -43,8 +43,9 @@ Exit codes:
     4  one or more UNKNOWN tests failed (now they're documented FNs)
 
 Dependencies:
-    - The converter codebase must be at --codebase-root (default: /home/z/scatter_impl)
-      containing mapdsl.py, vmf_to_mapdsl.py, and vmf_roundtrip_check.py.
+    - The converter codebase must be at --codebase-root (default: this repo's
+      src/ directory) containing mapdsl.py, vmf_to_mapdsl.py, and
+      vmf_roundtrip_check.py.
     - Python 3.7+ standard library only (no pip installs).
 """
 from __future__ import annotations
@@ -62,7 +63,17 @@ from typing import Optional
 # Paths and constants
 # --------------------------------------------------------------------------- #
 
-DEFAULT_CODEBASE_ROOT = Path("/home/z/scatter_impl")
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+# Let us reuse the cross-platform console helper from src/.
+if str(_REPO_ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT / "src"))
+try:
+    from console_compat import enable_utf8_console
+except ImportError:      # pragma: no cover - defensive
+    def enable_utf8_console():
+        pass
+
+DEFAULT_CODEBASE_ROOT = _REPO_ROOT / "src"
 DEFAULT_TESTS_ROOT    = Path(__file__).resolve().parent  # eval_gauntlet_tests/
 
 # Helper-call patterns we look for in the reverse-converted .vmdsl.  Each
@@ -196,7 +207,8 @@ def run_cmd(cmd: list[str], cwd: Path, timeout: float = 120.0) -> tuple[bool, st
     """Run a command; return (success, stdout, stderr)."""
     try:
         result = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout, cwd=str(cwd)
+            cmd, capture_output=True, text=True, timeout=timeout, cwd=str(cwd),
+            encoding="utf-8", errors="replace",
         )
         return (result.returncode == 0, result.stdout, result.stderr)
     except subprocess.TimeoutExpired:
@@ -246,7 +258,7 @@ def run_one_test(meta: TestMeta, codebase_root: Path, work_dir: Path,
 
     # ---------- Stage 1: forward compile ----------
     ok, out, err = run_cmd(
-        ["python3", "mapdsl.py", "compile", str(src_vmdsl), "-o", str(src_vmf)],
+        [sys.executable, "mapdsl.py", "compile", str(src_vmdsl), "-o", str(src_vmf)],
         cwd=codebase_root, timeout=60.0,
     )
     res.compile_ok = ok
@@ -260,7 +272,7 @@ def run_one_test(meta: TestMeta, codebase_root: Path, work_dir: Path,
 
     # ---------- Stage 2: reverse convert ----------
     ok, out, err = run_cmd(
-        ["python3", "vmf_to_mapdsl.py", str(src_vmf), "--phase", "6",
+        [sys.executable, "vmf_to_mapdsl.py", str(src_vmf), "--phase", "6",
          "-o", str(rev_vmdsl)],
         cwd=codebase_root, timeout=60.0,
     )
@@ -308,7 +320,7 @@ def run_one_test(meta: TestMeta, codebase_root: Path, work_dir: Path,
     elif meta.flavor == "ROUNDTRIP":
         # Recompile rev .vmdsl → rev .vmf, then AABB-compare src.vmf vs rev.vmf.
         ok, out, err = run_cmd(
-            ["python3", "mapdsl.py", "compile", str(rev_vmdsl), "-o", str(rev_vmf)],
+            [sys.executable, "mapdsl.py", "compile", str(rev_vmdsl), "-o", str(rev_vmf)],
             cwd=codebase_root, timeout=60.0,
         )
         res.recompile_ok = ok
@@ -317,7 +329,7 @@ def run_one_test(meta: TestMeta, codebase_root: Path, work_dir: Path,
             res.eval_observed = "FAIL"
         else:
             ok, out, err = run_cmd(
-                ["python3", "vmf_roundtrip_check.py", str(src_vmf), str(rev_vmf)],
+                [sys.executable, "vmf_roundtrip_check.py", str(src_vmf), str(rev_vmf)],
                 cwd=codebase_root, timeout=30.0,
             )
             res.roundtrip_msg = (err + out).strip()[-500:]
@@ -535,6 +547,7 @@ def write_report(results: list[TestResult], reports_dir: Path) -> Path:
 
 
 def main():
+    enable_utf8_console()
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--filter", default="",
