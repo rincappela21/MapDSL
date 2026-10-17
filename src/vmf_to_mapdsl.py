@@ -289,6 +289,19 @@ def _axis_of_normal(normal: tuple) -> Optional[tuple]:
 # Float formatting (used by displacement row serialization + many emitters)
 # ============================================================================
 
+def _flag_identifier(display: str) -> str:
+    """`"Non-solid to Player"` -> `NonSolidToPlayer` (a MapDSL identifier).
+
+    The FGD display name contains spaces and punctuation; spawnflags in MapDSL
+    are written as `A | B`, so each flag has to be one token.  Re-parsing is
+    unambiguous because flag-name matching ignores case, spaces, underscores
+    and hyphens.
+    """
+    words = [w for w in re.split(r"[^0-9A-Za-z]+", display) if w]
+    ident = "".join(w[0].upper() + w[1:] for w in words)
+    return ident or "Flag"
+
+
 def _fmt_float(v: float) -> str:
     """Format a float for VMF/MapDSL: trim trailing zeros, but keep at least 0."""
     if v == int(v):
@@ -2727,8 +2740,13 @@ class MapDSLEmitter:
 
     def __init__(self, phase: int = 5, no_shortcuts: bool = False,
                  no_box: bool = False, no_multi: bool = False,
-                 legacy_emit: bool = False, validate_recognitions: bool = True):
+                 legacy_emit: bool = False, validate_recognitions: bool = True,
+                 fgd=None):
         self.phase = phase
+        # Optional `fgd.FGD`: when given, spawnflags are written back as NAMES
+        # (`StartsOpen | Toggle`) instead of a bare bitmask, using the class's
+        # real flag names.
+        self.fgd = fgd
         self.use_shortcuts = phase >= 3 and not no_shortcuts
         self.use_box = phase >= 2 and not no_box
         self.use_disp = phase >= 4
@@ -3569,6 +3587,29 @@ class MapDSLEmitter:
 
     # ---- Entity emission --------------------------------------------------
 
+    def _format_spawnflags(self, ent: VmfEntity) -> str:
+        """Spawnflags as names when the FGD describes the class, else a number.
+
+        MapDSL accepts `spawnflags = StartsOpen | Toggle`; writing the bitmask
+        back (`spawnflags = 33`) loses the names, which is the whole point of
+        having the FGD.  Bits the FGD does not describe are kept as a numeric
+        term, because `A | 4` is a valid MapDSL expression and dropping unknown
+        bits would change the map.
+        """
+        value = int(ent.spawnflags)
+        names = self.fgd.spawnflag_names(ent.classname) if self.fgd is not None else {}
+        if not names or not value:
+            return str(value)
+        parts: list[str] = []
+        remaining = value
+        for bit in sorted(names):
+            if remaining & bit == bit:
+                parts.append(_flag_identifier(names[bit]))
+                remaining &= ~bit
+        if remaining:
+            parts.append(str(remaining))
+        return " | ".join(parts)
+
     def emit_entity(self, ent: VmfEntity, indent: str = "") -> str:
         """Emit an entity as MapDSL.
 
@@ -3587,7 +3628,7 @@ class MapDSLEmitter:
 
         # spawnflags
         if ent.spawnflags:
-            lines.append(f"{indent}    spawnflags = {ent.spawnflags}")
+            lines.append(f"{indent}    spawnflags = {self._format_spawnflags(ent)}")
 
         # origin (must come before other KVs for entities that have one).
         # Skip for entities with no origin (e.g. info_target without origin).
@@ -3782,7 +3823,7 @@ class MapDSLEmitter:
         lines = ["".join(parts)]
         # spawnflags
         if ent.spawnflags:
-            lines.append(f"{indent}    spawnflags = {ent.spawnflags}")
+            lines.append(f"{indent}    spawnflags = {self._format_spawnflags(ent)}")
         # origin (triggers have an origin from their brush entity wrapper).
         if ent.origin != (0.0, 0.0, 0.0):
             lines.append(f'{indent}    origin = "{self._fmt_pt(ent.origin)}"')
@@ -4435,15 +4476,20 @@ def _side_normal_robust(side):
 def convert_vmf_text(vmf_text: str, phase: int = 6,
                      no_shortcuts: bool = False, no_box: bool = False,
                      no_multi: bool = False, legacy_emit: bool = False,
-                     validate_recognitions: bool = True) -> str:
-    """Convert VMF text to MapDSL text."""
+                     validate_recognitions: bool = True, fgd=None) -> str:
+    """Convert VMF text to MapDSL text.
+
+    `fgd` (an ``fgd.FGD``, optional) is used to write spawnflags back as the
+    names the class actually declares.
+    """
     # Reset the shear+rotation call counter for this map
     import box_recognition
     box_recognition._shear_rot_call_count.count = 0
     doc = _parse_vmf_document_rich(vmf_text)
     emitter = MapDSLEmitter(phase=phase, no_shortcuts=no_shortcuts, no_box=no_box,
                             no_multi=no_multi, legacy_emit=legacy_emit,
-                            validate_recognitions=validate_recognitions)
+                            validate_recognitions=validate_recognitions,
+                            fgd=fgd)
     return emitter.emit_document(doc)
 
 
@@ -4624,12 +4670,15 @@ def convert_file(input_path: str, output_path: Optional[str] = None,
                  no_box: bool = False, no_multi: bool = False,
                  legacy_emit: bool = False,
                  debug_visgroups: bool = False,
-                 validate_recognitions: bool = True) -> str:
+                 validate_recognitions: bool = True,
+                 fgd=None) -> str:
     """Convert a .vmf file.
 
     If `debug_visgroups` is False (default): produces .vmdsl MapDSL text.
     If `debug_visgroups` is True: produces .vmf text via the debug
     round-trip (see convert_vmf_text_debug).
+
+    `fgd` (optional ``fgd.FGD``) makes spawnflags come back as names.
     """
     text = Path(input_path).read_text(encoding='utf-8', errors='replace')
     if debug_visgroups:
@@ -4642,7 +4691,7 @@ def convert_file(input_path: str, output_path: Optional[str] = None,
         out = convert_vmf_text(
             text, phase=phase, no_shortcuts=no_shortcuts, no_box=no_box,
             no_multi=no_multi, legacy_emit=legacy_emit,
-            validate_recognitions=validate_recognitions,
+            validate_recognitions=validate_recognitions, fgd=fgd,
         )
     if output_path:
         Path(output_path).write_text(out, encoding='utf-8')
@@ -4693,6 +4742,10 @@ Debug mode (round-trip with debug visgroups):
                     help='Skip recognition self-validation. Faster on very large maps, '
                          'but a misrecognised solid then emits a confidently wrong '
                          'helper call instead of falling back to raw sides.')
+    ap.add_argument('--fgd', default=None,
+                    help='FGD file: write spawnflags back as the names the '
+                         'entity class declares (e.g. StartsOpen | Toggle) '
+                         'instead of a bare bitmask.')
     ap.add_argument('--debug-visgroups', action='store_true',
                     help='Debug mode: round-trip VMF → MapDSL → VMF, strip all original '
                          'visgroups, and tag every brush with one of two new visgroups '
@@ -4700,12 +4753,22 @@ Debug mode (round-trip with debug visgroups):
                          'brushes the reverse converter failed to recognise. Output is .vmf.')
     args = ap.parse_args()
 
+    fgd = None
+    if args.fgd:
+        from fgd import FGDParseError, load_fgd
+        try:
+            fgd = load_fgd(args.fgd)
+        except FGDParseError as e:
+            print(f"error: {e}", file=sys.stderr)
+            sys.exit(2)
+
     text = convert_file(
         args.input, args.output,
         phase=args.phase, no_shortcuts=args.no_shortcuts, no_box=args.no_box,
         no_multi=args.no_multi, legacy_emit=args.legacy_emit,
         debug_visgroups=args.debug_visgroups,
         validate_recognitions=not args.no_validate,
+        fgd=fgd,
     )
     if not args.output:
         sys.stdout.write(text)

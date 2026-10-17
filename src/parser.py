@@ -40,6 +40,13 @@ class Parser:
         self._preset_registry: dict = {}
         # Phase 5 §4.17: include visited-set (for circular include detection)
         self._include_stack: list = []   # list of absolute file paths
+        # Phase 4.1 (ROADMAP.md): optional FGD class database. When present it
+        # supplies spawnflag bit values, and classname/keyvalue validation
+        # becomes possible.  None = behave exactly as before (hardcoded table).
+        self.fgd = None
+        # Classname of the entity currently being parsed, so spawnflag names
+        # can be resolved against the right class.
+        self._entity_class = None
 
     def _resolve_ref(self, arg):
         """If arg is a _BrushRef, resolve it to a Brush from the registry.
@@ -1643,6 +1650,19 @@ class Parser:
 
         ent = Entity(classname=classname, name=name)
 
+        # Phase 4.1: validate the classname against the FGD, if one was given.
+        # A warning, not an error: `--fgd` is opt-in and a partial FGD (or a
+        # game-specific class from a mod) must not stop a compile.
+        if self.fgd is not None and not self.fgd.is_known(classname):
+            self.record_error(
+                class_name="unknown_entity",
+                severity="warning",
+                message=(f"entity class {classname!r} is not declared in "
+                         f"{getattr(self.fgd, 'path', 'the FGD')}"),
+                block_kind="entity", block_name=classname,
+            )
+        self._entity_class = classname
+
         # Pre-brace attributes
         while self.peek().type == TokenType.IDENT and self.peek().value in ('func', 'comment'):
             attr = self.advance().value
@@ -1700,6 +1720,27 @@ class Parser:
             self.error("expected key=value, 'brush', 'output', 'place', or '}'", t)
 
         self.expect(TokenType.RBRACE)
+
+        # Phase 4.1: validate keyvalues against the FGD (warnings only).
+        if self.fgd is not None and self.fgd.is_known(classname):
+            known = self.fgd.keyvalue_names(classname)
+            # Keys the compiler synthesises itself, plus the universal
+            # keyvalues every entity has in Hammer regardless of its FGD entry
+            # (an FGD only lists a base class's keys once, and hand-written
+            # ones often omit `origin`/`angles` entirely).
+            special = {'func', 'sides', 'comment', 'spawnflags', 'targetname',
+                       'origin', 'angles', 'classname'}
+            for kv in ent.keyvalues:
+                key = kv.key.lower().replace('_', '')
+                if key in special or key in known:
+                    continue
+                self.record_error(
+                    class_name="unknown_keyvalue",
+                    severity="warning",
+                    message=(f"keyvalue {kv.key!r} is not declared for "
+                             f"{classname!r} in the FGD"),
+                    block_kind="entity", block_name=classname,
+                )
         return ent
 
     # ─── Place-On statement (§15) ──────────────────────────────────
@@ -2333,6 +2374,13 @@ class Parser:
         Open all resolve to the same bit.'
         """
         result = 0
+        # Phase 4.1: an FGD, when supplied, is authoritative for the class
+        # being parsed — it knows the class's real bit values, including gaps
+        # (`1 : "Starts Open"`, `4 : "Non-solid to Player"`, ...). The
+        # hardcoded table stays as the fallback for maps compiled without one.
+        fgd_bits = {}
+        if self.fgd is not None and self._entity_class:
+            fgd_bits = self.fgd.spawnflag_bits(self._entity_class)
         for name in flag_names:
             # Allow int values to be OR'd directly (BUG-FE-022 fix: mixed
             # name+number spawnflags like `Toggle 32`).
@@ -2342,7 +2390,9 @@ class Parser:
             # Strip spaces (so 'Touch Activates' → 'touchactivates')
             # and lowercase. Spec §4.9 says spaces/case are normalized.
             key = name.lower().replace(' ', '')
-            if key in self.SPAWNFLAG_BITS:
+            if key in fgd_bits:
+                result |= fgd_bits[key]
+            elif key in self.SPAWNFLAG_BITS:
                 result |= self.SPAWNFLAG_BITS[key]
             else:
                 # Unknown flag name — try as raw integer
@@ -3211,8 +3261,15 @@ class Parser:
                          param_overrides=param_overrides)
 
 
-def parse(source: str) -> MapFile:
-    """Parse MapDSL source code into an AST."""
+def parse(source: str, fgd=None) -> MapFile:
+    """Parse MapDSL source code into an AST.
+
+    `fgd` is an optional `fgd.FGD` (see `fgd.load_fgd`).  When given, it
+    supplies spawnflag bit values for the entity's own class and enables
+    classname / keyvalue validation as warnings.  Without it the compiler
+    behaves exactly as before.
+    """
     tokens = lex(source)
     parser = Parser(tokens)
+    parser.fgd = fgd
     return parser.parse()

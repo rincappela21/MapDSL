@@ -55,9 +55,15 @@ operation — `A = (0 0 0)-(128 128 128)`, `B = (64 64 0)-(192 192 128)`.*
 - Prefab `output` connections inside prefab bodies not supported
 
 ### Entity System (§7)
-- FGD parsing not implemented — spawnflag names use a hardcoded table
-- Entity classname validation (against FGD) not implemented
-- Entity keyvalue validation (against FGD) not implemented
+- FGD parsing covers entity metadata only (classes, `base(...)`, keyvalues,
+  spawnflag lists, `input`/`output`). Rendering helpers (`iconsprite`,
+  `studio`, `choices`, `tag`) are skipped, and FGD data is not used for asset
+  validation. Pass `--fgd base.fgd` to enable it; without the flag the built-in
+  common-spawnflag table is used, exactly as before.
+- Entity classname / keyvalue validation against an FGD is **advisory**
+  (`unknown_entity`, `unknown_keyvalue` warnings). It is not an error even under
+  `--fgd`, because a partial or mod-specific FGD must not block a compile;
+  `--strict` promotes those warnings to errors.
 - `group "name" { ... }` block not parsed
 
 ### Texture System (§6)

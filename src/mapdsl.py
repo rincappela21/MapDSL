@@ -27,17 +27,19 @@ from emitter import emit_vmf
 
 
 def compile_file(input_path: str, output_path: str = None,
-                config: 'ErrorConfig' = None) -> bool:
+                config: 'ErrorConfig' = None, fgd=None) -> bool:
     """Compile a .vmdsl file to .vmf.
 
-    Returns True on success (no fatal errors), False otherwise.
+    `fgd` (optional) is an ``fgd.FGD``: it supplies spawnflag bit values and
+    enables classname/keyvalue validation.  Returns True on success (no fatal
+    errors), False otherwise.
     """
     if config is None:
         config = ErrorConfig()
     source = Path(input_path).read_text(encoding='utf-8')
 
     # Parse (collects errors instead of raising)
-    ast = parse(source)
+    ast = parse(source, fgd=fgd)
 
     # Print collected errors
     print_errors(ast.errors, config)
@@ -83,16 +85,25 @@ def main():
                         help='Show info messages (default: silent)')
     parser.add_argument('--validate-only', action='store_true',
                         help='Run validation; do not write the .vmf')
+    parser.add_argument('--fgd', default=None,
+                        help='FGD file describing entity classes (spawnflag '
+                             'bits, keyvalue and I/O validation)')
 
     sub = parser.add_subparsers(dest='command')
 
     compile_p = sub.add_parser('compile', help='Compile .vmdsl to .vmf')
     compile_p.add_argument('input', help='Input .vmdsl file')
     compile_p.add_argument('-o', '--output', help='Output .vmf file (default: stdout)')
+    # SUPPRESS, not None: a subparser default would overwrite the value set by
+    # the global `--fgd` when the flag appears before the subcommand.
+    compile_p.add_argument('--fgd', default=argparse.SUPPRESS,
+                           help='FGD file (overrides the global --fgd)')
 
     check_p = sub.add_parser('check', help='Parse and validate .vmdsl')
     check_p.add_argument('input', help='Input .vmdsl file')
     check_p.add_argument('--assets', help='Path to asset_db.json', default='asset_db.json')
+    check_p.add_argument('--fgd', default=argparse.SUPPRESS,
+                         help='FGD file (overrides the global --fgd)')
 
     preview_p = sub.add_parser('preview',
                                 help='Render .vmf to flat-shaded PNG (Phase 5)')
@@ -122,14 +133,27 @@ def main():
         validate_only=args.validate_only,
     )
 
+    # Load the FGD once, before dispatching: a bad path or malformed file is a
+    # usage error, not a per-entity warning.
+    fgd = None
+    if getattr(args, 'fgd', None):
+        from fgd import FGDParseError, load_fgd
+        try:
+            fgd = load_fgd(args.fgd)
+        except FGDParseError as e:
+            print(f"error: {e}", file=sys.stderr)
+            sys.exit(2)
+        if config.verbose:
+            print(f"FGD: {args.fgd} ({len(fgd)} classes)", file=sys.stderr)
+
     if args.command == 'compile':
         output = args.output
         if not output and args.input.endswith('.vmdsl'):
             output = args.input[:-6] + '.vmf'
-        ok = compile_file(args.input, output, config)
+        ok = compile_file(args.input, output, config, fgd=fgd)
         sys.exit(0 if ok else 1)
     elif args.command == 'check':
-        ok = validate_file(args.input, getattr(args, 'assets', None), config)
+        ok = validate_file(args.input, getattr(args, 'assets', None), config, fgd=fgd)
         sys.exit(0 if ok else 1)
     elif args.command == 'preview':
         _run_preview(args)
@@ -225,17 +249,31 @@ def _run_preview(args) -> None:
 
 
 
-def validate_file(input_path: str, asset_db_path: str = None, config=None):
+def validate_file(input_path: str, asset_db_path: str = None, config=None,
+                  fgd=None):
     """Parse and validate a .vmdsl file against the asset database.
-    
-    The optional `config` argument is accepted for call-site compatibility
-    with main() but is currently unused — validation does not consult the
-    emitter config (it only parses + checks assets).
+
+    `config` controls which diagnostics are shown / treated as fatal, and
+    `fgd` (an ``fgd.FGD``) enables entity-class validation.  Without `config`
+    only errors are shown and only errors are fatal.
     """
     from pathlib import Path
-    
+
+    if config is None:
+        config = ErrorConfig()
+
     source = Path(input_path).read_text(encoding='utf-8')
-    ast = parse(source)
+    ast = parse(source, fgd=fgd)
+
+    # Parse/validation diagnostics (spec §9.8): show them, and fail on the
+    # fatal ones.  Previously `check` ignored parse errors entirely and
+    # reported success for a file that would not compile.
+    print_errors(ast.errors, config)
+    if any(config.is_fatal(e) for e in ast.errors):
+        print(f"Validation failed: {input_path} has "
+              f"{sum(1 for e in ast.errors if e.severity == 'error')} error(s)",
+              file=sys.stderr)
+        return False
     
     print(f"File: {input_path}", file=sys.stderr)
     print(f"  Brushes: {len(ast.brushes)}", file=sys.stderr)

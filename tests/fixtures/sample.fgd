@@ -1,0 +1,40 @@
+// Minimal FGD used by the test suite (Hammer-compatible subset).
+
+@BaseClass = Targetname
+[
+    targetname(target_source) : "Name" : "" : "The name by which this entity can be targeted."
+]
+
+@BaseClass base(Targetname) = Angles
+[
+    angles(angle) : "Pitch Yaw Roll (Y Z X)" : "0 0 0"
+]
+
+@PointClass base(Targetname, Angles) size(-8 -8 -8, 8 8 8) color(255 255 0)
+    = info_target : "Generic entity"
+[
+    customkey(string) : "Custom Key" : "" : "An arbitrary keyvalue."
+    input Kill(void) : "Remove this entity."
+    output OnDeath(void) : "Fired when this entity dies."
+]
+
+@SolidClass base(Targetname) = func_door : "A moving door"
+[
+    speed(integer) : "Speed" : "100"
+    spawnflags(flags) =
+    [
+        1 : "Starts Open" : 0
+        4 : "Non-solid to Player" : 0
+        8 : "Passes BlockBullets" : 0
+        32 : "Toggle" : 0
+        64 : "Non-solid" : 0
+    ]
+    input Open(void) : "Open the door."
+    output OnFullyOpen(void) : "Fired when fully open."
+]
+
+@PointClass base(Targetname) = light : "A light"
+[
+    _light(light) : "Brightness" : "200"
+    spawnflags(flags) = [ 1 : "Initially Dark" : 0 ]
+]

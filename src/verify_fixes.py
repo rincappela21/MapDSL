@@ -320,6 +320,92 @@ try:
 except subprocess.TimeoutExpired:
     test("--no-validate is exposed on the CLI", False, "--help timed out")
 
+print("\n=== Phase 4: FGD parsing (spawnflags, classes, keyvalues) ===")
+import fgd as _fgdmod
+
+_FGD_PATH = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "sample.fgd"
+_fgd = _fgdmod.load_fgd(_FGD_PATH)
+test("FGD parses every class",
+     sorted(_fgd.classes) == ['Angles', 'Targetname', 'func_door', 'info_target', 'light'],
+     f"classes={sorted(_fgd.classes)}")
+# Bit values must be the ones written in the file, gaps included: the sample
+# deliberately declares 1, 4, 8, 32, 64 for func_door, matching Hammer's own
+# base.fgd.  A positional rewrite would make Toggle=16 and silently change
+# every door in the map.
+_door_bits = _fgd.spawnflag_bits("func_door")
+test("FGD keeps explicit spawnflag bit values",
+     _door_bits.get('startsopen') == 1 and _door_bits.get('nonsolidtoplayer') == 4
+     and _door_bits.get('toggle') == 32 and _door_bits.get('nonsolid') == 64,
+     f"bits={_door_bits}")
+test("FGD inherits base-class keyvalues",
+     {'targetname', 'speed'} <= _fgd.keyvalues("func_door"),
+     f"keys={sorted(_fgd.keyvalues('func_door'))}")
+test("FGD resolves multi-level base classes",
+     'angles' in _fgd.keyvalues("info_target"),
+     f"keys={sorted(_fgd.keyvalues('info_target'))}")
+test("FGD marks base classes as non-spawnable",
+     not _fgd.is_known("Targetname") and _fgd.is_known("func_door"),
+     "base class was treated as a spawnable entity")
+test("FGD records I/O signatures",
+     'Open' in _fgd.inputs("func_door") and 'OnFullyOpen' in _fgd.outputs("func_door"),
+     f"inputs={sorted(_fgd.inputs('func_door'))}")
+
+_src_fgd = '''
+entity "d1" func_door {
+  spawnflags = StartsOpen | Toggle
+  speed = 100
+}
+'''
+_ast_fgd = parse(_src_fgd, fgd=_fgd)
+test("FGD drives spawnflag name resolution",
+     len(_ast_fgd.errors) == 0 and _ast_fgd.entities[0].spawnflags == 33,
+     f"spawnflags={_ast_fgd.entities[0].spawnflags} "
+     f"errors={[e.message for e in _ast_fgd.errors]}")
+
+_ast_bad = parse('entity "d" func_door { nope = 1 }\nentity "b" func_brush {}\n', fgd=_fgd)
+_classes = {e.class_name for e in _ast_bad.errors}
+test("FGD warns on unknown entity class", 'unknown_entity' in _classes,
+     f"errors={[e.class_name for e in _ast_bad.errors]}")
+test("FGD warns on unknown keyvalue", 'unknown_keyvalue' in _classes,
+     f"errors={[e.class_name for e in _ast_bad.errors]}")
+test("FGD warnings do not block a compile",
+     all(e.severity == 'warning' for e in _ast_bad.errors),
+     f"severities={[e.severity for e in _ast_bad.errors]}")
+
+import vmf_to_mapdsl as _v2m
+_door_vmf = '''
+world
+{
+	"id" "1"
+	"classname" "worldspawn"
+}
+entity
+{
+	"id" "2"
+	"classname" "func_door"
+	"targetname" "d1"
+	"spawnflags" "33"
+}
+'''
+_plain = _v2m.convert_vmf_text(_door_vmf)
+_named = _v2m.convert_vmf_text(_door_vmf, fgd=_fgd)
+test("reverse emits a numeric spawnflags without an FGD",
+     'spawnflags = 33' in _plain, "name lookup ran without an FGD")
+test("reverse emits spawnflag NAMES with an FGD",
+     'spawnflags = StartsOpen | Toggle' in _named,
+     f"got: {[ln.strip() for ln in _named.splitlines() if 'spawnflags' in ln]}")
+# The named form must parse back to the same bitmask.
+_ast_named = parse(_named, fgd=_fgd)
+test("named spawnflags round-trip to the same bitmask",
+     len(_ast_named.errors) == 0 and _ast_named.entities[0].spawnflags == 33,
+     f"spawnflags={_ast_named.entities[0].spawnflags}")
+
+try:
+    _fgdmod.load_fgd(_FGD_PATH.parent / "does_not_exist.fgd")
+    test("missing FGD raises FGDParseError", False, "no exception")
+except _fgdmod.FGDParseError:
+    test("missing FGD raises FGDParseError", True)
+
 print("\n=== Phase 4: CSG union no longer consumes its own result ===")
 # `union(ref(a), ref(b))` used to emit ZERO solids: the parser marks the ref
 # arguments `_csg_consumed` after the helper returns, and `union_brushes`

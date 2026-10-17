@@ -14,7 +14,7 @@ criterion so "done" is never a judgement call.
 
 | Check | Result | Command |
 |---|---|---|
-| Regression harness | **53 passed, 0 failed** (47 at baseline + 6 added by Phase 1) | `python src/verify_fixes.py` |
+| Regression harness | **72 passed, 0 failed** (47 baseline, +6 Phase 1, +5 union, +13 FGD) | `python src/verify_fixes.py` |
 | Round-trip matrix | **88 / 88 (100%)** — was 38/88 (43%) before Phase 1, 87/88 after it | `python tests/run_tests.py` |
 | Helper coverage on `tests/out/vmf` | **71.1%** with the guard, 95.6% without (was 29.5% after Phase 1) | `python tests/measure_recognition_fidelity.py tests/out/vmf` |
 | Fuzz round-trip | **1000 / 1000**, 58 s, 80.5% avg helper coverage | `python tests/fuzz_roundtrip.py --iters 1000` |
@@ -365,6 +365,52 @@ What was actually wrong, in the order it was found:
 The single highest-value next step is the canonical R·S factorisation for
 sheared boxes (`_try_parallelepiped`): it would recover 7 of the 27 alone, and
 the sheared cylinder path another 11.
+
+---
+
+## Landed — Phase 4 (in progress)
+
+| Item | Status | Evidence |
+|---|---|---|
+| **4.1 FGD parsing** | **Done** | `src/fgd.py`, `--fgd` on compile/check/reverse |
+| **4.2 `union`** | **Done** | `union_brushes` returns detached copies; 5 new checks |
+| 4.3 Textures (`align`, `scale`, `lock`) | Not started | — |
+| 4.4 Displacement (`subdiv`, offsets, brush-entity error) | Not started | — |
+| 4.5 Prefab/include (`as ns`, `${VAR}`, `$param` arithmetic) | Not started | — |
+
+### 4.1 FGD parsing
+`src/fgd.py` parses the metadata-carrying subset of the FGD grammar: class
+declarations (`@PointClass`, `@SolidClass`, `@BaseClass`, ...), `base(A, B)`
+inheritance (multi-level, order-independent), keyvalue declarations with types,
+`spawnflags(flags) = [...]` lists, and `input`/`output` signatures. Rendering
+helpers (`iconsprite`, `studio`, `choices`, `tag`) are skipped rather than
+rejected — a partial FGD is still more use than the hardcoded table.
+
+Wiring:
+
+* `parse(source, fgd=...)` — spawnflag names resolve against the **entity's own
+  class** first, then the built-in table. Classnames and keyvalues the FGD does
+  not declare produce `unknown_entity` / `unknown_keyvalue` **warnings**.
+* `compile` / `check --fgd <file>`; a missing or unreadable FGD exits 2.
+* `vmf_to_mapdsl --fgd <file>` writes spawnflags back as **names**
+  (`StartsOpen | Toggle`), keeping undescribable bits numeric.
+* `tests/fixtures/sample.fgd` is the fixture; 13 checks in `verify_fixes`
+  cover bit values with gaps, inheritance, validation, and the named round-trip.
+
+**Why bit values are trusted, not renumbered:** stock Source FGDs declare
+`1 : "Starts Open"`, `4 : "Non-solid to Player"`, `8 : "Passes BlockBullets"`,
+`32 : "Toggle"` — gaps included. Assigning `1 << index` would make `Toggle`=16
+and silently change every door in the map. The first implementation did exactly
+that; the test suite pins the explicit values.
+
+### 4.2 `union`
+`union_brushes` returned its own inputs as its result. The parser marks a CSG
+helper's `ref()` arguments `_csg_consumed` *after* the helper returns, so
+consuming the inputs consumed the result: `union(ref("a"), ref("b"))` emitted
+zero solids, silently. It now returns detached copies (own `helper_params`
+dict), so the flag lands only on the originals. `verify_fixes` asserts the
+emitted VMF contains both boxes, that their AABBs are correct, and that
+`subtract`/`intersect` still consume their inputs.
 
 ---
 

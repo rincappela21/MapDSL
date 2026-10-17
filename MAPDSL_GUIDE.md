@@ -570,12 +570,31 @@ preview {
 ## 18. CLI Reference
 
 ```
-python3 mapdsl.py [global flags] compile input.vmdsl [-o output.vmf]
-python3 mapdsl.py [global flags] check input.vmdsl [--assets asset_db.json]
+python3 mapdsl.py [global flags] compile input.vmdsl [-o output.vmf] [--fgd base.fgd]
+python3 mapdsl.py [global flags] check input.vmdsl [--assets asset_db.json] [--fgd base.fgd]
 python3 mapdsl.py preview input.vmf [-o output.png] [--size N] [--views ...] [--cutaway]
+python3 vmf_to_mapdsl.py input.vmf -o output.vmdsl [--fgd base.fgd]
 ```
 
-Global flags: `--strict`, `--no-warn <class>`, `-v`, `--validate-only`
+Global flags: `--strict`, `--no-warn <class>`, `-v`, `--validate-only`, `--fgd <file>`
+
+### FGD-driven entity validation
+
+`--fgd` points at a Hammer FGD (`base.fgd`, a mod's game FGD, ...). With it:
+
+- `spawnflags = StartsOpen | Toggle` resolves using **that class's** bit values
+  from the FGD, including gaps (`1`, `4`, `8`, `32`, `64` for `func_door`).
+  Without `--fgd` the built-in common-flag table is used.
+- A classname the FGD does not declare produces an `unknown_entity` **warning**
+  (the compile still succeeds — a partial FGD must not block a build).
+- A keyvalue the class does not declare produces an `unknown_keyvalue` warning.
+- `vmf_to_mapdsl --fgd` writes spawnflags back as **names**
+  (`spawnflags = StartsOpen | Toggle`) instead of a bare bitmask. Bits the FGD
+  does not describe stay numeric, e.g. `spawnflags = StartsOpen | 4`.
+
+Only the parts of the FGD format that carry entity metadata are modelled
+(classes, `base(...)`, keyvalues, spawnflag lists, `input`/`output`); rendering
+helpers such as `iconsprite`, `studio` and `choices` are skipped.
 
 ---
 
@@ -587,7 +606,7 @@ Global flags: `--strict`, `--no-warn <class>`, `-v`, `--validate-only`
 - **Displacement**: `offsets`, `offset_normals`, `allowed_verts` auto-generated as defaults
 - **Prefab params**: `height` override scales Z; other params not fully wired
 - **Poisson disk sampling**: Not implemented (use `uniform` or `stratified`)
-- **FGD parsing**: Not implemented (spawnflags use hardcoded table)
+- **FGD parsing**: Implemented for entity metadata (`--fgd`): classnames, keyvalues, spawnflag bit values and I/O signatures. Rendering helpers (`iconsprite`, `studio`, `choices`) are skipped; FGD-driven *asset* validation is not wired up.
 - **Texture lock**: `lock = true` not implemented
 - **`@key = value` annotations**: Not parsed
 - **Comment preservation**: `//` comments are stripped by lexer
