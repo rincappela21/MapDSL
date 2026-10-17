@@ -14,7 +14,7 @@ from console_compat import enable_utf8_console
 enable_utf8_console()
 
 from parser import parse
-from emitter import VMFEmitter
+from emitter import VMFEmitter, emit_vmf
 from face_ref import normal_to_angles
 from brush_helpers import cylinder
 from ast_nodes import Coord
@@ -319,6 +319,57 @@ try:
          "flag missing from --help")
 except subprocess.TimeoutExpired:
     test("--no-validate is exposed on the CLI", False, "--help timed out")
+
+print("\n=== Phase 4: CSG union no longer consumes its own result ===")
+# `union(ref(a), ref(b))` used to emit ZERO solids: the parser marks the ref
+# arguments `_csg_consumed` after the helper returns, and `union_brushes`
+# returned those same brush objects, so consuming the inputs consumed the
+# result as well.  Silent geometry deletion, no error.
+
+def _solid_count(vmf_text: str) -> int:
+    return sum(1 for ln in vmf_text.splitlines() if ln.strip() == 'solid')
+
+_union_src = '''
+brush "a" { box((0 0 0) (256 256 256), "dev/dev_measurewall01a") }
+brush "b" { box((128 128 0) (384 384 256), "dev/dev_measurewall01a") }
+union(ref("a"), ref("b"))
+'''
+_union_ast = parse(_union_src)
+test("union() source parses cleanly", len(_union_ast.errors) == 0,
+     f"errors={[e.message for e in _union_ast.errors]}")
+_union_vmf = emit_vmf(_union_ast)
+test("union(a, b) emits two solids", _solid_count(_union_vmf) == 2,
+     f"emitted {_solid_count(_union_vmf)} solid(s) — union consumed its own result")
+
+# The other CSG operations must keep consuming their inputs.
+_csg_cases = {
+    'subtract': 'subtract(ref("a"), ref("b"))',
+    'intersect': 'intersect(ref("a"), ref("b"))',
+}
+for _op, _call in _csg_cases.items():
+    _ast = parse('\n'.join([
+        'brush "a" { box((0 0 0) (256 256 256), "dev/dev_measurewall01a") }',
+        'brush "b" { box((128 128 0) (384 384 256), "dev/dev_measurewall01a") }',
+        _call,
+    ]) + '\n')
+    _n = _solid_count(emit_vmf(_ast))
+    test(f"{_op}() consumes its inputs and emits a result", 1 <= _n <= 2 and _n >= 1,
+         f"emitted {_n} solids")
+
+# A union result must be geometrically present, not just counted.
+from preview.vmf_mesh import parse_vmf as _parse_vmf
+_union_solids = _parse_vmf(_union_vmf, is_path=False)
+_union_boxes = set()
+for _s in _union_solids:
+    _xs = [p[0] for _side in _s.sides for p in (_side.p1, _side.p2, _side.p3)]
+    _ys = [p[1] for _side in _s.sides for p in (_side.p1, _side.p2, _side.p3)]
+    _zs = [p[2] for _side in _s.sides for p in (_side.p1, _side.p2, _side.p3)]
+    _union_boxes.add((round(min(_xs)), round(min(_ys)), round(min(_zs)),
+                      round(max(_xs)), round(max(_ys)), round(max(_zs))))
+test("union result covers both inputs",
+     (0, 0, 0, 256, 256, 256) in _union_boxes
+     and (128, 128, 0, 384, 384, 256) in _union_boxes,
+     f"boxes={sorted(_union_boxes)}")
 
 print(f"\n\n=== SUMMARY: {passed} passed, {failed} failed ===")
 sys.exit(0 if failed == 0 else 1)

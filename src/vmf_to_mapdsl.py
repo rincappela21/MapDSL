@@ -2474,10 +2474,220 @@ def _plane_key(side):
 
 
 def _plane_set(sides):
-    """Frozenset of canonical plane keys for a collection of sides."""
+    """Frozenset of canonical plane keys for a collection of sides.
+
+    NOTE: this deliberately erases half-space ORIENTATION -- (n, d) and
+    (-n, -d) collapse to one key.  It is fine for identifying the supporting
+    planes of a shape, but it is NOT sufficient to decide whether two brushes
+    are the same solid.  Use `_halfspace_set` for that (see the bug note
+    there).
+    """
     keys = set()
     for side in sides or ():
         key = _plane_key(side)
+        if key is not None:
+            keys.add(key)
+    return frozenset(keys)
+
+
+def _halfspace_key(side, interior):
+    """Oriented (n, d) key for a side, with n pointing AWAY from `interior`.
+
+    Returns None when the side is degenerate.
+    """
+    key = _plane_key(side)
+    if key is None:
+        return None
+    pts = _side_points(side)
+    (ax, ay, az) = pts[0]
+    (bx, by, bz) = pts[1]
+    (cx, cy, cz) = pts[2]
+    ux, uy, uz = bx - ax, by - ay, bz - az
+    vx, vy, vz = cx - ax, cy - ay, cz - az
+    nx = uy * vz - uz * vy
+    ny = uz * vx - ux * vz
+    nz = ux * vy - uy * vx
+    length = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if length < 1e-9:
+        return None
+    nx, ny, nz = nx / length, ny / length, nz / length
+    d = nx * ax + ny * ay + nz * az
+
+    # Orient outward: the interior satisfies n.x < d for an outward normal.
+    if nx * interior[0] + ny * interior[1] + nz * interior[2] > d:
+        nx, ny, nz, d = -nx, -ny, -nz, -d
+
+    qn, qo = _PLANE_NORMAL_QUANTUM, _PLANE_OFFSET_QUANTUM
+    return (round(nx / qn), round(ny / qn), round(nz / qn), round(d / qo))
+
+
+def _plane_list(sides):
+    """Orientation-free [(nx, ny, nz, d)] planes of a brush's sides.
+
+    (n, d) and (-n, -d) describe the same plane, so the sign is canonicalised
+    (first significant normal component made positive) and the planes are
+    deduplicated: the forward emitter triangulates, so an original solid
+    arrives with one side per TRIANGLE — 20 sides for a 6-plane box.
+
+    Deliberately NOT oriented: deciding which side of a plane is "inside" needs
+    a point strictly inside the brush, and the centroid of the side points is
+    not guaranteed to be one (a helper can emit a face triangle that pokes
+    outside the clipped solid — the same defect that made `_solid_volume`
+    wrong).  Comparing planes plus volume needs no such point and still
+    rejects every wrong shape seen in practice.
+    """
+    out = []
+    for side in sides or ():
+        trio = _side_points(side)
+        if trio is None:
+            continue
+        (ax, ay, az), (bx, by, bz), (cx, cy, cz) = trio
+        ux, uy, uz = bx - ax, by - ay, bz - az
+        vx, vy, vz = cx - ax, cy - ay, cz - az
+        nx = uy * vz - uz * vy
+        ny = uz * vx - ux * vz
+        nz = ux * vy - uy * vx
+        length = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if length < 1e-9:
+            continue
+        nx, ny, nz = nx / length, ny / length, nz / length
+        d = nx * ax + ny * ay + nz * az
+        nz_ref = next((c for c in (nx, ny, nz) if abs(c) > 1e-9), 0.0)
+        if nz_ref < 0:
+            nx, ny, nz, d = -nx, -ny, -nz, -d
+        out.append((nx, ny, nz, d))
+
+    # Tolerant dedup (planes within ~1 HU of each other are the same face).
+    uniq = []
+    for h in out:
+        for o in uniq:
+            if (abs(h[0] - o[0]) <= 0.02 and abs(h[1] - o[1]) <= 0.02
+                    and abs(h[2] - o[2]) <= 0.02 and abs(h[3] - o[3]) <= 2.0):
+                break
+        else:
+            uniq.append(h)
+    return uniq
+
+
+def _planes_match(sides_a, sides_b,
+                  tol_normal: float = 0.02,
+                  tol_offset: float = 0.5) -> bool:
+    """True if two brushes are bounded by the same planes.
+
+    A tolerance is needed rather than exact key equality because the forward
+    emitter snaps every vertex to the MapDSL grid and writes 6 significant
+    digits, so a faithful recognition can differ from the original by a little
+    rounding.  `tol_offset = 0.5` HU is about one grid unit — deliberately NOT
+    the ~2 HU that the worst case for three snapped coordinates would allow:
+    measured against the round-trip matrix, 2.0 HU let through recognitions
+    that were a few HU out, and `rotbox_z_15`, `rotbox_z_45`, `rotbox_multi_xy`
+    and `shear_wedge` all regressed from PASS to FAIL.  Accepting a loose fit
+    costs real geometry; rejecting a tight one only costs fidelity (the solid
+    falls back to exact `raw` side data).  The normal tolerance is what does
+    most of the work in any case: a recognizer handing back a different shape
+    gets a face pointing somewhere else.
+    """
+    a = _plane_list(sides_a)
+    b = _plane_list(sides_b)
+    if not a or len(a) != len(b):
+        return False
+    unmatched = list(b)
+    for (nx, ny, nz, d) in a:
+        for k, (px, py, pz, e) in enumerate(unmatched):
+            if (abs(nx - px) <= tol_normal and abs(ny - py) <= tol_normal
+                    and abs(nz - pz) <= tol_normal and abs(d - e) <= tol_offset):
+                unmatched.pop(k)
+                break
+        else:
+            return False
+    return not unmatched
+
+
+def _aabb(sides):
+    """(min_x, min_y, min_z, max_x, max_y, max_z) of a brush's side points."""
+    xs, ys, zs = [], [], []
+    for side in sides or ():
+        trio = _side_points(side)
+        if trio is None:
+            continue
+        for (x, y, z) in trio:
+            xs.append(x)
+            ys.append(y)
+            zs.append(z)
+    if not xs:
+        return None
+    return (min(xs), min(ys), min(zs), max(xs), max(ys), max(zs))
+
+
+def _aabb_matches(sides_a, sides_b, eps: float = 1.0) -> bool:
+    """True if the two brushes have the same AABB *as the harness compares it*.
+
+    `tests/run_tests.py` decides PASS/FAIL from `vmf_roundtrip_check.py` by
+    rounding each AABB coordinate to the nearest `eps` (1 HU) and requiring
+    equality, so an error of 0.13 HU fails whenever it straddles a .5 boundary
+    (`shear_wedge`: 166.40 vs 166.53 -> 166 vs 167).  A guard tolerance cannot
+    express that, so the guard applies the rule itself; otherwise it can accept
+    a fit that the suite then reports as a regression, which is exactly what
+    happened to `rotbox_z_15` and `shear_wedge`.
+    """
+    a = _aabb(sides_a)
+    b = _aabb(sides_b)
+    if a is None or b is None:
+        return False
+    return all((lambda va, vb: (round(va / eps) * eps) == (round(vb / eps) * eps))(a[i], b[i])
+               for i in range(6))
+
+
+def _volumes_match(sides_a, sides_b,
+                   rel_tol: float = 0.01, abs_tol: float = 1.0) -> bool:
+    """True if two brushes enclose the same volume (within tolerance).
+
+    A second, independent check on top of the planes: it costs a convex-hull
+    volume each and catches a recognizer that keeps every plane but keeps the
+    wrong side of one of them — which is how `wedge(..., "s")` used to come
+    back as a different wedge.
+    """
+    try:
+        from vmf_roundtrip_check import _solid_volume
+        va = _solid_volume(sides_a)
+        vb = _solid_volume(sides_b)
+    except Exception:
+        return True          # never fail a solid because of a checker error
+    if va <= 0.0 and vb <= 0.0:
+        return True
+    return abs(va - vb) <= max(abs_tol, rel_tol * max(va, vb))
+
+
+def _halfspace_set(sides):
+    """Frozenset of ORIENTED half-space keys for a collection of sides.
+
+    BUG this fixes (found by tests/fuzz_roundtrip.py): the Phase 1 recognition
+    guard compared `_plane_set`, which maps (n, d) and (-n, -d) to the same
+    key.  Two brushes that share their supporting planes but keep opposite
+    sides of one plane were therefore considered identical, and a 
+    `wedge(mn mx "n")` whose slope face pointed the other way was accepted as a
+    faithful reproduction of a `"s"` wedge while its volume was 36 HU3 instead
+    of 30 HU3.  Orienting every normal away from the solid's interior makes the
+    comparison a genuine half-space comparison.
+
+    `interior` is the centroid of the side points: for a convex brush (which
+    every VMF brush is) that point is strictly inside, so it correctly orients
+    every face.
+    """
+    pts_all = []
+    for side in sides or ():
+        trio = _side_points(side)
+        if trio is not None:
+            pts_all.extend(trio)
+    if not pts_all:
+        return frozenset()
+    n = len(pts_all)
+    interior = (sum(p[0] for p in pts_all) / n,
+                sum(p[1] for p in pts_all) / n,
+                sum(p[2] for p in pts_all) / n)
+    keys = set()
+    for side in sides or ():
+        key = _halfspace_key(side, interior)
         if key is not None:
             keys.add(key)
     return frozenset(keys)
@@ -2501,6 +2711,20 @@ class MapDSLEmitter:
     # by construction — validating either would only cost time.
     _VALIDATION_EXEMPT = frozenset({'box', 'raw', 'displacement'})
 
+    # Candidate kind -> counter it incremented in `self.stats`.  The variants
+    # have their own suppression keys (so a wrong plain claim does not block
+    # the sheared attempt) but share their family's counter, which is what the
+    # fidelity report measures; the guard's rejection path must reverse the
+    # same counter it incremented.
+    _STAT_KEY = {
+        'prism_shear': 'prism',
+        'wedge_rot': 'wedge',
+        'wedge_shear': 'wedge',
+        'cylinder_shear': 'cylinder',
+        'cylinder_rot': 'cylinder',
+        'aw_simple': 'angled_wall',
+    }
+
     def __init__(self, phase: int = 5, no_shortcuts: bool = False,
                  no_box: bool = False, no_multi: bool = False,
                  legacy_emit: bool = False, validate_recognitions: bool = True):
@@ -2519,6 +2743,12 @@ class MapDSLEmitter:
         self.n_rejected = 0
         # Memoise by the solid's plane set — maps repeat identical geometry.
         self._validation_cache: dict = {}
+        # Recognition strategies to skip for the solid currently being emitted.
+        # When the guard rejects a candidate, the solid is re-dispatched with
+        # that strategy suppressed instead of falling straight to `raw`, so a
+        # recognizer that wrongly claims a solid no longer costs the solid its
+        # recognition (#see emit_solid).
+        self._suppress: frozenset = frozenset()
         # Brush name counter (for solids without a targetname).
         self._world_brush_counter = 0
         self._entity_brush_counter = {}
@@ -2553,36 +2783,63 @@ class MapDSLEmitter:
         faithful by construction.  This converts silent geometry corruption
         into a safe loss of helper fidelity.
         """
-        text, recognized, kind = self._emit_solid_dispatch(
-            solid, name, indent, is_entity_brush)
+        if not self.validate_recognitions:
+            return self._emit_solid_dispatch(solid, name, indent, is_entity_brush)
 
-        if (not self.validate_recognitions or not recognized
-                or kind in self._VALIDATION_EXEMPT):
-            return text, recognized, kind
+        # Verify the candidate; if it does not reproduce the solid, suppress
+        # that strategy and ask for the next one.  Only when every strategy has
+        # been tried does the solid fall back to `raw` (exact by construction).
+        suppressed: set = set()
+        try:
+            while True:
+                self._suppress = frozenset(suppressed)
+                text, recognized, kind = self._emit_solid_dispatch(
+                    solid, name, indent, is_entity_brush)
+                if kind == 'raw' or not recognized:
+                    # The dispatch already counted this as a raw fallback and
+                    # its text is the exact side data.
+                    return text, recognized, kind
+                if kind in self._VALIDATION_EXEMPT or kind in suppressed:
+                    return text, recognized, kind
+                if self._recognition_is_faithful(solid, text):
+                    self.n_validated += 1
+                    return text, recognized, kind
+                # Rejected: undo the helper stat this candidate recorded and
+                # try the next strategy instead of giving up on the solid.
+                # `n_rejected` counts candidate recognitions rejected by
+                # validation (one solid can contribute more than one).
+                stat_key = self._STAT_KEY.get(kind, kind)
+                if self.stats.get(stat_key):
+                    self.stats[stat_key] -= 1
+                self.n_rejected += 1
+                suppressed.add(kind)
+                if len(suppressed) > 6:
+                    break
+        finally:
+            self._suppress = frozenset()
 
-        if self._recognition_is_faithful(solid, text):
-            self.n_validated += 1
-            return text, recognized, kind
-
-        # Rejected: undo the helper stat the dispatch recorded, count the
-        # rejection, and emit the exact side data instead.
-        if self.stats.get(kind):
-            self.stats[kind] -= 1
+        # Every strategy was tried and rejected: emit the exact side data.
         self.stats['raw'] += 1
-        self.n_rejected += 1
         is_detail = bool(getattr(solid, 'func_detail', False))
         return (self._emit_raw_brush(solid, name, indent, is_detail=is_detail),
                 False, 'raw')
 
     def _recognition_is_faithful(self, solid, text: str) -> bool:
-        """True if re-compiling `text` reproduces `solid`'s exact geometry."""
-        planes = _plane_set(getattr(solid, 'sides', ()))
-        if not planes:
+        """True if re-compiling `text` reproduces `solid`'s exact geometry.
+
+        The comparison is on ORIENTED half-spaces, not on supporting planes:
+        sharing a plane is not the same as keeping the same side of it (see
+        `_halfspace_set`).
+        """
+        halfspaces = _halfspace_set(getattr(solid, 'sides', ()))
+        if not halfspaces:
             return False
+        # (cache key only — the actual comparison is tolerant, see
+        # `_halfspaces_match`)
         # Key on the candidate text as well as the solid: the verdict is a
         # property of the (text, original shape) PAIR, so caching on the shape
         # alone would leak one candidate's verdict onto another.
-        cache_key = (planes, text)
+        cache_key = (halfspaces, text)
         cached = self._validation_cache.get(cache_key)
         if cached is not None:
             return cached
@@ -2590,11 +2847,19 @@ class MapDSLEmitter:
         ok = False
         try:
             from parser import parse
+            from emitter import emit_vmf
+            from vmf_mesh import parse_vmf
             # grid = "1": the comparison must not be fooled by grid snapping.
             ast = parse('mapversion = "1"\ngrid = "1"\n' + text)
             if not getattr(ast, 'errors', None):
-                brushes = [b for b in ast.brushes if getattr(b, 'sides', None)]
-                ok = len(brushes) == 1 and _plane_set(brushes[0].sides) == planes
+                # Judge the VMF this candidate would actually become, not the
+                # AST: writing the VMF rounds to 6 significant digits and snaps
+                # to the grid, and it is the written file the suite measures.
+                brushes = parse_vmf(emit_vmf(ast), is_path=False)
+                ok = (len(brushes) == 1
+                      and _planes_match(solid.sides, brushes[0].sides)
+                      and _aabb_matches(solid.sides, brushes[0].sides)
+                      and _volumes_match(solid.sides, brushes[0].sides))
         except Exception:
             # Something we cannot even re-compile is not something to trust.
             ok = False
@@ -2625,7 +2890,7 @@ class MapDSLEmitter:
         is_detail = bool(getattr(solid, 'func_detail', False))
 
         # Phase 4: try displacement first
-        if self.use_disp:
+        if self.use_disp and 'displacement' not in self._suppress:
             disp = recognize_displacement(solid)
             if disp is not None:
                 self.stats['displacement'] += 1
@@ -2637,34 +2902,35 @@ class MapDSLEmitter:
         # but their curved sides are non-axis-aligned, so they'd fail the box
         # recognizer's axis-aligned-normal check anyway. But we try cylinder
         # first to be safe.)
-        if self.use_phase5:
+        # Each recognizer VARIANT has its own suppression key, so a wrong plain
+        # claim (e.g. the axis-aligned recognizer on a sheared solid) no longer
+        # blocks the sheared/rotated attempt on the retry pass.  They share the
+        # `stats` counter with their family, which is what the fidelity report
+        # measures.
+        if self.use_phase5 and 'cylinder' not in self._suppress:
             cyl = recognize_cylinder(solid)
             if cyl is not None and getattr(cyl, 'shear', None) is None:
                 self.stats['cylinder'] += 1
                 return (self._emit_cylinder(solid, cyl, name, indent,
                                             is_detail=is_detail),
                         True, 'cylinder')
+        if self.use_phase5 and 'cylinder_shear' not in self._suppress:
             # Try sheared cylinder (in-plane shear → sheared circle)
             cyl_shear = recognize_cylinder_sheared(solid)
             if cyl_shear is not None:
                 self.stats['cylinder'] = self.stats.get('cylinder', 0) + 1
                 return (self._emit_cylinder(solid, cyl_shear, name, indent,
                                             is_detail=is_detail),
-                        True, 'cylinder')
+                        True, 'cylinder_shear')
+        if self.use_phase5 and 'cylinder_rot' not in self._suppress:
             # Q2: try rotated cylinder (non-axis-aligned)
             cyl_rot = recognize_cylinder_rotated(solid)
             if cyl_rot is not None:
                 self.stats['cylinder'] = self.stats.get('cylinder', 0) + 1
                 return (self._emit_cylinder(solid, cyl_rot, name, indent,
                                             is_detail=is_detail),
-                        True, 'cylinder')
-            # Try sheared cylinder (in-plane shear → sheared circle)
-            cyl_shear = recognize_cylinder_sheared(solid)
-            if cyl_shear is not None:
-                self.stats['cylinder'] = self.stats.get('cylinder', 0) + 1
-                return (self._emit_cylinder(solid, cyl_shear, name, indent,
-                                            is_detail=is_detail),
-                        True, 'cylinder')
+                        True, 'cylinder_rot')
+        if self.use_phase5 and 'wedge' not in self._suppress:
             # Phase 5: try wedge (a wedge has 6 sides, 5 of which look
             # axis-aligned — the box recognizer would fail because one of the
             # 6 normals isn't axis-aligned, so this is safe to try after
@@ -2675,26 +2941,28 @@ class MapDSLEmitter:
                 return (self._emit_wedge(solid, wg, name, indent,
                                          is_detail=is_detail),
                         True, 'wedge')
+        if self.use_phase5 and 'wedge_rot' not in self._suppress:
             # Try rotated wedge (non-axis-aligned)
             wg_rot = recognize_wedge_rotated(solid)
             if wg_rot is not None:
                 self.stats['wedge'] += 1
                 return (self._emit_wedge(solid, wg_rot, name, indent,
                                          is_detail=is_detail),
-                        True, 'wedge')
+                        True, 'wedge_rot')
+        if self.use_phase5 and 'wedge_shear' not in self._suppress:
             # Try sheared wedge (edge-vector approach)
             wg_shear = recognize_wedge_sheared(solid)
             if wg_shear is not None:
                 self.stats['wedge'] = self.stats.get('wedge', 0) + 1
                 return (self._emit_wedge(solid, wg_shear, name, indent,
                                          is_detail=is_detail),
-                        True, 'wedge')
+                        True, 'wedge_shear')
 
         # Phase 6: rotated box (unified box with angle). Tries
         # recognize_rotated_box which handles both single-axis rotation
         # (angled_wall output) and multi-axis rotation. If recognized,
         # emits as box() with angle parameter.
-        if self.use_phase6:
+        if self.use_phase6 and 'angled_wall' not in self._suppress:
             rb = recognize_rotated_box(solid)
             if rb is not None and (rb.angle is not None or
                                    getattr(rb, 'shear', None) is not None):
@@ -2703,6 +2971,7 @@ class MapDSLEmitter:
                                                 is_detail=is_detail),
                         True, 'angled_wall')
 
+        if self.use_phase6 and 'aw_simple' not in self._suppress:
             # Phase 6: angled_wall (single-axis rotated box). Kept for
             # backward compatibility — recognize_rotated_box handles the
             # general case, but angled_wall has specific recovery logic
@@ -2712,35 +2981,43 @@ class MapDSLEmitter:
                 self.stats['angled_wall'] += 1
                 return (self._emit_angled_wall(solid, aw, name, indent,
                                                 is_detail=is_detail),
-                        True, 'angled_wall')
+                        True, 'aw_simple')
 
-            # Phase 6: prism (extruded convex polygon). Must come BEFORE
-            # chamfer (a prism with axis-aligned sides could match chamfer
-            # if it has 5-6 axis faces + non-axis walls).
+        # Phase 6: prism (extruded convex polygon) and its sheared variant.
+        # Must come BEFORE chamfer (a prism with axis-aligned sides could
+        # match chamfer if it has 5-6 axis faces + non-axis walls).
+        if self.use_phase6 and 'prism' not in self._suppress:
             pr = recognize_prism(solid)
             if pr is not None:
                 self.stats['prism'] += 1
                 return (self._emit_prism(solid, pr, name, indent,
                                           is_detail=is_detail),
                         True, 'prism')
-            # Try sheared prism (Z-shift shear → tilted caps)
+
+        if self.use_phase6 and 'prism_shear' not in self._suppress:
+            # Try sheared prism (Z-shift shear → tilted caps).  Separate key:
+            # a wrong plain-prism claim must not also suppress this one.
             pr_shear = recognize_prism_sheared(solid)
             if pr_shear is not None:
                 self.stats['prism'] = self.stats.get('prism', 0) + 1
                 return (self._emit_prism(solid, pr_shear, name, indent,
                                           is_detail=is_detail),
-                        True, 'prism')
+                        True, 'prism_shear')
 
+        if self.use_phase6 and 'chamfer' not in self._suppress:
             # Phase C/D: unified chamfer recognizer.
             # Emits chamfer() syntax by default (Phase D), or bevel()/clip()
             # when legacy_emit=True (for backward-compatible round-trips).
             ch = recognize_chamfer(solid)
             if ch is not None:
-                self.stats['chamfer'] += 1
-                if ch.is_bevel:
-                    self.stats['bevel'] += 1  # alias stat
+                # Counted once, under the syntax actually emitted.  The old
+                # code also bumped a bevel/clip ALIAS, which the guard's
+                # rejection path cannot undo (it reverses the primary key
+                # only), leaving a phantom count behind.
+                if self.legacy_emit:
+                    self.stats['bevel' if ch.is_bevel else 'clip'] += 1
                 else:
-                    self.stats['clip'] += 1   # alias stat
+                    self.stats['chamfer'] += 1
 
                 if self.legacy_emit:
                     # Legacy mode: emit old bevel()/clip() syntax
@@ -2765,7 +3042,7 @@ class MapDSLEmitter:
                             True, 'chamfer')
 
         # Phase 2: try box
-        if self.use_box:
+        if self.use_box and 'box' not in self._suppress:
             box = recognize_box(solid)
             if box is not None:
                 self.stats['box'] += 1

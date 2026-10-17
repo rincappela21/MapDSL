@@ -101,31 +101,28 @@ def box(min_coord: Coord, max_coord: Coord, material="concrete/concretefloor023a
         # default center=None is correct.
         sides = _apply_scale_to_sides(sides, scale)
 
+    # The box center, from min/max.  NOT optional: `_apply_rotation_to_sides`
+    # defaults to the mean of the side-plane points, and that mean is biased by
+    # triangulation (some faces carry more triangles than others), so rotating
+    # about it shifts the whole brush.  For `box((-8 -64 0) (8 64 128),
+    # angle=(30 0 0))` the bias was (0, -0.95, +3.55) HU -- the emitted brush
+    # was 3.5 HU higher than the MapDSL asked for, which is both a geometry bug
+    # and the reason the reverse converter could not re-derive a `box()` that
+    # reproduced its own output.
+    box_center = (
+        (min_coord.x + max_coord.x) / 2,
+        (min_coord.y + max_coord.y) / 2,
+        (min_coord.z + max_coord.z) / 2,
+    )
+
     # Apply shear (after scale, before rotation)
     if shear is not None:
-        # Box's geometric center (from side vertices) IS the box center
-        # (the 8 corner vertices are symmetric around the center), so the
-        # default center=None is correct.
-        # Explicitly compute the box center from min/max for accuracy
-        # (the side-vertex centroid is biased by asymmetric triangle vertices).
-        box_center = (
-            (min_coord.x + max_coord.x) / 2,
-            (min_coord.y + max_coord.y) / 2,
-            (min_coord.z + max_coord.z) / 2,
-        )
         sides = _apply_shear_to_sides(sides, shear, center=box_center)
-    else:
-        box_center = None
 
-    # Then apply rotation — use the SAME center as shear (box center) to
-    # ensure the combined transform is truly R @ S around one center.
-    # Without this, rotation uses the post-shear geometric center (which
-    # is shifted by the shear), breaking the R @ S decomposition.
+    # Then apply rotation about the SAME center as shear, so the combined
+    # transform is truly R @ S around one point.
     if not no_angle:
-        if box_center is not None:
-            sides = _apply_rotation_to_sides(sides, angle, center=box_center)
-        else:
-            sides = _apply_rotation_to_sides(sides, angle)
+        sides = _apply_rotation_to_sides(sides, angle, center=box_center)
 
     return sides
 
@@ -1781,8 +1778,24 @@ def union_brushes(a: Brush, b: Brush) -> list[Brush]:
     now reflects the actual behaviour (no deduplication). Hammer
     handles duplicate solids fine; the only cost is slightly larger
     VMF output.
+
+    The result is a COPY of each input, not the input objects themselves.
+    The parser marks a CSG helper's `ref()` arguments `_csg_consumed` *after*
+    calling the helper, so returning the inputs made `union` consume its own
+    result: both brushes vanished with no error (a silent geometry deletion).
+    Copies get their own `helper_params` dict, so the flag lands only on the
+    originals — which is exactly what "consume the inputs" should mean.
     """
-    return [a, b]
+    import copy as _copy
+
+    def _detached(brush: Brush) -> Brush:
+        clone = _copy.copy(brush)
+        clone.sides = list(brush.sides)
+        clone.helper_params = {k: v for k, v in brush.helper_params.items()
+                               if k != '_csg_consumed'}
+        return clone
+
+    return [_detached(a), _detached(b)]
 
 
 def hull_brushes(a: Brush, b: Brush) -> Brush:

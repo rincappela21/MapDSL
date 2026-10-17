@@ -230,7 +230,7 @@ subtract(ref("wall"), ref("cutter"))   # Carve a hole — produces 3 brushes
 | `subtract(A, B)` | Remove B's volume from A | Multiple convex brushes (A minus B) |
 | `intersect(A, B)` | Keep overlapping volume | 1 brush (A ∩ B) |
 | `hull(A, B)` | Convex envelope | 1 brush containing both |
-| `union(A, B)` | Passthrough | ⚠️ **Broken — emits nothing, see §19** |
+| `union(A, B)` | Passthrough | Both brushes, verbatim (VBSP resolves the overlap) |
 
 **Input brushes are consumed** — the original `wall` and `cutter` are NOT emitted. Only the CSG result brushes appear in the VMF.
 
@@ -583,7 +583,7 @@ Global flags: `--strict`, `--no-warn <class>`, `-v`, `--validate-only`
 
 - **CSG subtract**: Produces correct convex pieces but may create sliver brushes on edge cases
 - **`intersect`**: Works but returns a single brush (no multi-piece support)
-- **`union`**: **Broken** — silently emits *nothing* (both input brushes are dropped). Do not use; declare the brushes separately instead. See §5.
+- **`union`**: Works — emits both brushes verbatim. (It used to emit nothing; fixed in Phase 4. See §5.)
 - **Displacement**: `offsets`, `offset_normals`, `allowed_verts` auto-generated as defaults
 - **Prefab params**: `height` override scales Z; other params not fully wired
 - **Poisson disk sampling**: Not implemented (use `uniform` or `stratified`)

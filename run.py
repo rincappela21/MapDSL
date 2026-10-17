@@ -110,6 +110,7 @@ def _usage() -> str:
         "  preview <file.vmf>        — render a preview PNG\n"
         "  vmf_to_mapdsl <file.vmf>  — convert VMF back to MapDSL\n"
         "  test [--quick]            — run the full check suite (CI gate)\n"
+        "       [--fuzz-iters N]      — fuzz iterations in the gate (default 200, 0 = skip)\n"
         "  setup                     — create/refresh the .venv and install deps\n"
     )
 
@@ -254,7 +255,32 @@ def _stage_roundtrip(py: Path) -> bool:
     return True
 
 
-def run_checks(quick: bool) -> int:
+# Bounded fuzz run for the CI gate (ROADMAP.md Phase 2). The full local run is
+# `python tests/fuzz_roundtrip.py --iters 2000`; this is the fast sanity slice.
+FUZZ_ITERS = 200
+
+
+def _stage_fuzz(py: Path, iters: int) -> bool:
+    """Seeded round-trip fuzzer: every iteration must round-trip cleanly."""
+    rc, out = _run([str(py), str(TESTS / "fuzz_roundtrip.py"),
+                    "--iters", str(iters), "--quiet"], cwd=ROOT)
+    passed = re.search(r"pass:\s+(\d+)/(\d+)", out)
+    violations = re.search(r"violations:\s+(\d+)", out)
+    gens = re.search(r"GENERATOR BUGS:\s+(\d+)", out)
+    ok = rc == 0 and bool(passed) and (violations is None or violations.group(1) == "0")
+    detail = (f"{passed.group(1)}/{passed.group(2)}" if passed else "no summary")
+    bad = int(violations.group(1)) if violations else 0
+    if gens:
+        detail += f", {gens.group(1)} generator bug(s)"
+    if bad:
+        detail += f", {bad} violation(s)"
+    print(f"  fuzz round-trip (seed 0, {iters} iters) ... {'PASS' if ok else 'FAIL'} ({detail})")
+    if not ok:
+        print(out[-2000:])
+    return ok
+
+
+def run_checks(quick: bool, fuzz_iters: int = FUZZ_ITERS) -> int:
     """Run the whole check suite. Returns 0 only if every stage passed."""
     py, which = _choose_interpreter()
     print("=== MapDSL check suite ===")
@@ -271,8 +297,14 @@ def run_checks(quick: bool) -> int:
 
     if quick:
         print("  round-trip vs baseline ......... SKIPPED (--quick)")
-    elif not _stage_roundtrip(py):
-        failures += 1
+        print("  fuzz round-trip ............... SKIPPED (--quick)")
+    else:
+        if not _stage_roundtrip(py):
+            failures += 1
+        if fuzz_iters <= 0:
+            print("  fuzz round-trip ............... SKIPPED (--fuzz-iters 0)")
+        elif not _stage_fuzz(py, fuzz_iters):
+            failures += 1
 
     print()
     if failures:
@@ -294,7 +326,21 @@ def main(argv: list[str]) -> int:
     if cmd == "setup":
         return setup_venv()
     if cmd == "test":
-        return run_checks(quick="--quick" in argv[1:])
+        iters = FUZZ_ITERS
+        for i, a in enumerate(argv[1:]):
+            if a == "--fuzz-iters" and i + 2 <= len(argv[1:]):
+                try:
+                    iters = int(argv[1:][i + 1])
+                except ValueError:
+                    print(f"error: --fuzz-iters expects an integer", file=sys.stderr)
+                    return 2
+            elif a.startswith("--fuzz-iters="):
+                try:
+                    iters = int(a.split("=", 1)[1])
+                except ValueError:
+                    print(f"error: --fuzz-iters expects an integer", file=sys.stderr)
+                    return 2
+        return run_checks(quick="--quick" in argv[1:], fuzz_iters=iters)
 
     if cmd not in _COMMANDS:
         print(f"error: unknown command {cmd!r}\n", file=sys.stderr)

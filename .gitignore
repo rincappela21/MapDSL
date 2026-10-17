@@ -6,6 +6,9 @@ __pycache__/
 # Generated test fixtures and run artifacts (see tests/gen_*.py, tests/run_tests.py)
 tests/generated/
 tests/out/
+# Minimized repro dumps written by tests/fuzz_roundtrip.py (regenerate with
+# `python tests/fuzz_roundtrip.py --iters N`; the seed is in the file name).
+tests/fuzz_failures/
 
 # Local archive of superseded or foreign content — kept on disk, not tracked.
 # Currently holds the old worklog (which had been overwritten with unrelated

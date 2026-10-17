@@ -22,42 +22,153 @@ import numpy as np
 import vmf_mesh
 
 
-def _solid_volume(sides) -> float:
-    """Compute volume of a brush using the signed tetrahedron formula.
+def _side_points(side):
+    """The 3 points of a side, as numpy arrays, or None if unusable.
 
-    Each VMF side has 3 points (p1, p2, p3) representing a QUAD face
-    (the 4th point is implied). The signed volume contribution of a quad
-    face is (1/3) * p1 . (p2 x p3) - TWICE the triangle formula.
-
-    Handles both vmf_mesh.Side (with .p1/.p2/.p3 as np.ndarray) and
-    ast_nodes.Side (with .plane.p1/.plane.p2/.plane.p3 as Coord).
+    Handles both vmf_mesh.Side (.p1/.p2/.p3 as np.ndarray) and
+    ast_nodes.Side (.plane.p1/.plane.p2/.plane.p3 as Coord).
     """
+    if hasattr(side, 'p1'):
+        pts = (side.p1, side.p2, side.p3)
+    elif hasattr(side, 'plane') and hasattr(side.plane, 'p1'):
+        pts = (side.plane.p1, side.plane.p2, side.plane.p3)
+    else:
+        return None
+    out = []
+    for p in pts:
+        if hasattr(p, 'x'):
+            out.append(np.array([p.x, p.y, p.z], dtype=float))
+        else:
+            out.append(np.array([p[0], p[1], p[2]], dtype=float))
+    return out
+
+
+def _outward_halfspaces(sides, interior):
+    """Scipy half-space rows (A x + b <= 0) with normals pointing outward.
+
+    The side's plane comes from its 3 points; `interior` decides which side is
+    inside.  A quad face (whose 4th point VMF implies) yields the same plane as
+    its 3 given points, so nothing is lost.
+    """
+    rows = []
+    for side in sides:
+        trio = _side_points(side)
+        if trio is None:
+            continue
+        a, b, c = (np.asarray(p, dtype=float) for p in trio)
+        n = np.cross(b - a, c - a)
+        norm = float(np.linalg.norm(n))
+        if norm < 1e-9:
+            continue
+        n = n / norm
+        d = float(n @ a)
+        if float(n @ interior) > d:      # interior must satisfy n.x <= d
+            n, d = -n, -d
+        rows.append((float(n[0]), float(n[1]), float(n[2]), -d))
+    return rows
+
+
+def _interior_point(sides, pts):
+    """A point strictly inside the brush, or None if there is not one."""
+    interior = pts.mean(axis=0)
+    rows = _outward_halfspaces(sides, interior)
+    if not rows:
+        return None
+    arr = np.asarray(rows)
+    slack = arr[:, :3] @ interior + arr[:, 3]
+    if float(slack.max()) < -1e-9:
+        return interior
+    if float(slack.max()) <= 1e-9:
+        return None                      # flat or degenerate: no volume
+    # Centroid is outside (a face's triangle poked through): solve for the
+    # Chebyshev centre instead -- maximise r s.t. n.x + r <= d.
+    try:
+        from scipy.optimize import linprog
+        a_ub = np.hstack([-arr[:, :3], -np.ones((len(arr), 1))])
+        b_ub = arr[:, 3]
+        res = linprog(c=[0.0, 0.0, 0.0, -1.0], A_ub=a_ub, b_ub=b_ub,
+                      bounds=[(None, None)] * 3 + [(0, None)], method="highs")
+        if res.status == 0 and res.x is not None and res.x[3] > 1e-9:
+            return np.asarray(res.x[:3], dtype=float)
+    except Exception:
+        return None
+    return None
+
+
+def _solid_volume(sides) -> float:
+    """Volume of the brush described by `sides`.
+
+    A VMF brush *is* the intersection of its sides' half-spaces, so that
+    intersection is the shape -- and the only definition of its volume that is
+    independent of how the emitting code happened to chop its faces up.
+
+    Two earlier implementations of this function were wrong, and both were
+    caught by tests/fuzz_roundtrip.py rather than by inspection:
+
+      v1 summed a signed tetrahedron per side, ``dot(p1, cross(p2, p3)) / 3``.
+         That assumes each ``side`` spans a whole face as a quad.  The forward
+         emitter triangulates, so one face arrives as several sides: the same
+         prism measured 1344 HU3 as 20 sides and 501 HU3 as 8 merged sides.
+      v2 used the convex hull of the side POINTS.  A helper may emit a face as
+         a triangle whose vertices poke outside the clipped solid, so the hull
+         of the points over-estimates: `wedge((1025 2 3) (1028 8 5) "s")`
+         measured 30 HU3 by hull-of-points and 36 HU3 for its own faithful
+         re-emission, while its true volume is 18 HU3 both times.
+
+    Rejecting a false alarm costs a few minutes; believing one costs a wrong
+    conclusion about the code, so this now computes the intersection directly.
+    """
+    pts = []
+    for side in sides:
+        trio = _side_points(side)
+        if trio is not None:
+            pts.extend(trio)
+    if len(pts) < 4:
+        return 0.0
+    pts = np.asarray(pts, dtype=float)
+    try:
+        from scipy.spatial import ConvexHull, HalfspaceIntersection
+    except ImportError:  # pragma: no cover - scipy is a project dependency
+        return _legacy_solid_volume(sides)
+
+    interior = _interior_point(sides, pts)
+    if interior is None:
+        return 0.0
+    rows = _outward_halfspaces(sides, interior)
+    if len(rows) < 4:
+        return 0.0
+    try:
+        hs = HalfspaceIntersection(np.asarray(rows), interior)
+        verts = hs.intersections
+        if len(verts) < 4:
+            return 0.0
+        return float(ConvexHull(verts).volume)
+    except Exception:
+        # QhullError on a degenerate/unbounded set: treat as no volume rather
+        # than inventing a number.
+        return 0.0
+
+
+def _legacy_solid_volume(sides) -> float:
+    """Pre-Bugfix signed-tetrahedron sum. Wrong for triangulated brushes."""
     total = 0.0
     for side in sides:
-        # Handle both Side types
-        if hasattr(side, 'p1'):
-            p1, p2, p3 = side.p1, side.p2, side.p3
-        elif hasattr(side, 'plane') and hasattr(side.plane, 'p1'):
-            p1, p2, p3 = side.plane.p1, side.plane.p2, side.plane.p3
-        else:
+        trio = _side_points(side)
+        if trio is None:
             continue
-        # Convert to numpy arrays (handle Coord objects with .x/.y/.z)
-        def to_arr(p):
-            if hasattr(p, 'x'):
-                return np.array([p.x, p.y, p.z])
-            return np.array([p[0], p[1], p[2]])
-        p1 = to_arr(p1)
-        p2 = to_arr(p2)
-        p3 = to_arr(p3)
-        cross = np.cross(p2, p3)
-        vol = float(np.dot(p1, cross)) / 3.0
-        total += vol
+        p1, p2, p3 = (np.asarray(p, dtype=float) for p in trio)
+        total += float(np.dot(p1, np.cross(p2, p3))) / 3.0
     return abs(total)
 
 
-def collect_solids(path: str):
-    """Return list of (aabb_min, aabb_max, materials_by_normal, volume) for all solids."""
-    solids = vmf_mesh.parse_vmf(path)
+def collect_solids(path_or_text: str, is_path: bool = True):
+    """Return list of (aabb_min, aabb_max, materials_by_normal, volume) for all solids.
+
+    `is_path=False` takes VMF text directly, which lets the Phase 2 fuzzer
+    (`tests/fuzz_roundtrip.py`) reuse this oracle in-process instead of writing
+    two temporary files per iteration.
+    """
+    solids = vmf_mesh.parse_vmf(path_or_text, is_path=is_path)
     out = []
     for s in solids:
         if not s.sides:
@@ -86,14 +197,15 @@ def collect_solids(path: str):
     return out
 
 
-def collect_entities(path: str):
+def collect_entities(path_or_text: str, is_path: bool = True):
     """Return list of (classname, origin, targetname) for all entities.
 
     Filters out `func_detail` — per the design doc, these are compiler hints
     that unwrap to top-level brushes with `func = detail` attribute, so they
     disappear on round-trip (which is expected behavior, not a regression).
     """
-    text = Path(path).read_text(encoding='utf-8', errors='replace')
+    text = (Path(path_or_text).read_text(encoding='utf-8', errors='replace')
+            if is_path else path_or_text)
     root = vmf_mesh._parse_root(text)
     out = []
     for ent_kv in root.get("entity", []):

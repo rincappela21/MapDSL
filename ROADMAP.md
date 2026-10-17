@@ -15,8 +15,9 @@ criterion so "done" is never a judgement call.
 | Check | Result | Command |
 |---|---|---|
 | Regression harness | **53 passed, 0 failed** (47 at baseline + 6 added by Phase 1) | `python src/verify_fixes.py` |
-| Round-trip matrix | **87 / 88 (99%)** — was 38/88 (43%) before Phase 1 | `python tests/run_tests.py` |
-| Helper coverage on `tests/out/vmf` | **29.5%** with the guard, 95.8% without (see Phase 1) | `python tests/measure_recognition_fidelity.py tests/out/vmf` |
+| Round-trip matrix | **88 / 88 (100%)** — was 38/88 (43%) before Phase 1, 87/88 after it | `python tests/run_tests.py` |
+| Helper coverage on `tests/out/vmf` | **71.1%** with the guard, 95.6% without (was 29.5% after Phase 1) | `python tests/measure_recognition_fidelity.py tests/out/vmf` |
+| Fuzz round-trip | **1000 / 1000**, 58 s, 80.5% avg helper coverage | `python tests/fuzz_roundtrip.py --iters 1000` |
 | All fixtures compile → reverse → recompile | 88/88 | (stage columns in the report) |
 | Example compiles | **17 / 18** (1 intentional failure: `broken_test.vmdsl`) | `for f in examples/*.vmdsl; do python src/mapdsl.py compile "$f" -o /tmp/x.vmf; done` |
 | Preview render | OK (PNG emitted) | `python src/mapdsl.py preview …` |
@@ -287,6 +288,83 @@ stress cases, so 29.5% is *not* representative of normal maps — on the real ma
 `multi_subtract_test.vmf` validation changed nothing (100% helper coverage both
 ways, ~1% runtime cost), because those solids take the multi-brush subtract
 path rather than the single-solid recognizers.
+
+---
+
+## Landed — Phase 2 + Phase 3
+
+### Phase 2 (`tests/fuzz_roundtrip.py`)
+Seeded, deterministic, in-process fuzzer: `compile → reverse → recompile`, compared
+with the Phase 0 oracle (`src/vmf_roundtrip_check.py`) plus a per-solid relative
+**volume delta** (severity, not just pass/fail), minimization, and repro dumps to
+`tests/fuzz_failures/`. Wired into `run.py test` as a bounded 200-iteration stage
+(`--fuzz-iters N`, `0` to skip; skipped by `--quick`).
+
+| Exit criterion | Result |
+|---|---|
+| 1,000 iterations in < 5 min | **58 s** (58 ms/iteration) |
+| Failures reproducible from seed | Yes — `--seed/--iters` fully determine the run; `--replay <file>` re-runs a saved repro |
+| Generator reaches the known shear class | **Yes** — 300-map selftest: `shear=145, shear_rot=70, transform=33, box=138, cylinder=75, wedge=72, angled_wall=64, prism=42, bevel=23, cube=67` |
+| Violations at seed 0 / seed 7 | **0 / 0** |
+
+`--selftest` prints the shape-family histogram, because a clean run only means
+something if the generator actually emits the shapes that were broken.
+
+### Phase 3 (recognition fidelity, 29.5% → 71.1%)
+
+| Metric | Phase 1 (guard on) | Now |
+|---|---|---|
+| Round-trip PASS | 87/88 | **88/88 (100%)** |
+| Helper coverage | 29.5% (25/… solids) | **71.1% (64/90)** |
+| Validated / rejected candidates | — | 62 validated, 27 solids rejected |
+| `verify_fixes` | 53/53 | **53/53** |
+| Fuzz (1,000 iters) | n/a | **0 violations** |
+
+What was actually wrong, in the order it was found:
+
+1. **The emitter rotated `box(..., angle=…)` about the wrong point.** With no
+   shear, `box()` passed no centre to `_apply_rotation_to_sides`, which defaults
+   to the *mean of the side-plane points*. Triangulation puts different numbers
+   of points on different faces, so that mean is biased: for
+   `box((-8 -64 0) (8 64 128), angle=(30 0 0))` it was **(0, −0.95, +3.55) HU** off.
+   The forward compiler therefore emitted a brush 3.5 HU away from what the
+   MapDSL asked for — a geometry bug first, and the reason the reverse
+   converter could never re-derive a `box()` that reproduced its own output.
+   Fixed by always passing the min/max centre (`brush_helpers.box`). This is
+   also what fixed the last round-trip failure (`interact_rotbox_subtract`).
+2. **Rotated-box extents were taken from the rotated AABB.** `angled_wall`
+   reports the bounding box of the *rotated* solid; `box(min, max, angle)`
+   wants the box *before* rotation. Feeding rotated extents in double-rotated
+   the result (10 of 14 `rotated_box` fixtures fell back to `raw`). Extents are
+   now recovered by inverse-rotating the vertices, and the box centre comes
+   from the **mid-planes of the three slabs** (`_pair_plane_center`) rather
+   than from point statistics, which are biased by grid snapping.
+3. **The guard's comparison was made to judge the written VMF, not the AST**
+   (6-significant-digit rounding + grid snap + the harness's own 1 HU AABB
+   rule), and to compare oriented half-spaces rather than supporting planes.
+   Without this the guard accepted fits that the harness then failed.
+4. **Recognizer variants now have their own suppression keys**
+   (`prism_shear`, `wedge_shear`, `wedge_rot`, `cylinder_shear`,
+   `cylinder_rot`, `aw_simple`), so a wrong plain claim no longer prevents the
+   sheared/rotated attempt on the retry pass. They share their family's counter;
+   `_STAT_KEY` keeps the rejection path reversing the counter it incremented
+   (without that, rejected candidates inflated the counts — caught by solids
+   jumping 90 → 114 in the fidelity report).
+
+### Remaining rejections (27 solids, documented rather than hidden)
+
+| Claim that was rejected | Count | Fixtures | Measured cause |
+|---|---|---|---|
+| `prism_shear` | 18 | `cyl_shear3_*`, `cyl_shear6_*`, `cyl_shear_scale_*`, `transform_shear_cyl_1`, `prism_shear_1/3/5`, `wedge_shear_0/1/3`, `cyl_ellip_rot30_x2_x` | The sheared-prism fit reaches these first and models them as an extruded polygon with tilted caps; re-compiled, the cap normals/offsets differ from the original. Sheared **cylinders** would need the cylinder recognizer's own `shear=` path to win here — it currently returns `None` for these, so a prism guess is tried instead and rejected. |
+| `wedge_shear` | 5 | `box_shear3_1`, `box_shear6_4`, `box_shear6_7`, `box_shear_scale_2`, `shear_wedge` | Sheared **boxes** are claimed by the sheared-wedge fit before the box path. The exact parallelepiped factorisation does run for them, but returns a decomposition with a large spurious rotation (e.g. `box_shear3_1` → `angle=(-179.8, -10.2, 22.3)`, shear ≈ 0.001–0.18) instead of the intended `angle=(0,0,0)` + pure shear. It is a valid factorisation of the linear map but not the canonical R·S one, so re-emitting it does not reproduce the solid. |
+| `angled_wall` | 2 | `shear_xy`, `shear_transform` | Same as above via the rotated-box path (`−180°, 0°, −14°` + shear instead of pure shear). |
+| `prism` | 1 | `cyl_ellip_rot30_x2_x` | Rotated elliptical cylinder: the ellipse's axis is neither a principal axis nor a pure rotation of one. |
+| `cylinder_rot` | 1 | `transform_shear_cyl_1` | Rotated **and** sheared cylinder — the recognizer covers each separately. |
+| `chamfer` | 1 | `interact_bevel_near_subtract` | A bevel adjacent to a subtract cutter; the single-brush chamfer fit cannot express the cutter interaction. |
+
+The single highest-value next step is the canonical R·S factorisation for
+sheared boxes (`_try_parallelepiped`): it would recover 7 of the 27 alone, and
+the sheared cylinder path another 11.
 
 ---
 

@@ -17,14 +17,14 @@ operation — `A = (0 0 0)-(128 128 128)`, `B = (64 64 0)-(192 192 128)`.*
   (verified: `(64 64 0)-(128 128 128)`).
 - `hull(A, B)` — **works.** Returns the convex envelope
   (verified: `(0 0 0)-(192 192 128)`).
-- `union(A, B)` — **BROKEN: silently emits nothing.** Both input brushes are
-  dropped, so any `union(...)` deletes geometry with no error and no warning.
-  Root cause: the parser marks every `ref()` argument of `union` as
-  `_csg_consumed` (`src/parser.py`, the CSG consume list), but `union_brushes`
-  (`src/brush_helpers.py`) returns *those same brush objects* as its result —
-  so consuming the inputs consumes the result too. Workaround: declare the two
-  brushes as separate top-level brushes, which is what `union` is defined to
-  produce anyway.
+- `union(A, B)` — **works** (fixed in Phase 4). Emits both input brushes
+  verbatim, which is the whole definition of union in VMF (VBSP resolves the
+  overlap). It used to emit *nothing*: the parser marks a CSG helper's `ref()`
+  arguments `_csg_consumed` after the helper returns, and `union_brushes`
+  returned those same brush objects, so consuming the inputs consumed the
+  result. `union_brushes` now returns detached copies; `src/verify_fixes.py`
+  checks that the emitted VMF contains both boxes and that `subtract` /
+  `intersect` still consume their inputs.
 - Clipping is implemented with `scipy.spatial` (`HalfspaceIntersection` /
   `ConvexHull`), not Sutherland-Hodgman 3D clipping.
 
@@ -65,6 +65,17 @@ operation — `A = (0 0 0)-(128 128 128)`, `B = (64 64 0)-(192 192 128)`.*
 - `align = world|face` not implemented
 - `scale = N` brush attribute not implemented
 - Texture lock (`lock = true`) not implemented
+
+### Reverse Conversion (VMF → MapDSL)
+- Helper recognition is self-validating: a candidate that does not reproduce the
+  original solid falls back to exact `raw` side data, so coverage is lost rather
+  than geometry. On the 88-fixture stress corpus that is **71.1% helper coverage**
+  (95.6% without the guard); the remaining 27 rejected solids are listed with
+  their measured cause in [ROADMAP.md](ROADMAP.md#remaining-rejections-27-solids-documented-rather-than-hidden).
+  The main classes are sheared cylinders/prisms/wedges (a `prism_shear` guess is
+  reached first and does not model a sheared circular cross-section) and sheared
+  boxes (the exact parallelepiped factorisation returns a valid but non-canonical
+  rotation+shear pair instead of the intended pure shear).
 
 ### Brush Helpers
 - `polyhedron` works but uses scipy.spatial.ConvexHull (requires scipy)
