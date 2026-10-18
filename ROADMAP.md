@@ -14,7 +14,7 @@ criterion so "done" is never a judgement call.
 
 | Check | Result | Command |
 |---|---|---|
-| Regression harness | **72 passed, 0 failed** (47 baseline, +6 Phase 1, +5 union, +13 FGD) | `python src/verify_fixes.py` |
+| Regression harness | **83 passed, 0 failed** (47 baseline, +6 Phase 1, +5 union, +13 FGD, +12 texture) | `python src/verify_fixes.py` |
 | Round-trip matrix | **88 / 88 (100%)** — was 38/88 (43%) before Phase 1, 87/88 after it | `python tests/run_tests.py` |
 | Helper coverage on `tests/out/vmf` | **71.1%** with the guard, 95.6% without (was 29.5% after Phase 1) | `python tests/measure_recognition_fidelity.py tests/out/vmf` |
 | Fuzz round-trip | **1000 / 1000**, 58 s, 80.5% avg helper coverage | `python tests/fuzz_roundtrip.py --iters 1000` |
@@ -374,7 +374,7 @@ the sheared cylinder path another 11.
 |---|---|---|
 | **4.1 FGD parsing** | **Done** | `src/fgd.py`, `--fgd` on compile/check/reverse |
 | **4.2 `union`** | **Done** | `union_brushes` returns detached copies; 5 new checks |
-| 4.3 Textures (`align`, `scale`, `lock`) | Not started | — |
+| 4.3 Textures (`align`, `scale`, `lock`) | **Done** | `align = world/face/fit`, `scale = N`, texture-locked transforms |
 | 4.4 Displacement (`subdiv`, offsets, brush-entity error) | Not started | — |
 | 4.5 Prefab/include (`as ns`, `${VAR}`, `$param` arithmetic) | Not started | — |
 
@@ -402,6 +402,29 @@ Wiring:
 `32 : "Toggle"` — gaps included. Assigning `1 << index` would make `Toggle`=16
 and silently change every door in the map. The first implementation did exactly
 that; the test suite pins the explicit values.
+
+### 4.3 Texture system
+
+* `align = world | face | fit` at brush level and per-face. `face` lays `u`/`v`
+  inside the face plane (`u = n × up`, `v = n × u`, origin at the face's
+  lower-left corner); `world` keeps the historic nearest-world-axes projection;
+  `fit` scales the texture to the face (assuming 512×512).
+* `scale = N` sets the `uaxis`/`vaxis` scale field (default 0.25), at brush and
+  face level. It is the texture scale — not the `scale(ref("b"), 2)` geometry
+  helper — and the parser only treats it as an attribute when followed by `=`.
+* `lock = true | false` (default true) carries explicit UV axes through
+  `translate` / `rotate` / `mirror` / `scale` / `shear`. Instead of duplicating
+  the maths per transform, `_apply_texture_lock` recovers the affine map
+  `p' = A p + t` by least squares from the paired plane points and pushes the
+  axes through it (`u' = A⁻ᵀu`, `offset' = offset − t·u'`). That makes it correct
+  for non-uniform scale and shear too, not just rotation.
+* Unknown `align` values warn (`invalid_align_mode`) and fall back to `world`.
+* A face override previously accepted `uaxis`/`vaxis` syntactically but never
+  applied them; they are now parsed as Valve-220 axes and honoured.
+
+**Known scope limit:** only faces that *have* explicit axes are moved; faces
+using the default projection have no stored tuple to carry. Documented in
+LIMITATIONS rather than silently half-implemented.
 
 ### 4.2 `union`
 `union_brushes` returned its own inputs as its result. The parser marks a CSG

@@ -877,6 +877,97 @@ def hollow(min_coord: Coord, max_coord: Coord, wall_thickness: float,
 
 # ─── Transform operations ────────────────────────────────────────────────────
 
+def _apply_texture_lock(brush: Brush, new_sides: list) -> list:
+    """Carry the texture axes through a geometry transform (spec §6.3).
+
+    `lock = true` (the default) means the texture stays glued to the surface:
+    moving, rotating, mirroring or scaling a brush must not make its texture
+    slide. Hammer implements this by transforming `uaxis`/`vaxis` along with
+    the geometry.
+
+    Instead of duplicating the maths in every transform, recover the affine map
+    `p' = A p + t` from the paired plane points (old side i -> new side i), then
+    push the axes through it:
+
+        u' = A^-T u        (so dot(p', u') == dot(p, u))
+        offset' = offset - dot(t, u')
+
+    with the scale field untouched.  The inverse transpose is what makes this
+    correct for non-uniform scale and shear too, not just rotation.
+
+    Faces without explicit axes keep their (default) world-aligned projection:
+    the compiler derives those at emit time and has no per-face tuple to move.
+    """
+    if not brush.helper_params.get('lock', True):
+        return new_sides
+
+    try:
+        import numpy as np
+    except ImportError:            # pragma: no cover - numpy is a hard dep
+        return new_sides
+
+    V, W = [], []
+    for old, new in zip(brush.sides, new_sides):
+        if old.plane is None or new.plane is None:
+            continue
+        op = np.array([[old.plane.p1.x, old.plane.p1.y, old.plane.p1.z],
+                       [old.plane.p2.x, old.plane.p2.y, old.plane.p2.z],
+                       [old.plane.p3.x, old.plane.p3.y, old.plane.p3.z]])
+        np_ = np.array([[new.plane.p1.x, new.plane.p1.y, new.plane.p1.z],
+                        [new.plane.p2.x, new.plane.p2.y, new.plane.p2.z],
+                        [new.plane.p3.x, new.plane.p3.y, new.plane.p3.z]])
+        for i, j in ((1, 0), (2, 0), (2, 1)):
+            V.append(op[j] - op[i])
+            W.append(np_[j] - np_[i])
+    if len(V) < 3:
+        return new_sides
+
+    V = np.array(V)
+    W = np.array(W)
+    # W = V A^T  ->  A^T = lstsq(V, W).  lstsq (not a hand-picked basis) so a
+    # degenerate vertex set cannot produce a singular solve.
+    AT, _res, rank, _sv = np.linalg.lstsq(V, W, rcond=None)
+    if rank < 3:
+        return new_sides
+    A = AT.T
+    if abs(float(np.linalg.det(A))) < 1e-12:
+        return new_sides
+
+    # Translation: p' - A p is the same for every point; average for stability.
+    t = np.array([0.0, 0.0, 0.0])
+    n_pts = 0
+    for old, new in zip(brush.sides, new_sides):
+        if old.plane is None or new.plane is None:
+            continue
+        for op, np_pt in ((old.plane.p1, new.plane.p1),
+                          (old.plane.p2, new.plane.p2),
+                          (old.plane.p3, new.plane.p3)):
+            p = np.array([op.x, op.y, op.z])
+            q = np.array([np_pt.x, np_pt.y, np_pt.z])
+            t += q - A @ p
+            n_pts += 1
+    if n_pts:
+        t /= n_pts
+
+    A_inv_T = np.linalg.inv(A).T
+
+    def _move(axis):
+        if not axis:
+            return axis
+        d = np.array([float(axis[0]), float(axis[1]), float(axis[2])])
+        if float(np.linalg.norm(d)) < 1e-9:
+            return axis
+        d2 = A_inv_T @ d
+        off2 = float(axis[3]) - float(t @ d2)
+        return (float(d2[0]), float(d2[1]), float(d2[2]), off2, float(axis[4]))
+
+    for side in new_sides:
+        if side.uaxis is not None and side.vaxis is not None:
+            side.uaxis = _move(side.uaxis)
+            side.vaxis = _move(side.vaxis)
+    return new_sides
+
+
 def translate_brush(brush: Brush, dx: float, dy: float, dz: float) -> Brush:
     """Move a brush by (dx, dy, dz). Returns a new Brush."""
     new_sides = []
@@ -896,6 +987,7 @@ def translate_brush(brush: Brush, dx: float, dy: float, dz: float) -> Brush:
             smoothing_groups=side.smoothing_groups,
         )
         new_sides.append(new_side)
+    new_sides = _apply_texture_lock(brush, new_sides)
     return Brush(name=brush.name, sides=new_sides, func=brush.func, grid=brush.grid)
 
 
@@ -936,6 +1028,7 @@ def mirror_brush(brush: Brush, axis: str = "x", offset: float = 0) -> Brush:
             lightmapscale=side.lightmapscale,
             smoothing_groups=side.smoothing_groups,
         ))
+    new_sides = _apply_texture_lock(brush, new_sides)
     return Brush(name=brush.name, sides=new_sides, func=brush.func, grid=brush.grid)
 
 
@@ -1007,6 +1100,7 @@ def rotate_brush(brush: Brush, axis: str = "z", angle_deg: float = 0) -> Brush:
             rotation=side.rotation, lightmapscale=side.lightmapscale,
             smoothing_groups=side.smoothing_groups,
         ))
+    new_sides = _apply_texture_lock(brush, new_sides)
     return Brush(name=brush.name, sides=new_sides, func=brush.func, grid=brush.grid)
 
 
@@ -1061,6 +1155,7 @@ def scale_brush(brush: Brush, factor=None, fy=None, fz=None) -> Brush:
             rotation=side.rotation, lightmapscale=side.lightmapscale,
             smoothing_groups=side.smoothing_groups,
         ))
+    new_sides = _apply_texture_lock(brush, new_sides)
     return Brush(name=brush.name, sides=new_sides, func=brush.func, grid=brush.grid)
 
 
@@ -1117,6 +1212,7 @@ def shear_brush(brush: Brush, sxy=0.0, sxz=0.0, syx=0.0, syz=0.0, szx=0.0, szy=0
             rotation=side.rotation, lightmapscale=side.lightmapscale,
             smoothing_groups=side.smoothing_groups,
         ))
+    new_sides = _apply_texture_lock(brush, new_sides)
     return Brush(name=brush.name, sides=new_sides, func=brush.func, grid=brush.grid)
 
 

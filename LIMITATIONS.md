@@ -67,10 +67,18 @@ operation — `A = (0 0 0)-(128 128 128)`, `B = (64 64 0)-(192 192 128)`.*
 - `group "name" { ... }` block not parsed
 
 ### Texture System (§6)
-- `align = fit` texture alignment not computed (TODO comment in parser)
-- `align = world|face` not implemented
-- `scale = N` brush attribute not implemented
-- Texture lock (`lock = true`) not implemented
+- `align = world|face|fit`, `scale = N` and `lock = true|false` are implemented
+  at brush level and (except `lock`) per-face via `face +x { ... }`.
+- **Texture lock only moves axes that are explicit.** Faces with no `uaxis` /
+  `vaxis` get a world-aligned projection computed at emit time, and there is no
+  per-face tuple to carry through a transform, so those faces keep their old
+  projection. Author `uaxis`/`vaxis` (or `align = face`) on any face whose
+  texture must survive a `rotate` / `mirror` / `scale`.
+- `align = fit` assumes a 512×512 texture; it does not look up real VMT
+  dimensions.
+- Justify helpers (`align = L|R|T|B|C`) and `rotate_texture = θ` are not parsed.
+- `align = world` does not try to make the grid *continuous* across
+  perpendicular faces (it uses the nearest world axes per face, as before).
 
 ### Reverse Conversion (VMF → MapDSL)
 - Helper recognition is self-validating: a candidate that does not reproduce the

@@ -235,6 +235,54 @@ class VMFEmitter:
         else:
             return (0, 0, 1, 0, 0.25)
 
+    def compute_face_axes(self, side: Side, normal: tuple) -> tuple:
+        """UV axes for `align = face` (spec §6.3 / §11.3).
+
+        Unlike `align = world` (which projects along world axes, so a wall and
+        the floor it meets share one continuous texture grid), face alignment
+        lays the axes IN the face plane and puts the origin at the face's
+        lower-left corner.  Adjacent faces therefore do NOT share a grid —
+        which is exactly what Hammer's Align: Face button does.
+
+        u = normal x up (horizontal in the face), v = normal x u (up the face).
+        `up` is world +Z unless the face is a floor/ceiling, where it falls back
+        to +X so the cross products stay well-conditioned.
+        """
+        n = (float(normal[0]), float(normal[1]), float(normal[2]))
+        ln = math.sqrt(n[0] ** 2 + n[1] ** 2 + n[2] ** 2)
+        if ln < 1e-9:
+            return self.default_uaxis_for_normal(normal), \
+                   self.default_vaxis_for_normal(normal)
+        n = (n[0] / ln, n[1] / ln, n[2] / ln)
+        up = (1.0, 0.0, 0.0) if abs(n[2]) > 0.999 else (0.0, 0.0, 1.0)
+
+        def cross(a, b):
+            return (a[1] * b[2] - a[2] * b[1],
+                    a[2] * b[0] - a[0] * b[2],
+                    a[0] * b[1] - a[1] * b[0])
+
+        def norm(v):
+            l = math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2)
+            return (v[0] / l, v[1] / l, v[2] / l) if l > 1e-9 else (1.0, 0.0, 0.0)
+
+        u = norm(cross(n, up))
+        v = norm(cross(n, u))
+
+        # Offset so the texture origin sits at the face's lower-left corner:
+        # Hammer's uaxis offset is subtracted from the projected coordinate.
+        pts = []
+        if side.plane:
+            for p in (side.plane.p1, side.plane.p2, side.plane.p3):
+                pts.append((p.x, p.y, p.z))
+        if pts:
+            u_min = min(p[0] * u[0] + p[1] * u[1] + p[2] * u[2] for p in pts)
+            v_min = min(p[0] * v[0] + p[1] * v[1] + p[2] * v[2] for p in pts)
+        else:
+            u_min = v_min = 0.0
+
+        return ((u[0], u[1], u[2], -u_min, 0.25),
+                (v[0], v[1], v[2], -v_min, 0.25))
+
     def compute_fit_axes(self, side: Side, normal: tuple,
                            texture_size: int = 512) -> tuple:
         """Compute UV axes for `align = fit` texture alignment.
@@ -298,7 +346,8 @@ class VMFEmitter:
     def emit_side(self, side: Side, indent: str = "\t\t\t",
                   grid: float | None = None,
                   brush_name: str = None,
-                  align_mode: str = None) -> str:
+                  align_mode: str = None,
+                  tex_scale: float = None) -> str:
         """Emit one side block.
 
         Args:
@@ -306,7 +355,10 @@ class VMFEmitter:
             indent: leading whitespace for each line.
             grid: if not None, plane coordinates are snapped to this grid.
             brush_name: if set, the side is registered in `side_registry`.
-            align_mode: "fit" to use fit texture alignment, None for default.
+            align_mode: "fit", "world" or "face" texture alignment
+                (None behaves as "world", the historic default).
+            tex_scale: texture scale for faces with no explicit uaxis/vaxis
+                (`scale = N` in the brush/face block; default 0.25).
         """
         lines = [f"{indent}side"]
         lines.append(f"{indent}{{")
@@ -338,9 +390,14 @@ class VMFEmitter:
             vaxis = side.vaxis
         elif align_mode == "fit" and side.plane:
             uaxis, vaxis = self.compute_fit_axes(side, normal)
+        elif align_mode == "face" and side.plane:
+            uaxis, vaxis = self.compute_face_axes(side, normal)
         else:
             uaxis = side.uaxis or self.default_uaxis_for_normal(normal)
             vaxis = side.vaxis or self.default_vaxis_for_normal(normal)
+        if tex_scale is not None and tex_scale > 0:
+            uaxis = tuple(uaxis[:4]) + (tex_scale,)
+            vaxis = tuple(vaxis[:4]) + (tex_scale,)
         lines.append(f'{indent}\t"uaxis" "{self.format_axis(uaxis)}"')
         lines.append(f'{indent}\t"vaxis" "{self.format_axis(vaxis)}"')
 
@@ -422,15 +479,19 @@ class VMFEmitter:
         # Compute brush center for winding correction
         center = self.compute_brush_center(brush.sides)
 
-        # Get the brush's align mode from helper_params (set by parser
-        # when `align = fit` is used in a brush block).
+        # Brush-level texture settings (`align = ...`, `scale = ...`), recorded
+        # by the parser in helper_params.
         align_mode = brush.helper_params.get('align')
+        tex_scale = brush.helper_params.get('tex_scale')
 
         for side in brush.sides:
             corrected = self.fix_winding(side, center)
+            side_align = getattr(side, 'align_mode', None) or align_mode
+            side_scale = getattr(side, 'tex_scale', None) or tex_scale
             lines.append(self.emit_side(corrected, indent + "\t", grid=brush_grid,
                                           brush_name=brush.name,
-                                          align_mode=align_mode))
+                                          align_mode=side_align,
+                                          tex_scale=side_scale))
 
         # Editor block for solids
         lines.append(f'{indent}\teditor')

@@ -406,6 +406,93 @@ try:
 except _fgdmod.FGDParseError:
     test("missing FGD raises FGDParseError", True)
 
+print("\n=== Phase 4.3: texture system (align / scale / lock) ===")
+import math as _math
+
+from brush_helpers import rotate_brush as _rotate, translate_brush as _translate, \
+    mirror_brush as _mirror, scale_brush as _scale
+
+_tex_src = '''
+brush "w" {
+    box((0 0 0) (64 64 64), "dev/dev_measurewall01a")
+    align = face
+    scale = 0.5
+}
+'''
+_tex_ast = parse(_tex_src)
+_tex_vmf = emit_vmf(_tex_ast)
+_axes = [ln for ln in _tex_vmf.splitlines() if '"uaxis"' in ln or '"vaxis"' in ln]
+test("align = face emits an axis per side", len(_axes) == 12, f"{len(_axes)} axis lines")
+test("scale = N sets the uaxis scale field",
+     all(ln.strip().rstrip('"').endswith(' 0.5') for ln in _axes),
+     f"first axis line: {_axes[0].strip()!r}")
+
+# The emitted face axes must actually lie IN their face plane: u and v are
+# perpendicular to the face normal and to each other.  Check every side of the
+# compiled brush against its own plane normal.
+_bad_axes = []
+for _s in _tex_ast.brushes[0].sides:
+    _corr = VMFEmitter().fix_winding(_s, VMFEmitter().compute_brush_center(_tex_ast.brushes[0].sides))
+    _n = VMFEmitter().compute_normal(_corr.plane)
+    _u, _v = VMFEmitter().compute_face_axes(_corr, _n)
+    for _axis, _label in ((_u, 'u'), (_v, 'v')):
+        _dot = abs(sum(_axis[i] * _n[i] for i in range(3)))
+        if _dot > 1e-6:
+            _bad_axes.append((_label, _dot))
+    _uv = abs(sum(_u[i] * _v[i] for i in range(3)))
+    if _uv > 1e-6:
+        _bad_axes.append(('uv', _uv))
+    if abs(sum(x * x for x in _u[:3]) ** 0.5 - 1.0) > 1e-6:
+        _bad_axes.append(('u-len', 0))
+test("align = face axes lie in the face plane and are unit length",
+     not _bad_axes, f"bad axes: {_bad_axes[:3]}")
+
+_align_world = parse('brush "w" { box((0 0 0) (64 64 64)) align = world }')
+_world_vmf = emit_vmf(_align_world)
+test("align = world keeps world-aligned axes",
+     '"uaxis" "[1 0 0 0] 0.25"' in _world_vmf or '"uaxis" "[0 1 0 0] 0.25"' in _world_vmf,
+     "no world-aligned axis found")
+
+_bad_align = parse('brush "w" { box((0 0 0) (64 64 64)) align = sideways }')
+test("unknown align mode warns and falls back to world",
+     any(e.class_name == 'invalid_align_mode' for e in _bad_align.errors)
+     and '"uaxis" "[1 0 0 0] 0.25"' in emit_vmf(_bad_align),
+     f"errors={[e.class_name for e in _bad_align.errors]}")
+
+# Texture lock (spec §6.3, default true): the UV axes follow the geometry.
+_tex_brush = parse('''
+brush "w" {
+    box((0 0 0) (64 64 64))
+    face +z { uaxis = [1 0 0 0] 0.25  vaxis = [0 1 0 0] 0.25 }
+}
+''').brushes[0]
+
+def _u_of(brush):
+    return next((s.uaxis for s in brush.sides if s.uaxis), None)
+
+_u0 = _u_of(_tex_brush)
+test("texture lock: no transform leaves the axis alone", _u0 == (1.0, 0.0, 0.0, 0.0, 0.25),
+     f"u={_u0}")
+_rot = _u_of(_rotate(_tex_brush, 'z', 90))
+test("texture lock: rotate turns the u axis",
+     abs(_rot[0]) < 1e-6 and abs(_rot[1] - 1.0) < 1e-6,
+     f"u after 90 deg about Z = {_rot}")
+_trans = _u_of(_translate(_tex_brush, 100, 0, 0))
+test("texture lock: translate compensates the offset",
+     abs(_trans[3] + 100.0) < 1e-6, f"offset={_trans[3]}")
+_mir = _u_of(_mirror(_tex_brush, 'x', 0))
+test("texture lock: mirror flips the u axis",
+     abs(_mir[0] + 1.0) < 1e-6, f"u after mirror = {_mir}")
+_sca = _u_of(_scale(_tex_brush, 2.0))
+test("texture lock: scale divides the axis by the factor",
+     abs(_sca[0] - 0.5) < 1e-6, f"u after 2x scale = {_sca}")
+
+_tex_brush.helper_params['lock'] = False
+_unlocked = _u_of(_rotate(_tex_brush, 'z', 90))
+test("lock = false leaves the axes untouched",
+     _unlocked == (1.0, 0.0, 0.0, 0.0, 0.25), f"u={_unlocked}")
+_tex_brush.helper_params.pop('lock')
+
 print("\n=== Phase 4: CSG union no longer consumes its own result ===")
 # `union(ref(a), ref(b))` used to emit ZERO solids: the parser marks the ref
 # arguments `_csg_consumed` after the helper returns, and `union_brushes`

@@ -637,8 +637,9 @@ class Parser:
                 brush.sides.extend(sub.sides)
                 continue
 
-            # Brush attributes (func, grid, mat, align, lightmapscale, smoothing, comment)
-            if t.type == TokenType.IDENT and t.value in ('func', 'grid', 'comment', 'mat', 'align', 'lightmapscale', 'smooth', 'smoothing') and self.peek(1).type == TokenType.EQUALS:
+            # Brush attributes (func, grid, mat, align, scale, lock,
+            # lightmapscale, smoothing, comment)
+            if t.type == TokenType.IDENT and t.value in ('func', 'grid', 'comment', 'mat', 'align', 'scale', 'lock', 'lightmapscale', 'smooth', 'smoothing') and self.peek(1).type == TokenType.EQUALS:
                 attr = self.advance().value
                 self.expect(TokenType.EQUALS)
                 val = self.parse_value()
@@ -655,7 +656,30 @@ class Parser:
                             s.material = val
                     brush.helper_params['mat'] = val
                 elif attr == 'align':
+                    if val not in ('world', 'face', 'fit'):
+                        self.record_error(
+                            class_name="invalid_align_mode",
+                            severity="warning",
+                            message=(f"align = {val!r} is not one of "
+                                     "world | face | fit — using world"),
+                            block_kind="brush", block_name=brush.name or '',
+                        )
+                        val = 'world'
                     brush.helper_params['align'] = val
+                elif attr == 'scale':
+                    # `scale = 0.25` — texture scale (spec §4.3). It is the VMF
+                    # `uaxis` scale field, NOT a geometry scale, so it must not
+                    # be confused with the top-level `scale(ref("b"), ...)`.
+                    try:
+                        brush.helper_params['tex_scale'] = float(val)
+                    except (TypeError, ValueError):
+                        self.record_error(
+                            class_name="invalid_texture_scale",
+                            message=f"scale = {val!r} is not a number",
+                            block_kind="brush", block_name=brush.name or '',
+                        )
+                elif attr == 'lock':
+                    brush.helper_params['lock'] = val not in (False, 'false', 0)
                 elif attr == 'lightmapscale':
                     for s in brush.sides:
                         s.lightmapscale = int(float(val))
@@ -1458,17 +1482,47 @@ class Parser:
         override_mat = None
         override_align = None
         override_lightmap = None
+        override_scale = None
+        override_uaxis = None
+        override_vaxis = None
 
         while self.peek().type != TokenType.RBRACE:
             t = self.peek()
             if t.type == TokenType.IDENT:
                 key = self.advance().value
                 self.expect(TokenType.EQUALS)
+                if key in ('uaxis', 'vaxis'):
+                    # Explicit Valve 220 projection (spec §6.4):
+                    # `uaxis = [x y z offset] scale`.
+                    axis = self.parse_axis()
+                    if key == 'uaxis':
+                        override_uaxis = axis
+                    else:
+                        override_vaxis = axis
+                    continue
                 val = self.parse_value()
                 if key == 'mat':
                     override_mat = val
                 elif key == 'align':
+                    if val not in ('world', 'face', 'fit'):
+                        self.record_error(
+                            class_name="invalid_align_mode",
+                            severity="warning",
+                            message=(f"align = {val!r} is not one of "
+                                     "world | face | fit — using world"),
+                            block_kind="brush", block_name=brush.name or '',
+                        )
+                        val = 'world'
                     override_align = val
+                elif key == 'scale':
+                    try:
+                        override_scale = float(val)
+                    except (TypeError, ValueError):
+                        self.record_error(
+                            class_name="invalid_texture_scale",
+                            message=f"scale = {val!r} is not a number",
+                            block_kind="brush", block_name=brush.name or '',
+                        )
                 elif key == 'lightmapscale':
                     override_lightmap = int(float(val))
             else:
@@ -1485,6 +1539,9 @@ class Parser:
             'mat': override_mat,
             'align': override_align,
             'lightmap': override_lightmap,
+            'scale': override_scale,
+            'uaxis': override_uaxis,
+            'vaxis': override_vaxis,
         })
 
     def _apply_pending_face_overrides(self, brush: Brush):
@@ -1541,7 +1598,15 @@ class Parser:
                             side._explicit_mat = True
                         if ov['lightmap']:
                             side.lightmapscale = ov['lightmap']
-                        # TODO: apply align=fit (Phase 4 texture alignment, BUG-FE-014)
+                        if ov['align']:
+                            # Per-face alignment: world/face/fit (Phase 4.3).
+                            side.align_mode = ov['align']
+                        if ov['scale'] is not None:
+                            side.tex_scale = ov['scale']
+                        if ov['uaxis'] is not None:
+                            side.uaxis = ov['uaxis']
+                        if ov['vaxis'] is not None:
+                            side.vaxis = ov['vaxis']
             if not matched_any:
                 # Override didn't match any side — record a warning so the
                 # user knows their override was a no-op.

@@ -607,7 +607,8 @@ helpers such as `iconsprite`, `studio` and `choices` are skipped.
 - **Prefab params**: `height` override scales Z; other params not fully wired
 - **Poisson disk sampling**: Not implemented (use `uniform` or `stratified`)
 - **FGD parsing**: Implemented for entity metadata (`--fgd`): classnames, keyvalues, spawnflag bit values and I/O signatures. Rendering helpers (`iconsprite`, `studio`, `choices`) are skipped; FGD-driven *asset* validation is not wired up.
-- **Texture lock**: `lock = true` not implemented
+- **`align`/`scale`**: `align = world|face|fit`, `scale = N` and `lock = true|false` work at brush level; `align` and `scale` also work per-face. `align = fit` assumes 512×512 textures, justify (`L/R/T/B/C`) and `rotate_texture` are not parsed.
+- **Texture lock scope**: only faces with an explicit `uaxis`/`vaxis` have their UV axes carried through `rotate`/`mirror`/`scale`; default-axis faces keep their projection.
 - **`@key = value` annotations**: Not parsed
 - **Comment preservation**: `//` comments are stripped by lexer
 - **Physics simulation (§17)**: Intentionally deferred
