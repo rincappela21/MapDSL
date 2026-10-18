@@ -295,6 +295,10 @@ def generate_dispinfo(disp: Displacement, side: Side) -> str:
     lines.append(f'\t\t\t\t"startposition" "[{sp[0]:.6g} {sp[1]:.6g} {sp[2]:.6g} 1]"')
     lines.append(f'\t\t\t\t"elevation" "{disp.elevation:.6g}"')
     lines.append(f'\t\t\t\t"subdiv" "{"1" if disp.subdiv else "0"}"')
+    # `flags` (2 = no physics, 4 = no hull, 8 = no ray) is accepted by the
+    # parser; Hammer omits it when it is 0, so we do the same.
+    if disp.flags:
+        lines.append(f'\t\t\t\t"flags" "{disp.flags}"')
     lines.append(f'\t\t\t\t"numnormals" "{grid_n * grid_n}"')
 
     # normals block
@@ -323,18 +327,29 @@ def generate_dispinfo(disp: Displacement, side: Side) -> str:
             lines.append(f'\t\t\t\t\t"row{i}" "{row_str}"')
     lines.append("\t\t\t\t}")
 
-    # offsets block (all zeros — rarely used)
+    # offsets block. Default is all zeros: Hammer writes zeros even when the
+    # `distances` grid is non-zero, and the engine adds both grids, so
+    # synthesising offsets from normals x distances would double-apply the
+    # displacement. User-supplied rows are emitted verbatim.
     lines.append("\t\t\t\toffsets")
     lines.append("\t\t\t\t{")
-    for i in range(grid_n):
-        row_str = " ".join("0" for _ in range(grid_n * 3))
-        lines.append(f'\t\t\t\t\t"row{i}" "{row_str}"')
+    if disp.offsets_rows:
+        for i, row_str in enumerate(disp.offsets_rows):
+            lines.append(f'\t\t\t\t\t"row{i}" "{row_str}"')
+    else:
+        for i in range(grid_n):
+            row_str = " ".join("0" for _ in range(grid_n * 3))
+            lines.append(f'\t\t\t\t\t"row{i}" "{row_str}"')
     lines.append("\t\t\t\t}")
 
-    # offset_normals block (same as normals)
+    # offset_normals block — user-supplied first, else the normals grid
+    # (Hammer writes the face normal when offsets are unused).
     lines.append("\t\t\t\toffset_normals")
     lines.append("\t\t\t\t{")
-    if disp.normals_rows:
+    if disp.offset_normals_rows:
+        for i, row_str in enumerate(disp.offset_normals_rows):
+            lines.append(f'\t\t\t\t\t"row{i}" "{row_str}"')
+    elif disp.normals_rows:
         for i, row_str in enumerate(disp.normals_rows):
             lines.append(f'\t\t\t\t\t"row{i}" "{row_str}"')
     else:
@@ -374,11 +389,16 @@ def generate_dispinfo(disp: Displacement, side: Side) -> str:
             lines.append(f'\t\t\t\t\t"row{i}" "{row_str}"')
     lines.append("\t\t\t\t}")
 
-    # allowed_verts block (all 1s = all active)
+    # allowed_verts block. Source stores a count followed by up to ten
+    # allowed vertex indices; `"allowed_count" "0"` means "no restriction"
+    # and is what Hammer writes for an untouched surface.
     lines.append("\t\t\t\tallowed_verts")
     lines.append("\t\t\t\t{")
-    lines.append(f'\t\t\t\t\t"allowed_count" "0"')
-    # No allowed_verts entries needed if all are allowed.
+    if disp.allowed_verts_rows:
+        for entry in disp.allowed_verts_rows:
+            lines.append(f'\t\t\t\t\t"{entry}"')
+    else:
+        lines.append('\t\t\t\t\t"allowed_count" "0"')
     lines.append("\t\t\t\t}")
 
     lines.append("\t\t\t}")
@@ -444,3 +464,280 @@ def find_displacement_face(brush: Brush, selector: str) -> Optional[Side]:
     if best_dot < 0.5:
         return None
     return best_side
+
+
+# ---------------------------------------------------------------------------
+# Face geometry helpers (used by validation)
+# ---------------------------------------------------------------------------
+
+def _side_plane(side: Side):
+    """Return (inward_normal, point) for a side, or None if degenerate."""
+    if not side.plane:
+        return None
+    from map_utils import compute_plane_normal
+    nx, ny, nz = compute_plane_normal(side.plane.p1, side.plane.p2,
+                                      side.plane.p3)
+    L = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if L < 1e-9:
+        return None
+    p = side.plane.p1
+    return ((nx / L, ny / L, nz / L), (p.x, p.y, p.z))
+
+
+def _intersect_three(p0, n0, p1, n1, p2, n2):
+    """Intersection point of three planes, or None if near-parallel."""
+    def dot(u, v):
+        return u[0] * v[0] + u[1] * v[1] + u[2] * v[2]
+
+    def cross(u, v):
+        return (u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0])
+
+    bc = cross(n1, n2)
+    d = dot(n0, bc)
+    if abs(d) < 1e-9:
+        return None
+    ca = cross(n2, n0)
+    ab = cross(n0, n1)
+    rhs = (dot(n0, p0), dot(n1, p1), dot(n2, p2))
+    return ((rhs[0] * bc[0] + rhs[1] * ca[0] + rhs[2] * ab[0]) / d,
+            (rhs[0] * bc[1] + rhs[1] * ca[1] + rhs[2] * ab[1]) / d,
+            (rhs[0] * bc[2] + rhs[1] * ca[2] + rhs[2] * ab[2]) / d)
+
+
+def _dedup_inward_planes(brush: Brush):
+    """Return distinct half-spaces of `brush` as (inward_normal, point).
+
+    Helper-generated brushes (prism, wedge, ...) can list the same plane twice
+    — once per triangle of a quad face — and the two copies do not always wind
+    the same way. Containment therefore cannot trust the stored winding: each
+    plane's inward direction is decided by the brush centroid (an interior
+    point), and coplanar duplicates are dropped.
+    """
+    raw = []
+    for side in brush.sides:
+        sp = _side_plane(side)
+        if sp is not None:
+            raw.append(sp)
+    if not raw:
+        return []
+    # Centroid of every plane point lies inside a convex brush.
+    cx = sum(p[0] for _n, p in raw) / len(raw)
+    cy = sum(p[1] for _n, p in raw) / len(raw)
+    cz = sum(p[2] for _n, p in raw) / len(raw)
+
+    distinct = []
+    for (n, p) in raw:
+        d = n[0] * p[0] + n[1] * p[1] + n[2] * p[2]
+        # Flip so that the centroid is on the inside (positive side).
+        if n[0] * cx + n[1] * cy + n[2] * cz - d < 0:
+            n = (-n[0], -n[1], -n[2])
+            d = -d
+        # Same plane already recorded?
+        for (n2, _p2, d2) in distinct:
+            if (abs(n[0] - n2[0]) < 1e-3 and abs(n[1] - n2[1]) < 1e-3
+                    and abs(n[2] - n2[2]) < 1e-3 and abs(d - d2) < 1e-3):
+                break
+        else:
+            distinct.append((n, p, d))
+    return [(n, p) for (n, p, _d) in distinct]
+
+
+def face_vertex_count(brush: Brush, target: Side) -> int:
+    """Count the corners of `target`'s face on `brush`.
+
+    Enumerates every triple of planes through the face, keeps the points that
+    lie inside the brush, then de-duplicates. A quad returns 4.
+    """
+    planes = _dedup_inward_planes(brush)
+    target_plane = _side_plane(target)
+    if target_plane is None or len(planes) < 4:
+        return 0
+
+    def inside(x):
+        for (n, p) in planes:
+            if (n[0] * (x[0] - p[0]) + n[1] * (x[1] - p[1])
+                    + n[2] * (x[2] - p[2])) < -1e-3:
+                return False
+        return True
+
+    pts = []
+    for i in range(len(planes)):
+        for j in range(i + 1, len(planes)):
+            x = _intersect_three(target_plane[1], target_plane[0],
+                                 planes[i][1], planes[i][0],
+                                 planes[j][1], planes[j][0])
+            if x is None or not inside(x):
+                continue
+            for q in pts:
+                if (abs(q[0] - x[0]) < 1e-3 and abs(q[1] - x[1]) < 1e-3
+                        and abs(q[2] - x[2]) < 1e-3):
+                    break
+            else:
+                pts.append(x)
+    return len(pts)
+
+
+def _brush_aabb(brush: Brush):
+    """AABB of every plane point on the brush."""
+    xs, ys, zs = [], [], []
+    for side in brush.sides:
+        if not side.plane:
+            continue
+        for p in (side.plane.p1, side.plane.p2, side.plane.p3):
+            xs.append(p.x); ys.append(p.y); zs.append(p.z)
+    if not xs:
+        return None
+    return (min(xs), min(ys), min(zs)), (max(xs), max(ys), max(zs))
+
+
+# ---------------------------------------------------------------------------
+# Validation (§11.6 steps 1, 2, 3, 4, 5)
+# ---------------------------------------------------------------------------
+
+def validate(m) -> list:
+    """Validate every displacement in `m`; return CompileError objects.
+
+    Runs at the end of parsing (so errors are reported like syntax errors and
+    affect the exit code) and covers the §11.6 rules that cannot be checked
+    while the block is being read:
+
+      1. the base brush exists and has non-zero volume;
+      2. the base is a world brush, not part of a brush entity;
+      3. an omitted `face` must be unambiguous (exactly one +Z quad);
+      4. the selected face must resolve and be a quadrilateral;
+      5. `power` must be 2, 3 or 4 (4 warns: physics crash risk).
+    """
+    from ast_nodes import CompileError, Brush as _Brush
+    errors = []
+
+    def err(disp, class_name, message, severity="error"):
+        errors.append(CompileError(
+            severity=severity, class_name=class_name, message=message,
+            block_kind="displacement", block_name=disp.name,
+        ))
+
+    # Index world brushes and brush-entity brushes by name.
+    world = {}
+    for b in m.brushes:
+        if b.name:
+            world[b.name] = b
+    in_entity = {}
+    for ent in m.entities:
+        for b in getattr(ent, 'brushes', []) or []:
+            if b.name:
+                in_entity[b.name] = ent
+
+    for disp in m.displacements:
+        # --- power ---------------------------------------------------
+        if disp.power not in (2, 3, 4):
+            err(disp, "displacement_power_invalid",
+                f"power must be 2, 3 or 4, got {disp.power}")
+            continue
+        if disp.power == 4:
+            err(disp, "displacement_power4_physics",
+                "power = 4 displacements (17x17) are prone to physics "
+                "crashes in Source; prefer power = 3 unless you need the "
+                "extra detail", severity="warning")
+
+        # --- base brush ----------------------------------------------
+        if disp.base_brush_name:
+            brush = world.get(disp.base_brush_name)
+            if brush is None:
+                if disp.base_brush_name in in_entity:
+                    ent = in_entity[disp.base_brush_name]
+                    err(disp, "displacement_on_brush_entity",
+                        f"base brush {disp.base_brush_name!r} belongs to "
+                        f"entity {ent.classname!r}; displacements must be on "
+                        "world brushes (mark the brush as func_detail "
+                        "instead of wrapping it in an entity)")
+                else:
+                    err(disp, "displacement_base_missing",
+                        f"base brush {disp.base_brush_name!r} is not defined")
+                continue
+        elif disp.base_inline_sides:
+            brush = _Brush(name=disp.name, sides=disp.base_inline_sides)
+        else:
+            err(disp, "displacement_base_missing",
+                "displacement has no `base`")
+            continue
+
+        # --- non-zero volume ------------------------------------------
+        box = _brush_aabb(brush)
+        if box is None:
+            err(disp, "displacement_base_degenerate",
+                "base brush has no usable planes")
+            continue
+        (minv, maxv) = box
+        extents = [maxv[i] - minv[i] for i in range(3)]
+        if min(extents) < 1e-6:
+            err(disp, "displacement_base_degenerate",
+                f"base brush has zero volume (extents "
+                f"{extents[0]:g} x {extents[1]:g} x {extents[2]:g}); use a "
+                "thin slab whose face is the displacement surface")
+            continue
+
+        # --- face resolution ------------------------------------------
+        if not disp.face_explicit:
+            # Default +z is only allowed when it names exactly one quad.
+            top_quads = [s for s in brush.sides
+                         if s.plane and _is_axis_face(brush, s, (0, 0, 1))
+                         and face_vertex_count(brush, s) == 4]
+            if len(top_quads) != 1:
+                err(disp, "displacement_face_ambiguous",
+                    f"base has {len(top_quads)} +Z quadrilateral faces; add "
+                    "`face = ...` to say which one is the displacement "
+                    "surface")
+                continue
+
+        target = find_displacement_face(brush, disp.face_selector)
+        if target is None:
+            err(disp, "displacement_face_not_found",
+                f"no face of the base matches face = {disp.face_selector!r}")
+            continue
+        n_verts = face_vertex_count(brush, target)
+        if n_verts != 4:
+            err(disp, "displacement_face_not_quad",
+                f"selected face has {n_verts} corners; a displacement "
+                "surface must be a quadrilateral")
+            continue
+
+        # --- grid sizes ------------------------------------------------
+        # Vertex grids are n x n; triangle_tags is (n-1) rows of
+        # 2*(n-1) per-triangle tags, because a quad grid has two triangles
+        # per cell.
+        n = grid_size(disp.power)
+        for label, rows, want_rows, per_row in (
+                ('normals', disp.normals_rows, n, n * 3),
+                ('distances', disp.distances_rows, n, n),
+                ('offsets', disp.offsets_rows, n, n * 3),
+                ('offset_normals', disp.offset_normals_rows, n, n * 3),
+                ('alphas', disp.alphas_rows, n, n),
+                ('triangle_tags', disp.triangle_tags_rows,
+                 n - 1, 2 * (n - 1))):
+            if not rows:
+                continue
+            if len(rows) != want_rows:
+                err(disp, "displacement_grid_size",
+                    f"{label} has {len(rows)} rows; power = {disp.power} "
+                    f"needs {want_rows}", severity="warning")
+                continue
+            bad = [i for i, r in enumerate(rows) if len(r.split()) != per_row]
+            if bad:
+                err(disp, "displacement_grid_size",
+                    f"{label} row {bad[0]} has "
+                    f"{len(rows[bad[0]].split())} values; power = "
+                    f"{disp.power} needs {per_row}", severity="warning")
+
+    return errors
+
+
+def _is_axis_face(brush: Brush, side: Side, direction) -> bool:
+    """True if `side`'s outward normal is (nearly) `direction`."""
+    sp = _side_plane(side)
+    if sp is None:
+        return False
+    # _side_plane returns the inward normal; outward is its negation.
+    nx, ny, nz = -sp[0][0], -sp[0][1], -sp[0][2]
+    return (nx * direction[0] + ny * direction[1] + nz * direction[2]) > 0.99

@@ -4086,7 +4086,15 @@ class MapDSLEmitter:
 
     def _fmt_output(self, output_name: str, conn_str: str) -> str:
         """Format a connection string `target,input,param,delay,times` as
-        MapDSL `OutputName -> target Input(param) after delay fire times`."""
+        MapDSL `OutputName -> target Input(param) after delay fire times`.
+
+        Older decompilers (VMEX-era, and the TF2 maps in
+        `reference vmfs/`) separate the five fields with 0x1B instead of
+        commas. Passing that byte through produced a `.vmdsl` our own lexer
+        rejected on the next compile, so both separators are accepted.
+        """
+        if '\x1b' in conn_str and ',' not in conn_str:
+            conn_str = conn_str.replace('\x1b', ',')
         fields = conn_str.split(",")
         # Pad to 5 fields.
         while len(fields) < 5:

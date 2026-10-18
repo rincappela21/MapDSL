@@ -544,5 +544,374 @@ test("union result covers both inputs",
      and (128, 128, 0, 384, 384, 256) in _union_boxes,
      f"boxes={sorted(_union_boxes)}")
 
+print("\n=== Phase 4.4: displacement (real grids, subdiv, validation) ===")
+
+# A power-2 base: 5x5 vertex grids, 4x8 triangle tags.
+_disp_grid_src = '''
+displacement "t" {
+    base = box((-64 -64 -16) (64 64 0))
+    face = top
+    power = 2
+    subdiv = true
+    flags = 2
+    distances {
+        row0 = 0 0 0 0 0
+        row1 = 0 16 32 16 0
+        row2 = 0 32 64 32 0
+        row3 = 0 16 32 16 0
+        row4 = 0 0 0 0 0
+    }
+    offsets {
+        row0 = 0 0 0  0 0 0  0 0 0  0 0 0  0 0 0
+        row1 = 0 0 0  0 0 0  0 0 0  0 0 0  0 0 0
+        row2 = 0 0 0  0 0 0  0 0 4  0 0 0  0 0 0
+        row3 = 0 0 0  0 0 0  0 0 0  0 0 0  0 0 0
+        row4 = 0 0 0  0 0 0  0 0 0  0 0 0  0 0 0
+    }
+    allowed_verts {
+        "0"
+        "-1 -1 -1 -1 -1 -1 -1 -1 -1 -1"
+    }
+}
+'''
+_disp_ast = parse(_disp_grid_src)
+test("displacement with real grids parses without errors",
+     len(_disp_ast.errors) == 0,
+     f"errors={[e.message for e in _disp_ast.errors]}")
+_disp_d = _disp_ast.displacements[0]
+test("offsets block reaches the AST", len(_disp_d.offsets_rows) == 5,
+     f"{len(_disp_d.offsets_rows)} rows")
+test("allowed_verts block reaches the AST",
+     _disp_d.allowed_verts_rows == ['0', '-1 -1 -1 -1 -1 -1 -1 -1 -1 -1'],
+     f"{_disp_d.allowed_verts_rows!r}")
+
+_disp_vmf = emit_vmf(_disp_ast)
+_dispinfo = _disp_vmf[_disp_vmf.index('dispinfo'):]
+
+def _block_rows(text, block):
+    """Rows of a dispinfo sub-block, in order."""
+    start = text.index(block)
+    depth = 0
+    rows = []
+    for ln in text[start:].splitlines()[1:]:
+        if '{' in ln:
+            depth += 1
+        elif '}' in ln:
+            depth -= 1
+            if depth <= 0:
+                break
+        elif '"row' in ln:
+            rows.append(ln.strip().split('"')[3])
+    return rows
+
+_off = _block_rows(_dispinfo, 'offsets')
+test("user offsets are emitted verbatim",
+     len(_off) == 5 and _off[2].split()[8] == '4', f"row2={_off[2] if _off else None!r}")
+_dist = _block_rows(_dispinfo, 'distances')
+test("user distances are emitted verbatim",
+     len(_dist) == 5 and _dist[2] == '0 32 64 32 0', f"row2={_dist[2] if _dist else None!r}")
+test("allowed_verts entries are emitted verbatim",
+     '"-1 -1 -1 -1 -1 -1 -1 -1 -1 -1"' in _dispinfo,
+     "allowed_verts row missing")
+test("subdiv = true emits \"subdiv\" \"1\"", '"subdiv" "1"' in _dispinfo)
+test("flags = 2 is emitted", '"flags" "2"' in _dispinfo)
+
+# Defaults: an untouched surface keeps Hammer's "allowed_count" "0" and a
+# zero offsets grid rather than synthesised offset data.
+_disp_default = emit_vmf(parse('''
+displacement "d" {
+    base = box((-64 -64 -16) (64 64 0))
+    face = top
+    power = 2
+}
+'''))
+test("default allowed_verts is \"allowed_count\" \"0\"",
+     '"allowed_count" "0"' in _disp_default)
+_default_off = _block_rows(_disp_default[_disp_default.index('dispinfo'):], 'offsets')
+test("default offsets are zero (Hammer behaviour, no double displacement)",
+     _default_off and all(set(r.split()) == {'0'} for r in _default_off),
+     f"{_default_off[:1]!r}")
+
+# --- validation ---------------------------------------------------------
+def _disp_errors(src):
+    return [e for e in parse(src).errors if e.class_name.startswith('displacement')]
+
+_bad = parse('''
+entity "door1" func_door {
+    brush "door_brush" { box((0 0 0) (64 64 128)) }
+}
+displacement "d" {
+    base = ref("door_brush")
+    face = top
+    power = 3
+}
+''')
+test("displacement on a brush entity is an error",
+     any(e.class_name == 'displacement_on_brush_entity' and e.severity == 'error'
+         for e in _bad.errors),
+     f"{[(e.class_name, e.severity) for e in _bad.errors]}")
+
+_degen = _disp_errors('''
+displacement "s" {
+    base = box((-64 -64 0) (64 64 0))
+    face = top
+}
+''')
+test("zero-volume base is rejected",
+     any(e.class_name == 'displacement_base_degenerate' for e in _degen),
+     f"{_degen}")
+
+_power = _disp_errors('''
+displacement "p" {
+    base = box((-64 -64 -16) (64 64 0))
+    face = top
+    power = 5
+}
+''')
+test("power outside 2..4 is rejected",
+     any(e.class_name == 'displacement_power_invalid' for e in _power), f"{_power}")
+
+_power4 = _disp_errors('''
+displacement "p4" {
+    base = box((-64 -64 -16) (64 64 0))
+    face = top
+    power = 4
+}
+''')
+test("power = 4 warns about physics",
+     any(e.class_name == 'displacement_power4_physics' and e.severity == 'warning'
+         for e in _power4), f"{_power4}")
+
+_ambig = _disp_errors('''
+displacement "c" {
+    base = cylinder((0 0 0), 64, 64, 8, "z")
+}
+''')
+test("cylinder base without `face` is ambiguous",
+     any(e.class_name == 'displacement_face_ambiguous' for e in _ambig), f"{_ambig}")
+
+# A triangular prism: the triangle caps are 3-sided, so `face = top`
+# names a face that cannot hold a displacement.
+_notquad = _disp_errors('''
+displacement "t" {
+    base = prism([(0 0) (128 0) (64 96)] 64 "z")
+    face = 1
+}
+''')
+test("non-quad face is rejected",
+     any(e.class_name == 'displacement_face_not_quad' for e in _notquad), f"{_notquad}")
+
+_missing = _disp_errors('''
+displacement "m" {
+    base = ref("nope")
+    face = top
+}
+''')
+test("missing base brush is an error",
+     any(e.class_name == 'displacement_base_missing' for e in _missing), f"{_missing}")
+
+_rows = _disp_errors('''
+displacement "r" {
+    base = box((-64 -64 -16) (64 64 0))
+    face = top
+    power = 3
+    distances {
+        row0 = 0 0 0
+    }
+}
+''')
+test("wrong-sized grid rows warn (not error)",
+     any(e.class_name == 'displacement_grid_size' and e.severity == 'warning'
+         for e in _rows), f"{_rows}")
+
+print("\n=== Phase 4.5: prefab / include (namespaces, ${VAR}, $param arithmetic) ===")
+import os as _os
+import tempfile as _tempfile
+
+# --- $param arithmetic ---------------------------------------------------
+_arith_src = '''
+prefab "p" {
+    params { width = 64, height = 128, steps = 8 }
+    brush "b" { box((-$width / 2 0 0), ($width / 2 16 $height / $steps)) }
+}
+instance "p" at (0 0 0)
+'''
+_arith_ast = parse(_arith_src)
+test("$param arithmetic parses (unary minus, division)",
+     len(_arith_ast.errors) == 0,
+     f"errors={[e.message for e in _arith_ast.errors]}")
+_arith_solids = _parse_vmf(emit_vmf(_arith_ast), is_path=False)
+_ax = [p[0] for s in _arith_solids for side in s.sides
+       for p in (side.p1, side.p2, side.p3)]
+_az = [p[2] for s in _arith_solids for side in s.sides
+       for p in (side.p1, side.p2, side.p3)]
+test("$param arithmetic reaches the emitted geometry",
+     _arith_solids and round(min(_ax)) == -32 and round(max(_ax)) == 32
+     and round(max(_az)) == 16,
+     f"x={min(_ax) if _ax else None}..{max(_ax) if _ax else None}, "
+     f"z_max={max(_az) if _az else None}")
+
+# A string variable as a positional helper argument (`box(min, max, $mat)`) is
+# the most common `$var` usage in the examples — it must stay a string.
+_strvar_src = '''
+let mat = "dev/dev_measurewall01a"
+brush "b" { box((0 0 0), (64 64 64), $mat) }
+'''
+_strvar_ast = parse(_strvar_src)
+_strvar_vmf = emit_vmf(_strvar_ast)
+test("a string $var as a helper argument stays a string",
+     not _strvar_ast.errors and 'dev/dev_measurewall01a' in _strvar_vmf,
+     f"errors={[e.message for e in _strvar_ast.errors]}")
+
+# --- per-instance overrides re-parse the body ---------------------------
+_override_src = '''
+prefab "rail" {
+    params { width = 64, height = 128 }
+    brush "rail" { box((-$width / 2 0 0), ($width / 2 16 $height)) }
+}
+instance "rail" at (0 0 0)
+instance "rail" at (512 0 0) { params { width = 256, height = 64 } }
+'''
+_ov_solids = _parse_vmf(emit_vmf(parse(_override_src)), is_path=False)
+_spans = sorted({(round(min([p[0] for side in s.sides for p in (side.p1, side.p2, side.p3)])),
+                  round(max([p[0] for side in s.sides for p in (side.p1, side.p2, side.p3)])))
+                 for s in _ov_solids})
+test("instance overrides change the clone's geometry, not the whole prefab",
+      _spans == [(-32, 32), (384, 640)], f"spans={_spans}")
+
+# --- scoping: params do not leak (§9.4.4) --------------------------------
+_scope_src = '''
+let height = 64
+prefab "p" {
+    params { height = 128 }
+    brush "in" { box((0 0 0), (16 16 $height)) }
+}
+brush "out" { box((0 0 0), ($height $height $height)) }
+instance "p" at (0 0 0)
+'''
+_scope_ast = parse(_scope_src)
+_scoped_brush = [b for b in _scope_ast.brushes if b.name == 'out'][0]
+_out_max_z = max(s.plane.p3.z for s in _scoped_brush.sides if s.plane)
+_prefab_brush = _scope_ast.prefabs[0].brushes[0]
+_in_max_z = max(s.plane.p3.z for s in _prefab_brush.sides if s.plane)
+test("prefab params shadow globals inside the body only",
+     _in_max_z == 128 and _out_max_z == 64,
+     f"in={_in_max_z}, out={_out_max_z}")
+
+# `let` after a prefab must still reach MapFile.variables (the params restore
+# must not rebind the dict the map aliases).
+_after_src = '''
+let before = 16
+prefab "p" { params { h = 128 } brush "b" { box((0 0 0), (16 16 $h)) } }
+let after = 32
+'''
+_after_ast = parse(_after_src)
+test("variables declared after a prefab are kept",
+     _after_ast.variables.get('after') == 32 and 'h' not in _after_ast.variables,
+     f"{_after_ast.variables}")
+
+# --- includes: namespaces, ${VAR}, collisions, path forms ----------------
+tmpdir = Path(_tempfile.mkdtemp(prefix="mapdsl_incl_"))
+lib = tmpdir / "lib"
+lib.mkdir()
+(lib / "door.mapdsl").write_text(
+    'prefab "doorway" { params { width = 64 } '
+    'brush "frame" { box((-$width / 2 0 0), ($width / 2 16 64)) } }\n',
+    encoding='utf-8')
+(lib / "twin.mapdsl").write_text(
+    'prefab "doorway" { params { width = 32 } '
+    'brush "frame" { box((0 0 0), (32 32 32)) } }\n',
+    encoding='utf-8')
+
+_ns_src = 'include "lib/door.mapdsl" as kit\ninstance "kit.doorway" at (0 0 0)\n'
+_ns_path = tmpdir / "map.vmdsl"
+_ns_path.write_text(_ns_src, encoding='utf-8')
+_ns_ast = parse(_ns_src, source_path=str(_ns_path))
+_ns_solids = _parse_vmf(emit_vmf(_ns_ast), is_path=False)
+_ns_xmax = max([p[0] for s in _ns_solids for side in s.sides
+                for p in (side.p1, side.p2, side.p3)] or [0])
+test("`include ... as ns` namespaces the prefab and `ns.name` instantiates it",
+     len(_ns_solids) == 1 and round(_ns_xmax) == 32,
+     f"solids={len(_ns_solids)} xmax={_ns_xmax}")
+test("namespacing renames the declaration, not just the reference",
+     [pf.name for pf in _ns_ast.prefabs] == ['kit.doorway'],
+     f"{_ns_ast.prefabs}")
+
+_collide_src = ('include "lib/door.mapdsl"\n'
+                'include "lib/twin.mapdsl"\n')
+_collide_ast = parse(_collide_src, source_path=str(tmpdir / "map.vmdsl"))
+test("two un-namespaced includes of the same prefab name collide",
+     any(e.class_name == 'name_collision' for e in _collide_ast.errors),
+     f"{[(e.class_name, e.message) for e in _collide_ast.errors]}")
+
+_os.environ['MAPDSL_TEST_LIB'] = str(lib)
+_env_src = 'include "${MAPDSL_TEST_LIB}/door.mapdsl"\ninstance "doorway" at (0 0 0)\n'
+_env_ast = parse(_env_src, source_path=str(tmpdir / "map.vmdsl"))
+test("${VAR} in an include path is expanded from the environment",
+     len(_env_ast.prefabs) == 1
+     and not [e for e in _env_ast.errors if e.severity != 'info'],
+     f"prefabs={[p.name for p in _env_ast.prefabs]} "
+     f"errors={[e.message for e in _env_ast.errors]}")
+
+_os.environ.pop('MAPDSL_TEST_LIB', None)
+_env_bad = parse(_env_src, source_path=str(tmpdir / "map.vmdsl"))
+test("an unset ${VAR} is one clear include_env_missing error",
+     [e.class_name for e in _env_bad.errors] == ['include_env_missing'],
+     f"{[(e.class_name, e.message) for e in _env_bad.errors]}")
+
+# A leading `/` resolves against the project root (the including file's dir).
+_root_src = 'include "/lib/door.mapdsl"\ninstance "doorway" at (0 0 0)\n'
+_root_ast = parse(_root_src, source_path=str(tmpdir / "map.vmdsl"))
+test("`/path` includes resolve against the project root",
+     len(_root_ast.prefabs) == 1
+     and not [e for e in _root_ast.errors if e.severity != 'info'],
+     f"prefabs={[p.name for p in _root_ast.prefabs]} "
+     f"errors={[e.message for e in _root_ast.errors]}")
+
+# An include path is relative to the INCLUDING file, including nested ones.
+(lib / "nested.mapdsl").write_text('include "door.mapdsl"\n', encoding='utf-8')
+_nested_ast = parse('include "lib/nested.mapdsl"\n',
+                    source_path=str(tmpdir / "map.vmdsl"))
+test("nested includes resolve relative to their own file",
+     len(_nested_ast.prefabs) == 1
+     and not [e for e in _nested_ast.errors if e.severity != 'info'],
+     f"prefabs={[p.name for p in _nested_ast.prefabs]} "
+     f"errors={[e.message for e in _nested_ast.errors]}")
+
+import shutil as _shutil
+_shutil.rmtree(tmpdir, ignore_errors=True)
+
+print("\n=== Real-world decompiler quirks (found in reference VMFs) ===")
+
+# Spec §4.13: `!activator` and friends are bare special targets in an output.
+_special_src = '''
+entity "counter" logic_case {
+    output OnCase03 -> !activator SetFogController(main_fog) fire -1
+    output OnStartTouch -> !self Kill()
+}
+'''
+_special_ast = parse(_special_src)
+_special_vmf = emit_vmf(_special_ast)
+test("`!activator` / `!self` outputs lex and round-trip",
+     not _special_ast.errors and '!activator' in _special_vmf
+     and '!self' in _special_vmf,
+     f"errors={[e.message for e in _special_ast.errors]}")
+
+# Older decompilers separate the five VMF output fields with 0x1B instead of
+# commas; the reverse converter must translate them or it emits a .vmdsl no
+# MapDSL build can read.
+from vmf_to_mapdsl import MapDSLEmitter as _MapDSLEmitter
+_fmt = _MapDSLEmitter.__dict__['_fmt_output']
+_esc = _fmt(None, 'OnCase03', 'storm_relay\x1bTrigger\x1b\x1b0\x1b-1')
+_comma = _fmt(None, 'OnCase03', 'storm_relay,Trigger,,0,-1')
+test("0x1B-separated outputs convert like comma-separated ones",
+     _esc == _comma == 'OnCase03 -> storm_relay Trigger fire -1',
+     f"esc={_esc!r} comma={_comma!r}")
+
+test("stray control bytes outside strings are skipped, not fatal",
+     not [e for e in parse('brush "b" { box((0 0 0) (8 8 8)) }\x0b').errors
+          if e.severity == 'error'],
+     "vertical-tab byte rejected")
+
 print(f"\n\n=== SUMMARY: {passed} passed, {failed} failed ===")
 sys.exit(0 if failed == 0 else 1)

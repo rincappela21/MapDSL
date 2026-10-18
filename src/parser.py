@@ -40,6 +40,11 @@ class Parser:
         self._preset_registry: dict = {}
         # Phase 5 §4.17: include visited-set (for circular include detection)
         self._include_stack: list = []   # list of absolute file paths
+        # §9.4.1 path resolution: the project root (directory of the top-level
+        # file, used for `/`-rooted includes) and the directory of the file
+        # currently being parsed (used for relative includes).
+        self._root_dir: str | None = None
+        self._current_dir: str | None = None
         # Phase 4.1 (ROADMAP.md): optional FGD class database. When present it
         # supplies spawnflag bit values, and classname/keyvalue validation
         # becomes possible.  None = behave exactly as before (hardcoded table).
@@ -388,6 +393,21 @@ class Parser:
                     message=str(e),
                 )
                 self._recover_to_top_level()
+
+        # §11.6: displacement validation needs the whole map (base brushes,
+        # brush entities), so it runs once parsing is finished. Errors land in
+        # the same list as syntax errors, which keeps `compile`/`check` exit
+        # codes honest.
+        if m.displacements:
+            try:
+                import displacement as _disp_mod
+                self.errors.extend(_disp_mod.validate(m))
+            except Exception as e:      # never let validation mask a parse
+                self.record_error(
+                    class_name="displacement_validation_failed",
+                    severity="warning",
+                    message=f"displacement validation crashed: {e}",
+                )
 
         # Copy collected errors to the MapFile.
         m.errors = self.errors
@@ -964,6 +984,9 @@ class Parser:
                     args.append(self._parse_brush_ref_list())
                 else:
                     args.append(self._parse_coord_list())
+            elif t.type == TokenType.IDENT and t.value.startswith('$'):
+                # §4.16.1: `$param` (and `$param * N`) as a positional arg.
+                args.append(self._parse_var_arg())
             elif t.type == TokenType.NUMBER:
                 args.append(float(self.advance().value))
             elif t.type == TokenType.STRING:
@@ -987,6 +1010,12 @@ class Parser:
                         # For angle=(rx ry rz), the lexer produces LPAREN NUMBER ... RPAREN
                         # but we're at NUMBER, so this might be a single-number kwarg
                         kwargs[val] = float(self.advance().value)
+                    elif (self.peek().type == TokenType.IDENT
+                          and self.peek().value.startswith('$')):
+                        kwargs[val] = self._parse_var_arg()
+                    elif (self.peek().type == TokenType.IDENT
+                          and self.peek().value in ('-', '+')):
+                        kwargs[val] = self._parse_scalar_with_arith()
                     elif self.peek().type == TokenType.LPAREN:
                         if val == 'shear':
                             # shear can have 3 or 6 elements — use the tuple parser
@@ -1116,44 +1145,107 @@ class Parser:
         return args, kwargs
 
     def _try_arith(self, base_value) -> float:
-        """Check for arithmetic operators after a $var and compute the result.
+        """Apply any trailing `op operand` pairs to a scalar.
 
-        Handles: $var * N, $var / N, $var + N, $var - N.
-        The operator and number are consumed if present.
+        Handles chains such as `$height / $steps * 2` (§4.16.1 bare form): each
+        operator is consumed together with a NUMBER or `$var` operand, left to
+        right. Stops as soon as the next token is not an operator, so a coord
+        like `($w / 2 0 0)` keeps its component boundaries.
         """
         if not isinstance(base_value, (int, float)):
             return base_value
+        value = float(base_value)
+        while True:
+            t = self.peek()
+            if t.type != TokenType.IDENT or t.value not in ('*', '/', '+', '-'):
+                return value
+            nxt = self.peek(1)
+            if nxt.type == TokenType.NUMBER:
+                self.advance()          # operator
+                self.advance()          # operand
+                n = float(nxt.value)
+            elif nxt.type == TokenType.IDENT and nxt.value.startswith('$'):
+                self.advance()          # operator
+                self.advance()          # operand
+                ov = self._resolve_var_ref(nxt.value)
+                if not isinstance(ov, (int, float)):
+                    return value
+                n = float(ov)
+            else:
+                return value
+            if t.value == '*':
+                value *= n
+            elif t.value == '/':
+                if n != 0:
+                    value /= n
+            elif t.value == '+':
+                value += n
+            else:
+                value -= n
+
+    def _parse_var_arg(self):
+        """A `$var` used as a helper argument.
+
+        Numeric variables go through `_parse_scalar_with_arith` (so `$w / 2`
+        works); string variables — the common `box(min, max, $mat)` form — are
+        passed through as-is; anything else is returned unchanged.
+        """
         t = self.peek()
-        if t.type != TokenType.IDENT or t.value not in ('*', '/', '+', '-'):
-            return base_value
-        op = self.advance().value
-        num_tok = self.peek()
-        if num_tok.type == TokenType.NUMBER:
+        val = self._resolve_var_ref(t.value)
+        if val is None:
             self.advance()
-            n = float(num_tok.value)
-            if op == '*':
-                return base_value * n
-            elif op == '/':
-                return base_value / n if n != 0 else base_value
-            elif op == '+':
-                return base_value + n
-            elif op == '-':
-                return base_value - n
-        elif num_tok.type == TokenType.IDENT and num_tok.value.startswith('$'):
-            # $var * $other_var
+            self.record_error(
+                class_name="undefined_variable",
+                message=f"variable {t.value!r} is not defined — "
+                        "declare it with `let` before using it",
+            )
+            return t.value
+        if isinstance(val, str):
             self.advance()
-            other_val = self.variables.get(num_tok.value[1:], 0)
-            if isinstance(other_val, (int, float)):
-                n = float(other_val)
-                if op == '*':
-                    return base_value * n
-                elif op == '/':
-                    return base_value / n if n != 0 else base_value
-                elif op == '+':
-                    return base_value + n
-                elif op == '-':
-                    return base_value - n
-        return base_value
+            return val
+        if isinstance(val, (int, float)):
+            return self._parse_scalar_with_arith()
+        self.advance()
+        return val
+
+    def _parse_scalar_with_arith(self) -> float:
+        """Parse one numeric component: `[-]NUMBER`, `[-]$var`, plus arithmetic.
+
+        Covers the spec's `-$width / 2` form as well as `$height / $steps`.
+        Returns 0.0 (after recording a diagnostic) for undefined or
+        non-numeric variables so parsing can continue.
+        """
+        sign = 1.0
+        if (self.peek().type == TokenType.IDENT
+                and self.peek().value in ('+', '-')):
+            if self.peek().value == '-':
+                sign = -1.0
+            self.advance()
+        t = self.peek()
+        if t.type == TokenType.NUMBER:
+            # No `_try_arith` here: `(-8 -4 0)` must stay two components, not
+            # become `-8 - 4`. Arithmetic only follows `$var` (§4.16.1).
+            self.advance()
+            return sign * float(t.value)
+        if t.type == TokenType.IDENT and t.value.startswith('$'):
+            self.advance()
+            val = self._resolve_var_ref(t.value)
+            if val is None:
+                self.record_error(
+                    class_name="undefined_variable",
+                    message=f"variable {t.value!r} is not defined — "
+                            "declare it with `let` before using it",
+                )
+                return 0.0
+            if not isinstance(val, (int, float)):
+                self.record_error(
+                    class_name="variable_not_numeric",
+                    message=f"variable {t.value!r} = {val!r} cannot be used "
+                            "as a coordinate component",
+                )
+                return 0.0
+            return sign * self._try_arith(float(val))
+        return 0.0
 
     def _parse_coord_with_arith(self) -> 'Coord':
         """Parse a coord that may contain $var arithmetic: ($w / 2 0 0).
@@ -1169,32 +1261,10 @@ class Parser:
             if t.type == TokenType.NUMBER:
                 parts.append(float(self.advance().value))
             elif t.type == TokenType.IDENT and t.value.startswith('$'):
-                self.advance()
-                # BUG-FE-019: report undefined $var instead of silently
-                # defaulting to 0.
-                var_val = self._resolve_var_ref(t.value)
-                if var_val is None:
-                    self.record_error(
-                        class_name="undefined_variable",
-                        message=f"variable {t.value!r} is not defined — "
-                                "declare it with `let` before using it",
-                    )
-                    val = 0.0
-                elif isinstance(var_val, (int, float)):
-                    val = float(var_val)
-                else:
-                    self.record_error(
-                        class_name="variable_not_numeric",
-                        message=f"variable {t.value!r} = {var_val!r} cannot be used as a coordinate component",
-                    )
-                    val = 0.0
-                # Check for arithmetic
-                val = self._try_arith(val)
-                parts.append(val)
+                parts.append(self._parse_scalar_with_arith())
             elif t.type == TokenType.IDENT and t.value in ('+', '-'):
-                sign = self.advance().value
-                num = self.expect(TokenType.NUMBER)
-                parts.append(float(sign + num.value))
+                # `-8` or `-$width / 2` — a signed component.
+                parts.append(self._parse_scalar_with_arith())
             else:
                 break
         while len(parts) < 3:
@@ -1216,29 +1286,9 @@ class Parser:
             if t.type == TokenType.NUMBER:
                 parts.append(float(self.advance().value))
             elif t.type == TokenType.IDENT and t.value.startswith('$'):
-                self.advance()
-                var_val = self._resolve_var_ref(t.value)
-                if var_val is None:
-                    self.record_error(
-                        class_name="undefined_variable",
-                        message=f"variable {t.value!r} is not defined — "
-                                "declare it with `let` before using it",
-                    )
-                    val = 0.0
-                elif isinstance(var_val, (int, float)):
-                    val = float(var_val)
-                else:
-                    self.record_error(
-                        class_name="variable_not_numeric",
-                        message=f"variable {t.value!r} = {var_val!r} cannot be used as a coordinate component",
-                    )
-                    val = 0.0
-                val = self._try_arith(val)
-                parts.append(val)
+                parts.append(self._parse_scalar_with_arith())
             elif t.type == TokenType.IDENT and t.value in ('+', '-'):
-                sign = self.advance().value
-                num = self.expect(TokenType.NUMBER)
-                parts.append(float(sign + num.value))
+                parts.append(self._parse_scalar_with_arith())
             else:
                 break
         self.expect(TokenType.RPAREN)
@@ -2982,8 +3032,11 @@ class Parser:
                 disp.paints.append(paint)
                 continue
 
-            # Sub-blocks: normals { ... }, distances { ... }, alphas { ... }, triangle_tags { ... }
-            if t.type == TokenType.IDENT and t.value in ('normals', 'distances', 'alphas', 'triangle_tags'):
+            # Sub-blocks: normals { ... }, distances { ... }, alphas { ... },
+            # triangle_tags { ... }, offsets { ... }, offset_normals { ... }
+            if t.type == TokenType.IDENT and t.value in (
+                    'normals', 'distances', 'alphas', 'triangle_tags',
+                    'offsets', 'offset_normals'):
                 block_name = self.advance().value
                 rows = self._parse_row_block()
                 if block_name == 'normals':
@@ -2994,6 +3047,18 @@ class Parser:
                     disp.alphas_rows = rows
                 elif block_name == 'triangle_tags':
                     disp.triangle_tags_rows = rows
+                elif block_name == 'offsets':
+                    disp.offsets_rows = rows
+                elif block_name == 'offset_normals':
+                    disp.offset_normals_rows = rows
+                continue
+
+            # allowed_verts { "10" "-1 -1 -1 ..." } — count followed by flags.
+            # Kept verbatim: Source's encoding is a per-surface list of up to
+            # 10 allowed vertices, not a per-vertex grid.
+            if t.type == TokenType.IDENT and t.value == 'allowed_verts':
+                self.advance()
+                disp.allowed_verts_rows = self._parse_allowed_verts_block()
                 continue
 
             # All other attributes are key = value
@@ -3016,6 +3081,7 @@ class Parser:
                 elif key == 'face':
                     val = self.parse_value()
                     disp.face_selector = val
+                    disp.face_explicit = True
                 elif key == 'power':
                     val = self.parse_value()
                     disp.power = int(float(val))
@@ -3109,13 +3175,50 @@ class Parser:
             if t.type == TokenType.IDENT and t.value.startswith('row'):
                 self.advance()
                 self.expect(TokenType.EQUALS)
-                # Read the rest of the line as a value (numbers separated by spaces).
-                val = self.parse_value()
-                rows.append(val)
+                # A row is a run of space-separated numbers. Read the whole
+                # run rather than one value so `row0 = 0 0 1 0 0 1` is a row
+                # and not a single 2-tuple.
+                num_parts = []
+                while self.peek().type in (TokenType.NUMBER, TokenType.STRING):
+                    num_parts.append(self.advance().value)
+                if not num_parts:
+                    self.error(f"expected numbers after {t.value} =", self.peek())
+                    continue
+                rows.append(' '.join(num_parts))
+            elif t.type == TokenType.COMMA:
+                self.advance()
             else:
                 self.error("expected 'rowN' in row block", t)
+                self.advance()   # avoid an infinite loop on junk
         self.expect(TokenType.RBRACE)
         return rows
+
+    def _parse_allowed_verts_block(self) -> list[str]:
+        """Parse `{ "10" "-1 -1 ..." }` — verbatim string entries.
+
+        Returns a list of the quoted values, in order (count first).
+        """
+        self.expect(TokenType.LBRACE)
+        entries = []
+        while self.peek().type != TokenType.RBRACE:
+            t = self.peek()
+            if t.type == TokenType.STRING:
+                self.advance()
+                entries.append(t.value)
+            elif t.type in (TokenType.NUMBER,):
+                entries.append(self.advance().value)
+            elif t.type == TokenType.IDENT and self.peek(1).type == TokenType.EQUALS:
+                # Tolerate `rowN = ...` spelling for symmetry with the other
+                # grids — Source uses positional strings, but accepting both
+                # costs nothing.
+                self.advance()
+                self.expect(TokenType.EQUALS)
+                entries.append(self.parse_value())
+            else:
+                self.error("expected quoted entry in allowed_verts", t)
+                self.advance()
+        self.expect(TokenType.RBRACE)
+        return entries
 
     # ─── Prefab/include system (§4.17) ────────────────────────────
 
@@ -3126,19 +3229,60 @@ class Parser:
         into the current MapFile.
         """
         import os
-        import sys
+        import re
+        from pathlib import Path
         self.expect(TokenType.IDENT, 'include')
         path = self.expect(TokenType.STRING).value
 
-        # Optional "as <namespace>" — MVP: ignored (no namespacing yet).
+        # Optional `as <namespace>` (§9.4.2).
         namespace = None
         if self.peek().type == TokenType.IDENT and self.peek().value == 'as':
             self.advance()
             namespace = self.expect(TokenType.IDENT).value
+            if not re.match(r'^[A-Za-z_][A-Za-z0-9_]*$', namespace):
+                self.record_error(
+                    class_name="invalid_namespace",
+                    message=f"include namespace {namespace!r} is not a valid "
+                            "identifier",
+                )
+                namespace = None
 
-        # Resolve the path relative to the current file's directory.
-        # For now, we just try the path as-is (relative to CWD).
-        # If the file doesn't exist, record an error.
+        # §9.4.1 path forms:
+        #   "prefabs/x.mapdsl"       relative to the including file
+        #   "/prefabs/x.mapdsl"      relative to the project root
+        #   "${LIB}/x.mapdsl"        environment variable expansion
+        env_ok = True
+
+        def _expand_env(text: str, where: str) -> str:
+            nonlocal env_ok
+
+            def repl(mo):
+                nonlocal env_ok
+                var = mo.group(1)
+                if var not in os.environ:
+                    env_ok = False
+                    self.record_error(
+                        class_name="include_env_missing",
+                        message=f"{where}: environment variable ${{{var}}} is "
+                                "not set",
+                    )
+                    return ""
+                return os.environ[var]
+            return re.sub(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}', repl, text)
+
+        path = _expand_env(path, 'include')
+        if not env_ok:
+            # The path cannot resolve without the variable — a second
+            # "file not found" for the mangled path helps nobody.
+            return
+
+        if path.startswith('/'):
+            base = self._root_dir or os.getcwd()
+            path = os.path.join(base, path.lstrip('/'))
+        elif not os.path.isabs(path):
+            base = self._current_dir or os.getcwd()
+            path = os.path.join(base, path)
+
         if not os.path.exists(path):
             self.record_error(
                 class_name="include_not_found",
@@ -3176,8 +3320,28 @@ class Parser:
         sub_parser._brush_registry = self._brush_registry
         sub_parser._prefab_registry = self._prefab_registry
         sub_parser._include_stack = self._include_stack
+        # Nested includes resolve against THIS file's directory; a leading
+        # `/` keeps resolving against the top-level project root.
+        sub_parser._root_dir = self._root_dir
+        sub_parser._current_dir = os.path.dirname(abs_path)
+        sub_parser.fgd = self.fgd
         sub_ast = sub_parser.parse()
         self._include_stack.pop()
+
+        # §9.4.2: `as <ns>` prefixes every declaration with `<ns>.`.
+        if namespace:
+            self._apply_namespace(sub_ast, namespace)
+        else:
+            # Un-namespaced merges share one namespace: two prefabs with the
+            # same name would silently shadow each other.
+            existing = {pf.name for pf in m.prefabs}
+            for pf in sub_ast.prefabs:
+                if pf.name in existing:
+                    self.record_error(
+                        class_name="name_collision",
+                        message=f"include: prefab {pf.name!r} is already "
+                                "defined — use `as <namespace>` to keep both",
+                    )
 
         # Merge errors from the sub-parser.
         self.errors.extend(sub_parser.errors)
@@ -3214,6 +3378,45 @@ class Parser:
                     f'{len(sub_ast.entities)} entities)',
         )
 
+    def _apply_namespace(self, sub_ast, namespace: str) -> None:
+        """Prefix every declaration in `sub_ast` with `<namespace>.`.
+
+        Brushes are renamed in the shared registry, brush entities keep their
+        classname but get a namespaced targetname, and prefabs are renamed and
+        re-registered. `instance` statements inside the included file keep
+        working: references to prefabs *defined in that same file* are
+        rewritten to the namespaced name.
+        """
+        prefix = f"{namespace}."
+
+        def rename_brush(brush) -> None:
+            if not brush.name:
+                return
+            old = brush.name
+            if self._brush_registry.get(old) is brush:
+                del self._brush_registry[old]
+            brush.name = prefix + old
+            self._brush_registry[brush.name] = brush
+
+        for brush in sub_ast.brushes:
+            rename_brush(brush)
+
+        for ent in sub_ast.entities:
+            if ent.name:
+                ent.name = prefix + ent.name
+            for brush in ent.brushes:
+                rename_brush(brush)
+
+        local_prefabs = {pf.name for pf in sub_ast.prefabs}
+        for pf in sub_ast.prefabs:
+            self._prefab_registry.pop(pf.name, None)
+            pf.name = prefix + pf.name
+            self._prefab_registry[pf.name] = pf
+
+        for inst in sub_ast.instances:
+            if inst.prefab_name in local_prefabs:
+                inst.prefab_name = prefix + inst.prefab_name
+
     def _parse_prefab(self) -> 'Prefab':
         """Parse `prefab "name" { params { ... } brush ... entity ... }`.
 
@@ -3226,6 +3429,16 @@ class Parser:
         self.expect(TokenType.LBRACE)
 
         pf = Prefab(name=name)
+        body_start = self.pos   # first token inside the braces
+        # `params { ... }` is prefab metadata, not body: the body tokens kept
+        # for per-instance re-parsing must start after it.
+        seen_body_item = False
+        body_start_after_params = None
+
+        # §9.4.4: params are scoped to the prefab body. Save the outer scope
+        # and restore it once the body has been parsed, so `params { height
+        # = 128 }` does not leak into the including file's variables.
+        saved_variables = dict(self.variables)
 
         # Parse the body — same dispatch as top-level, but stored on the prefab.
         while self.peek().type != TokenType.RBRACE:
@@ -3256,12 +3469,15 @@ class Parser:
                         self.error(f"expected param name in prefab params, got {self.peek().type} '{self.peek().value}'")
                         self.advance()
                 self.expect(TokenType.RBRACE)
+                if not seen_body_item and body_start_after_params is None:
+                    body_start_after_params = self.pos
                 continue
 
             # Parse body items (brush, entity, etc.) using the same
             # top-level dispatch logic. For MVP, we just parse them
             # and store on the prefab.
             if t.type == TokenType.IDENT and t.value == 'brush':
+                seen_body_item = True
                 brush = self.parse_brush()
                 pf.brushes.append(brush)
                 if brush.name:
@@ -3269,6 +3485,7 @@ class Parser:
                 continue
 
             if t.type == TokenType.IDENT and t.value == 'entity':
+                seen_body_item = True
                 ent = self.parse_entity()
                 pf.entities.append(ent)
                 continue
@@ -3280,7 +3497,22 @@ class Parser:
             )
             self.advance()
 
+        body_end = self.pos     # the closing brace index
+        if body_start_after_params is not None:
+            body_start = body_start_after_params
+        # The slice needs its own EOF terminator: Parser.peek() falls back to
+        # the last token, so a body ending in `}` would make the re-parsing
+        # instance expansion loop on the brace forever.
+        brace = self.tokens[body_end] if body_end < len(self.tokens) else None
+        pf.body_tokens = self.tokens[body_start:body_end] + [
+            Token(TokenType.EOF, '', brace.line if brace else 0,
+                  brace.col if brace else 0)
+        ]
         self.expect(TokenType.RBRACE)
+        # Restore in place: `MapFile.variables` aliases this dict, so rebinding
+        # it would drop every `let` declared after the prefab.
+        self.variables.clear()
+        self.variables.update(saved_variables)
         return pf
 
     def _parse_instance(self) -> 'Instance | None':
@@ -3326,15 +3558,23 @@ class Parser:
                          param_overrides=param_overrides)
 
 
-def parse(source: str, fgd=None) -> MapFile:
+def parse(source: str, fgd=None, source_path: str | None = None) -> MapFile:
     """Parse MapDSL source code into an AST.
 
     `fgd` is an optional `fgd.FGD` (see `fgd.load_fgd`).  When given, it
     supplies spawnflag bit values for the entity's own class and enables
     classname / keyvalue validation as warnings.  Without it the compiler
     behaves exactly as before.
+
+    `source_path` is the file the source came from. Include paths resolve
+    relative to it, and its directory becomes the project root for
+    `/`-rooted includes (§9.4.1).
     """
+    import os
     tokens = lex(source)
     parser = Parser(tokens)
     parser.fgd = fgd
+    if source_path:
+        parser._current_dir = os.path.dirname(os.path.abspath(source_path))
+        parser._root_dir = parser._current_dir
     return parser.parse()

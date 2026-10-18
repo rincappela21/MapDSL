@@ -29,10 +29,22 @@ operation — `A = (0 0 0)-(128 128 128)`, `B = (64 64 0)-(192 192 128)`.*
   `ConvexHull`), not Sutherland-Hodgman 3D clipping.
 
 ### Displacement Features (§4.11)
-- `offsets` and `offset_normals` sub-blocks are auto-generated as zeros
-- `allowed_verts` is auto-generated (all allowed)
-- Displacement-on-brush-entity not rejected (spec requires error)
-- `subdiv = true` not fully implemented (emits flag but no subdivision)
+- `normals`, `distances`, `offsets`, `offset_normals`, `alphas`,
+  `triangle_tags` and `allowed_verts` may be written per-vertex in the
+  `.vmdsl` and are emitted verbatim; omitted grids are auto-generated
+- `offsets` default to zero even when `distances` is set (design doc §11.6
+  step 10 says to derive them from `normals × distances`, but Hammer leaves
+  them zero and the engine *adds* both grids — deriving them would displace
+  the surface twice). `offset_normals` default to the face normal.
+- `allowed_verts` defaults to `"allowed_count" "0"` (Hammer's "no
+  restriction" encoding)
+- Displacement-on-brush-entity is rejected (`displacement_on_brush_entity`),
+  as are zero-volume bases, unresolved/non-quad faces, ambiguous default `+Z`
+  faces, and `power` outside 2–4
+- `subdiv = true` emits the flag but does not change the emitted grid —
+  Source performs the subdivision at compile time
+- The reverse converter still writes displacement grids as comments, so a
+  VMF→MapDSL round-trip loses per-vertex height data
 
 ### Face-Reference System (§14)
 - Helper-aliases (`stairs1.treads`, `carved_room.cut`, `hollow.inner`, etc.)
@@ -47,12 +59,24 @@ operation — `A = (0 0 0)-(128 128 128)`, `B = (64 64 0)-(192 192 128)`.*
   clamp to the face plane)
 
 ### Prefab/Include (§4.17)
-- Namespaced includes (`include "..." as ns`) — parsed but `as` is ignored
-- `${VAR}` env-variable expansion in include paths
-- `$param` arithmetic in prefab bodies (e.g. `$height / 8` inside brush
-  helper calls) — variables work for `let`-style usage but not for inline
-  arithmetic in helper arguments
+- Include paths resolve against the including file; `/`-rooted paths against the
+  project root, and `${VAR}` expands from the environment
+  (`include_env_missing` when unset)
+- `include "..." as ns` prefixes every declaration with `ns.` (brushes,
+  brush-entity names, prefabs, and `instance` statements that refer to prefabs
+  from the same file). Two un-namespaced includes that define the same prefab
+  raise `name_collision`
+- `$param` arithmetic in prefab bodies: `- $width / 2`, `$height / $steps`,
+  `$w * 2 + 4` and bare `$param` helper arguments all resolve before the
+  helper runs
+- Prefab params are scoped to the body — they no longer leak into the
+  including file's variables
 - Prefab `output` connections inside prefab bodies not supported
+- Prefab bodies support `brush` and `entity` only; `scatter`, `displacement`,
+  `visgroup` and nested `prefab` blocks inside a prefab are rejected with
+  `prefab_unsupported_item`
+- `param_type_mismatch` (§9.4.3) is not enforced: an override is coerced where
+  the body uses it, so `height = "256"` warns only when the arithmetic fails
 
 ### Entity System (§7)
 - FGD parsing covers entity metadata only (classes, `base(...)`, keyvalues,
@@ -90,6 +114,18 @@ operation — `A = (0 0 0)-(128 128 128)`, `B = (64 64 0)-(192 192 128)`.*
   reached first and does not model a sheared circular cross-section) and sheared
   boxes (the exact parallelepiped factorisation returns a valid but non-canonical
   rotation+shear pair instead of the intended pure shear).
+
+#### Decompiler quirks (found on real TF2 maps)
+- Outputs written with `0x1B` field separators (VMEX-era decompilers) are
+  translated to the comma form instead of being copied verbatim into the
+  `.vmdsl`, and stray control bytes outside strings are skipped by the lexer
+- `!activator` / `!caller` / `!self` / `!player` / `!world` lex as single
+  identifiers and are not reported as dangling output targets (§4.13)
+- Solids the reverse converter cannot recognise (`raw` brush fallback) lose
+  their `dispinfo`: on `arena_byre_d.vmf` 116 of 277 displacements survive the
+  round-trip. The displacement blocks that are emitted re-compile cleanly
+- On `koth_winter_ridge_d.vmf` the round-trip now completes with two
+  `displacement_power4_physics` warnings and no errors
 
 ### Brush Helpers
 - `polyhedron` works but uses scipy.spatial.ConvexHull (requires scipy)

@@ -1,0 +1,7 @@
+// Prefab library fixture for Phase 4.5 (included with a namespace).
+prefab "staircase" {
+  params { height = 128, width = 64, steps = 8 }
+  brush "rail_left"  { box((-$width / 2 -8 0), (-$width / 2 + 8 0 $height)) }
+  brush "rail_right" { box(( $width / 2 -8 0), ( $width / 2 + 8 0 $height)) }
+  entity "stair_light" light { origin = (0 0 $height) }
+}

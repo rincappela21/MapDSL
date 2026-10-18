@@ -1,0 +1,5 @@
+// Namespaced prefab that must not collide with any other file's prefabs.
+prefab "doorway" {
+  params { width = 64, height = 128 }
+  brush "frame" { box((-$width / 2 0 0), ($width / 2 16 $height)) }
+}

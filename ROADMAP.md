@@ -14,7 +14,7 @@ criterion so "done" is never a judgement call.
 
 | Check | Result | Command |
 |---|---|---|
-| Regression harness | **83 passed, 0 failed** (47 baseline, +6 Phase 1, +5 union, +13 FGD, +12 texture) | `python src/verify_fixes.py` |
+| Regression harness | **112 passed, 0 failed** (47 baseline, +6 Phase 1, +5 union, +13 FGD, +12 texture, +18 displacement, +11 prefab/include) | `python src/verify_fixes.py` |
 | Round-trip matrix | **88 / 88 (100%)** — was 38/88 (43%) before Phase 1, 87/88 after it | `python tests/run_tests.py` |
 | Helper coverage on `tests/out/vmf` | **71.1%** with the guard, 95.6% without (was 29.5% after Phase 1) | `python tests/measure_recognition_fidelity.py tests/out/vmf` |
 | Fuzz round-trip | **1000 / 1000**, 58 s, 80.5% avg helper coverage | `python tests/fuzz_roundtrip.py --iters 1000` |
@@ -195,9 +195,10 @@ Each item ships with a fixture in `tests/` and an entry deleted from
      fixture outside the round-trip harness, so the fix is low-risk.
 3. **Texture system** — `align = world|face`, `scale = N`, `lock = true`.
 4. **Displacement** — `subdiv`, real `offsets`/`offset_normals`/`allowed_verts`,
-   and reject displacement-on-brush-entity (spec requires an error).
+   and reject displacement-on-brush-entity (spec requires an error). **Landed**,
+   see §4.4 below.
 5. **Prefab/include** — namespaced `include … as ns`, `${VAR}` expansion,
-   `$param` arithmetic inside helper arguments.
+   `$param` arithmetic inside helper arguments. **Landed**, see §4.5 below.
 
 ---
 
@@ -368,15 +369,15 @@ the sheared cylinder path another 11.
 
 ---
 
-## Landed — Phase 4 (in progress)
+## Landed — Phase 4
 
 | Item | Status | Evidence |
 |---|---|---|
 | **4.1 FGD parsing** | **Done** | `src/fgd.py`, `--fgd` on compile/check/reverse |
 | **4.2 `union`** | **Done** | `union_brushes` returns detached copies; 5 new checks |
 | 4.3 Textures (`align`, `scale`, `lock`) | **Done** | `align = world/face/fit`, `scale = N`, texture-locked transforms |
-| 4.4 Displacement (`subdiv`, offsets, brush-entity error) | Not started | — |
-| 4.5 Prefab/include (`as ns`, `${VAR}`, `$param` arithmetic) | Not started | — |
+| **4.4 Displacement** | **Done** | real `offsets`/`offset_normals`/`allowed_verts` grids, `flags`, §11.6 validation |
+| **4.5 Prefab/include** | **Done** | `as ns`, `${VAR}`/`/` paths, `$param` arithmetic, per-instance re-parse |
 
 ### 4.1 FGD parsing
 `src/fgd.py` parses the metadata-carrying subset of the FGD grammar: class
@@ -426,6 +427,70 @@ that; the test suite pins the explicit values.
 using the default projection have no stored tuple to carry. Documented in
 LIMITATIONS rather than silently half-implemented.
 
+### 4.5 Prefab / include
+
+* `include`, and its `as <ns>` form, were placeholders: `as` was parsed and
+  thrown away, paths resolved only against the *current working directory*, and
+  no two prefab libraries could coexist. The include path is now resolved
+  against the including file, a leading `/` resolves against the project root,
+  and `${VAR}` expands from the environment (`include_env_missing` when unset),
+  with nested includes resolving against their own file. `as ns` prefixes
+  brushes, brush-entity targetnames, prefabs and same-file `instance`
+  references with `ns.`; un-namespaced duplicate prefab names now report
+  `name_collision` instead of silently shadowing.
+* `$param` arithmetic is what made parameters useless in practice: `-$width / 2`
+  and `$height / $steps` failed to parse, so prefab bodies could only use bare
+  `$param` where a plain number was expected. `_try_arith` now folds a whole
+  operator chain (not one op), `_parse_scalar_with_arith` handles the unary
+  form, and bare `$param` works as a positional or `kwarg =` argument.
+* Params no longer leak: `params { height = 128 }` used to write `height` into
+  the file-wide variable table, so it silently retargeted every later `$height`
+  in the map. The prefab body now parses against a saved/restored scope
+  (§9.4.4).
+* Instance expansion was the last MVP stub: it cloned the default-param brushes
+  and scaled Z by `height / default_height`. Each instance now keeps the
+  prefab's *tokens* and re-parses the body with the merged params bound, so
+  overrides shape the geometry where the body uses them — and one instance's
+  override cannot affect another's.
+
+### 4.4 Displacement
+
+* `offsets`, `offset_normals` and `allowed_verts` were the three dispinfo
+  sub-blocks the parser could not read: `offsets { ... }` fell through to the
+  "unknown attribute" recovery path, and `allowed_verts` (which is a count plus
+  flag strings, not `rowN = ...`) had no grammar at all. All three are now
+  parsed into the AST and emitted verbatim, alongside the existing
+  `normals`/`distances`/`alphas`/`triangle_tags` grids.
+* `subdiv` and `flags` are no longer dropped: `subdiv` was already emitted,
+  `flags` (2 = no physics, 4 = no hull, 8 = no ray) is emitted when non-zero —
+  matching Hammer, which omits the key at 0.
+* Oversized/undersized grids now warn (`displacement_grid_size`) instead of
+  emitting a malformed `dispinfo`. Vertex grids are `n × n`; `triangle_tags`
+  is `(n−1)` rows of `2(n−1)` tags, because each quad cell holds two triangles.
+* `src/displacement.py` gained a `validate(map)` pass, run at the end of
+  parsing so it shares the syntax-error list (and therefore the exit code).
+  It covers §11.6: missing base (`displacement_base_missing`), base on a brush
+  entity (`displacement_on_brush_entity`), zero-volume base
+  (`displacement_base_degenerate`), ambiguous default `+Z`
+  (`displacement_face_ambiguous`), unresolvable selector
+  (`displacement_face_not_found`), non-quad face
+  (`displacement_face_not_quad`), `power ∉ {2,3,4}`
+  (`displacement_power_invalid`) and `power = 4`
+  (`displacement_power4_physics`, a warning — 17×17 grids are a known physics
+  crasher).
+* Face classification needed a real geometry helper: `face_vertex_count`
+  enumerates plane triples through the face and keeps points inside the solid.
+  Helper brushes (prism/wedge) list each quad face twice, once per triangle and
+  not always with consistent winding, so containment is decided against the
+  brush centroid and coplanar planes are de-duplicated first.
+
+**Deliberate deviation from §11.6 step 10:** the spec says to synthesise
+`offsets` from `normals × distances` when omitted. Hammer-authored VMFs (e.g.
+`project_frostpoint/project_frostpoint.vmf`) keep `offsets` at zero while
+`distances` is non-zero, because the engine *adds* the two grids. Deriving them
+would displace every surface twice, so omissions stay at zero; `offset_normals`
+still defaults from the face normal (§11.6 step 11).
+
 ### 4.2 `union`
 `union_brushes` returned its own inputs as its result. The parser marks a CSG
 helper's `ref()` arguments `_csg_consumed` *after* the helper returns, so
@@ -434,6 +499,53 @@ zero solids, silently. It now returns detached copies (own `helper_params`
 dict), so the flag lands only on the originals. `verify_fixes` asserts the
 emitted VMF contains both boxes, that their AABBs are correct, and that
 `subtract`/`intersect` still consume their inputs.
+
+---
+
+## Real-world validation (Phase 4 checks against reference VMFs)
+
+The decompiled maps in `reference vmfs/` are the acceptance test that the
+fixtures cannot be: junk bytes, VMEX-era encodings and terrain that no test
+map models. Two maps were run end-to-end
+(`vmf_to_mapdsl` → `compile`) with the Phase 4 build:
+
+| Map | Input | Converted | Re-compile |
+|---|---|---|---|
+| `arena_byre_d.vmf` | 4.6 MB, 277 displacements | 2.8 MB `.vmdsl`, 116 `displacement` blocks | **EXIT 0**, no diagnostics |
+| `koth_winter_ridge_d.vmf` | 3.9 MB, 180 displacements | 2.4 MB `.vmdsl` | **EXIT 0**, 2 × `displacement_power4_physics` |
+
+`arena_byre_d` round-trip counts: solids 2313 → 2314, sides 14005 → 14213,
+entities 2753 → 1266 (the entity gap is the pre-existing recognition coverage,
+not a Phase 4 regression).
+
+Three defects that only a real map could expose — all found, fixed and pinned
+by `verify_fixes`:
+
+1. **`0x1B` output separators.** VMEX-era decompilers write
+   `"OnCase03" "storm_relay\x1bTrigger\x1b\x1b0\x1b-1"`. The reverse converter
+   copied the byte through, so the `.vmdsl` it produced could not be re-lexed
+   (`unexpected character: '\x1b'`). `_fmt_output` now accepts either separator,
+   and the lexer skips stray control bytes instead of rejecting the file.
+2. **`!activator` was unlexable.** Spec §4.13 says special targets pass through
+   verbatim, but `!` had no lexer rule, so any map using `!activator` produced an
+   unreadable `.vmdsl`. Identifiers may now start with `!`.
+3. **Special targets were "dangling".** `validate_outputs` warned about
+   `!activator` / `!self`, which are runtime targets, not entities. They are now
+   recognised; anything else starting with `!` gets
+   `unknown_special_target`.
+
+The new §11.6 errors were checked against real content before shipping: on five
+TF2 maps (`arena_byre`, `koth_winter_ridge`, `arena_nucleus`, `mvm_coaltown`,
+`zi_blazehattan`, 1410 displacements total) **every** displacement sits on a
+world brush and none has a degenerate base, so `displacement_on_brush_entity`
+and `displacement_base_degenerate` do not reject real maps.
+
+**Open finding (not fixed): displacements on unrecognised solids are dropped.**
+All 277 `dispinfo` blocks in `arena_byre_d` sit on 6-sided solids and there is
+no degenerate base among them, yet only 116 reach the `.vmdsl`: the other 161
+brushes fall into the `raw` side-block fallback, which has no way to express
+`dispinfo`. Making the raw path emit a `displacement` block (or at least a loud
+marker) is the next fidelity win for terrain maps.
 
 ---
 

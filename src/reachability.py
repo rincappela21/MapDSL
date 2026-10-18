@@ -769,9 +769,22 @@ def validate_outputs(m) -> list:
         if ent.name:
             named_entities.add(ent.name)
 
+    # Spec §4.13: `!activator`, `!caller`, `!self`, `!player` and `!world`
+    # are runtime targets, not map entities — they are never dangling.
+    SPECIAL_TARGETS = ('!activator', '!caller', '!self', '!player', '!world')
+
     errors = []
     for ent in m.entities:
         for conn in ent.connections:
+            if conn.target.startswith('!'):
+                if conn.target not in SPECIAL_TARGETS:
+                    errors.append(CompileError(
+                        severity="warning",
+                        class_name="unknown_special_target",
+                        message=f"output target {conn.target!r} is not one of "
+                                f"{', '.join(SPECIAL_TARGETS)}",
+                    ))
+                continue
             if conn.target and conn.target not in named_entities:
                 # Find the entity's line for error reporting
                 line = 0

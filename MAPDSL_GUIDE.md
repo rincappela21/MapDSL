@@ -289,7 +289,37 @@ displacement "terrain" {
 
 Falloff modes: `smooth` (cosine), `linear`, `constant`, `quadratic`
 
-The base brush must be a real 3D solid (non-zero volume). The `face` selector picks which face becomes the displacement surface.
+The base brush must be a real 3D solid (non-zero volume) and must be a world
+brush — a displacement on a brush entity's solid is an error. The `face`
+selector picks which face becomes the displacement surface; it must be a
+quadrilateral. If `face` is omitted the base must expose exactly one `+Z`
+quad, otherwise the compiler asks for an explicit selector.
+
+Every dispinfo grid can also be written out vertex by vertex (row count is
+`2^power + 1`, triangle tags are `2^power` rows of `2 * 2^power` tags):
+
+```
+displacement "terrain_grids" {
+    base = box((-64 -64 -16), (64 64 0))
+    face = top
+    power = 2                      # 5×5 vertex grid
+    subdiv = false                 # Source subdivides at compile time
+    flags = 0                      # 2 = no physics, 4 = no hull, 8 = no ray
+    distances {
+        row0 = 0 0 0 0 0
+        row1 = 0 16 32 16 0
+        row2 = 0 32 64 32 0
+        row3 = 0 16 32 16 0
+        row4 = 0 0 0 0 0
+    }
+    allowed_verts { "0" "-1 -1 -1 -1 -1 -1 -1 -1 -1 -1" }
+}
+```
+
+Omitted grids are generated: `distances`/`alphas` from `paint`, `offsets` as
+zeros, `offset_normals` from the face normal, `triangle_tags` as `9` (flat &
+walkable) and `allowed_verts` as `"allowed_count" "0"`. Rows whose length does
+not match `power` produce a `displacement_grid_size` warning.
 
 ---
 
@@ -342,9 +372,17 @@ The `sides` list resolves to integer `side_id` values in the emitted VMF.
 ### Including Files
 
 ```
-include "prefabs/staircase.vmdsl"
-include "prefabs/doorway.vmdsl" as door    # Namespaced (future)
+include "prefabs/staircase.vmdsl"              # relative to THIS file
+include "prefabs/doorway.vmdsl" as door        # namespaced
+include "/shared/rails.vmdsl"                  # relative to the project root
+include "${MAPDSL_LIB}/trim.vmdsl"            # environment variable
 ```
+
+`as <ns>` prefixes every declaration in the included file with `<ns>.`, so a
+prefab named `doorway` is instantiated as `instance "door.doorway" at ...`.
+Two un-namespaced includes that define the same prefab name is a
+`name_collision` error. Circular includes are rejected with `circular_include`
+and the full chain.
 
 ### Defining Prefabs
 
@@ -371,7 +409,25 @@ instance "pillar" at (-200 -200 0) { params { height = 192 } }
 instance "pillar" at (200 200 0) { }
 ```
 
-The `height` parameter override scales the prefab's Z coordinates. Other params are applied as variable substitutions.
+Each instance expands the prefab's body with the merged parameters bound, so
+an override changes the geometry exactly where the body uses it:
+
+```
+prefab "staircase" {
+    params { height = 128, width = 64, steps = 8 }
+    brush "rail_left"  { box((-$width / 2 -8 0), (-$width / 2 + 8 0 $height)) }
+    brush "rail_right" { box(( $width / 2 -8 0), ( $width / 2 + 8 0 $height)) }
+}
+
+instance "staircase" at (256 0 0) { params { width = 96, height = 192 } }
+```
+
+`$param` supports the bare arithmetic forms of §4.16 — `-$width / 2`,
+`$height / $steps`, `$w * 2 + 4` — plus a bare `$param` as a helper argument.
+Parameters are scoped to the prefab body: they shadow (and do not overwrite) a
+same-named `let` in the including file.
+
+Prefab bodies currently accept `brush` and `entity` blocks.
 
 ---
 
@@ -603,8 +659,8 @@ helpers such as `iconsprite`, `studio` and `choices` are skipped.
 - **CSG subtract**: Produces correct convex pieces but may create sliver brushes on edge cases
 - **`intersect`**: Works but returns a single brush (no multi-piece support)
 - **`union`**: Works — emits both brushes verbatim. (It used to emit nothing; fixed in Phase 4. See §5.)
-- **Displacement**: `offsets`, `offset_normals`, `allowed_verts` auto-generated as defaults
-- **Prefab params**: `height` override scales Z; other params not fully wired
+- **Displacement**: per-vertex grids (`normals`, `distances`, `offsets`, `offset_normals`, `alphas`, `triangle_tags`, `allowed_verts`) can be authored directly; omitted ones are auto-generated. Invalid bases (brush-entity, zero volume, non-quad face, `power` outside 2–4) are rejected at parse time.
+- **Prefabs**: `instance` re-parses the prefab body with its params bound, so overrides reshape the geometry wherever the body uses `$param` (arithmetic included). Bodies support `brush`/`entity`; `output` connections inside a body and `param_type_mismatch` checks are not implemented.
 - **Poisson disk sampling**: Not implemented (use `uniform` or `stratified`)
 - **FGD parsing**: Implemented for entity metadata (`--fgd`): classnames, keyvalues, spawnflag bit values and I/O signatures. Rendering helpers (`iconsprite`, `studio`, `choices`) are skipped; FGD-driven *asset* validation is not wired up.
 - **`align`/`scale`**: `align = world|face|fit`, `scale = N` and `lock = true|false` work at brush level; `align` and `scale` also work per-face. `align = fit` assumes 512×512 textures, justify (`L/R/T/B/C`) and `rotate_texture` are not parsed.

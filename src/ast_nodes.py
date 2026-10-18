@@ -135,7 +135,10 @@ class Prefab:
     name: str
     params: list = field(default_factory=list)   # list[PrefabParam]
     source_text: str = ""     # raw source text of the body (between { })
-    # Parsed body items (populated by the parser):
+    # Tokens of the body, kept so an instance can re-parse it with its own
+    # parameter values bound (that is what makes `$param` arithmetic work).
+    body_tokens: list = field(default_factory=list)
+    # Parsed body items (populated by the parser, using default params):
     brushes: list = field(default_factory=list)
     entities: list = field(default_factory=list)
     scatters: list = field(default_factory=list)
@@ -196,8 +199,14 @@ class Displacement:
         # Per-vertex data (optional — if None, auto-generated):
         normals_rows: list of strings (one per row).
         distances_rows: list of strings.
+        offsets_rows: list of strings (3 floats per vertex).
+        offset_normals_rows: list of strings (3 floats per vertex).
         alphas_rows: list of strings.
         triangle_tags_rows: list of strings.
+        allowed_verts_rows: raw `"count" "flags..."` entries of an
+            `allowed_verts` block, verbatim (count + 10 flags in Source).
+        face_explicit: True if the user wrote `face = ...` (needed to tell
+            an ambiguous default `+z` apart from a deliberate one).
     """
     name: str
     base_brush_name: Optional[str] = None
@@ -212,8 +221,12 @@ class Displacement:
     paints: list = field(default_factory=list)
     normals_rows: list = field(default_factory=list)
     distances_rows: list = field(default_factory=list)
+    offsets_rows: list = field(default_factory=list)
+    offset_normals_rows: list = field(default_factory=list)
     alphas_rows: list = field(default_factory=list)
     triangle_tags_rows: list = field(default_factory=list)
+    allowed_verts_rows: list = field(default_factory=list)
+    face_explicit: bool = False
 
 
 # ---------------------------------------------------------------------------

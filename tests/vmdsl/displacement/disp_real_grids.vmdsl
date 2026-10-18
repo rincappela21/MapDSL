@@ -1,0 +1,67 @@
+// Phase 4.4 — displacement with real per-vertex data.
+// A 2x2 slab whose +Z face is a power-2 (5x5) displacement.
+
+displacement "terrain_grids" {
+  base = box((-64 -64 -16), (64 64 0))
+  face = top
+  power = 2
+  elevation = 0
+  subdiv = true
+  flags = 2
+  mat = "NATURE/GRASSFLOOR001A"
+
+  // 5 rows of 5 vertices (3 floats each).
+  normals {
+    row0 = 0 0 1  0 0 1  0 0 1  0 0 1  0 0 1
+    row1 = 0 0 1  0 0 1  0 0 1  0 0 1  0 0 1
+    row2 = 0 0 1  0 0 1  0 0 1  0 0 1  0 0 1
+    row3 = 0 0 1  0 0 1  0 0 1  0 0 1  0 0 1
+    row4 = 0 0 1  0 0 1  0 0 1  0 0 1  0 0 1
+  }
+
+  distances {
+    row0 = 0 0 0 0 0
+    row1 = 0 16 32 16 0
+    row2 = 0 32 64 32 0
+    row3 = 0 16 32 16 0
+    row4 = 0 0 0 0 0
+  }
+
+  // Explicit offsets (rarely used — normally all zeros).
+  offsets {
+    row0 = 0 0 0  0 0 0  0 0 0  0 0 0  0 0 0
+    row1 = 0 0 0  0 0 0  0 0 0  0 0 0  0 0 0
+    row2 = 0 0 0  0 0 0  0 0 4  0 0 0  0 0 0
+    row3 = 0 0 0  0 0 0  0 0 0  0 0 0  0 0 0
+    row4 = 0 0 0  0 0 0  0 0 0  0 0 0  0 0 0
+  }
+
+  offset_normals {
+    row0 = 0 0 1  0 0 1  0 0 1  0 0 1  0 0 1
+    row1 = 0 0 1  0 0 1  0 0 1  0 0 1  0 0 1
+    row2 = 0 0 1  0 0 1  0 0 1  0 0 1  0 0 1
+    row3 = 0 0 1  0 0 1  0 0 1  0 0 1  0 0 1
+    row4 = 0 0 1  0 0 1  0 0 1  0 0 1  0 0 1
+  }
+
+  alphas {
+    row0 = 0 0 0 0 0
+    row1 = 0 64 128 64 0
+    row2 = 0 128 255 128 0
+    row3 = 0 64 128 64 0
+    row4 = 0 0 0 0 0
+  }
+
+  // 4 rows of 8 triangle tags for power 2.
+  triangle_tags {
+    row0 = 9 9 9 9 9 9 9 9
+    row1 = 9 9 9 9 9 9 9 9
+    row2 = 9 9 9 9 9 9 9 9
+    row3 = 9 9 9 9 9 9 9 9
+  }
+
+  allowed_verts {
+    "0"
+    "-1 -1 -1 -1 -1 -1 -1 -1 -1 -1"
+  }
+}

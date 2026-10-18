@@ -177,6 +177,20 @@ class Lexer:
                 tokens.append(self.read_ident())
                 continue
 
+            # Special I/O targets (§4.13): `!activator`, `!caller`, `!self`,
+            # `!player`, `!world`. They appear bare in `output` statements, so
+            # they lex as one identifier.
+            if c == '!' and (self.peek(1).isalnum() or self.peek(1) == '_'):
+                start_line, start_col = self.line, self.col
+                self.advance()  # consume '!'
+                chars = ['!']
+                while self.pos < len(self.source) and (
+                        self.peek().isalnum() or self.peek() == '_'):
+                    chars.append(self.advance())
+                tokens.append(Token(TokenType.IDENT, ''.join(chars),
+                                     start_line, start_col))
+                continue
+
             if c in '+-' and self.peek(1) in 'xyz':
                 tokens.append(self.read_ident())
                 continue
@@ -197,6 +211,14 @@ class Lexer:
                     chars.append(self.advance())
                 tokens.append(Token(TokenType.IDENT, ''.join(chars),
                                       start_line, start_col))
+                continue
+
+            # Stray control bytes appear in files produced by third-party
+            # decompilers (0x1B separators, stray NULs). Outside a string they
+            # carry no meaning, so skip them rather than refusing the whole
+            # map — the alternative is a `.vmdsl` no MapDSL build can read.
+            if c is not None and ord(c) < 32:
+                self.advance()
                 continue
 
             self.error(f"unexpected character: {c!r}")

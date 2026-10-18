@@ -38,8 +38,9 @@ def compile_file(input_path: str, output_path: str = None,
         config = ErrorConfig()
     source = Path(input_path).read_text(encoding='utf-8')
 
-    # Parse (collects errors instead of raising)
-    ast = parse(source, fgd=fgd)
+    # Parse (collects errors instead of raising). The source path lets
+    # `include` resolve relative to this file (§9.4.1).
+    ast = parse(source, fgd=fgd, source_path=input_path)
 
     # Print collected errors
     print_errors(ast.errors, config)
@@ -263,7 +264,7 @@ def validate_file(input_path: str, asset_db_path: str = None, config=None,
         config = ErrorConfig()
 
     source = Path(input_path).read_text(encoding='utf-8')
-    ast = parse(source, fgd=fgd)
+    ast = parse(source, fgd=fgd, source_path=input_path)
 
     # Parse/validation diagnostics (spec §9.8): show them, and fail on the
     # fatal ones.  Previously `check` ignored parse errors entirely and

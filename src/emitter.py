@@ -1156,15 +1156,11 @@ class VMFEmitter:
             m: the MapFile (cloned brushes are appended to m.brushes).
             inst: the Instance AST node.
 
-        Parameter overrides work by:
-        1. Starting with the prefab's default params.
-        2. Applying the instance's param_overrides on top.
-        3. Using the merged params to scale/adjust the prefab's brushes.
-
-        For MVP, param overrides that are numeric scale the brush heights
-        (since the most common prefab param is `height`). A proper implementation
-        would re-parse the prefab body with overridden variables, but that
-        requires $param arithmetic in helper args (priority #4).
+        Parameter overrides work by re-parsing the prefab body with the
+        instance's parameters bound (§9.4.5). Because the body is parsed with
+        `$param` arithmetic already supported (§4.16.1), an override changes
+        the emitted geometry exactly where the body uses that parameter — not
+        through a guessed height scale.
         """
         import sys
         from ast_nodes import Brush as _Brush, Side as _Side, Plane as _Plane, Coord as _Coord
@@ -1190,50 +1186,55 @@ class VMFEmitter:
         for k, v in inst.param_overrides.items():
             merged_params[k] = v
 
-        # Compute a height scale factor if the prefab has a 'height' param
-        # and the instance overrides it. This is the MVP approach — proper
-        # $param arithmetic would be better but requires priority #4.
-        height_scale = 1.0
-        default_height = None
-        for p in prefab.params:
-            if p.name == 'height':
-                default_height = p.default_value
-                break
-        if 'height' in inst.param_overrides and default_height:
-            height_scale = float(inst.param_overrides['height']) / float(default_height)
+        # Re-parse the body with this instance's params bound. Falling back to
+        # the default-param AST keeps older prefabs (parsed before body tokens
+        # were retained) working.
+        body_brushes = prefab.brushes
+        body_entities = prefab.entities
+        if getattr(prefab, 'body_tokens', None):
+            from parser import Parser as _Parser
+            sub = _Parser(list(prefab.body_tokens))
+            sub.variables.update(merged_params)
+            sub.fgd = getattr(self, 'fgd', None)
+            sub_map = sub.parse()
+            for e in sub_map.errors:
+                if e.severity != 'info':
+                    print(f"instance {inst.prefab_name!r}: {e.format()}",
+                          file=sys.stderr)
+            body_brushes = sub_map.brushes
+            body_entities = sub_map.entities
 
-        # Clone each brush from the prefab, applying offset + height scaling.
-        for brush in prefab.brushes:
+        def offset_brush(brush, prefix: str):
+            """Clone `brush` translated by the instance origin."""
             new_sides = []
             for side in brush.sides:
                 if not side.plane:
                     new_sides.append(_Side(plane=None, material=side.material))
                     continue
-                p1 = side.plane.p1
-                p2 = side.plane.p2
-                p3 = side.plane.p3
-                # Apply height scaling (scale Z relative to Z=0 origin).
-                new_plane = _Plane(
-                    _Coord(p1.x + ox, p1.y + oy, p1.z * height_scale + oz),
-                    _Coord(p2.x + ox, p2.y + oy, p2.z * height_scale + oz),
-                    _Coord(p3.x + ox, p3.y + oy, p3.z * height_scale + oz),
-                )
+                p1, p2, p3 = side.plane.p1, side.plane.p2, side.plane.p3
                 new_sides.append(_Side(
-                    plane=new_plane,
+                    plane=_Plane(_Coord(p1.x + ox, p1.y + oy, p1.z + oz),
+                                 _Coord(p2.x + ox, p2.y + oy, p2.z + oz),
+                                 _Coord(p3.x + ox, p3.y + oy, p3.z + oz)),
                     material=side.material,
                     uaxis=side.uaxis, vaxis=side.vaxis,
                     rotation=side.rotation, lightmapscale=side.lightmapscale,
                     smoothing_groups=side.smoothing_groups,
                 ))
-            new_brush = _Brush(
-                name=f"{prefab.name}_{brush.name}" if brush.name else None,
+            return _Brush(
+                name=f"{prefix}{brush.name}" if brush.name else None,
                 sides=new_sides,
                 func=brush.func, grid=brush.grid,
+                helper_params=dict(brush.helper_params),
             )
-            m.brushes.append(new_brush)
 
-        # Clone entities (point entities get offset too).
-        for ent in prefab.entities:
+        prefix = f"{prefab.name}_"
+        for brush in body_brushes:
+            m.brushes.append(offset_brush(brush, prefix))
+
+        # Clone entities (point entities get offset too; brush entities carry
+        # their solids along).
+        for ent in body_entities:
             from ast_nodes import Entity as _Entity, KeyValue as _KV
             new_kvs = []
             for kv in ent.keyvalues:
@@ -1241,11 +1242,11 @@ class VMFEmitter:
                     try:
                         parts = kv.value.split()
                         if len(parts) == 3:
-                            x = float(parts[0]) + ox
-                            y = float(parts[1]) + oy
-                            z = float(parts[2]) * height_scale + oz
-                            new_kvs.append(_KV('origin',
-                                                f"{x:.6g} {y:.6g} {z:.6g}"))
+                            new_kvs.append(_KV(
+                                'origin',
+                                f"{float(parts[0]) + ox:.6g} "
+                                f"{float(parts[1]) + oy:.6g} "
+                                f"{float(parts[2]) + oz:.6g}"))
                             continue
                     except (ValueError, IndexError):
                         pass
@@ -1255,13 +1256,13 @@ class VMFEmitter:
                 name=ent.name,
                 keyvalues=new_kvs,
                 spawnflags=ent.spawnflags,
+                brushes=[offset_brush(b, prefix) for b in ent.brushes],
             )
             m.entities.append(new_ent)
 
         print(f"instance: expanded prefab {inst.prefab_name!r} at "
               f"({ox:.0f} {oy:.0f} {oz:.0f}) — "
-              f"{len(prefab.brushes)} brushes, {len(prefab.entities)} entities, "
-              f"height_scale={height_scale:.2f}",
+              f"{len(body_brushes)} brushes, {len(body_entities)} entities",
               file=sys.stderr)
 
     def emit_world(self, brushes: list[Brush], header: dict) -> str:

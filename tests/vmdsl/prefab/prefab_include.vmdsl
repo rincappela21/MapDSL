@@ -1,0 +1,30 @@
+// Phase 4.5 — prefab/include system: namespaces, relative include paths,
+// `$param` arithmetic in helper args, and per-instance parameter overrides.
+
+include "../../prefabs/staircase.mapdsl" as kit
+include "../../prefabs/unused.mapdsl"
+
+// A prefab declared in the including file: params are local to the body and
+// `$param` supports unary sign and division.
+prefab "local_frame" {
+  params { w = 64, h = 128 }
+  brush "frame" { box((- $w / 2 0 0), ($w / 2 16 $h)) }
+}
+
+// Namespaced prefab from the included library.
+instance "kit.staircase" at (256 0 0) {
+  params { height = 192, steps = 12, width = 96 }
+}
+
+// Un-namespaced prefab from the other included library.
+instance "doorway" at (0 256 0) {
+  params { width = 96 }
+}
+
+// Local prefab with an override.
+instance "local_frame" at (0 -256 0) {
+  params { h = 64 }
+}
+
+player_spawn at (0 0 32) angles (0 0 0)
+light at (0 0 192) color #FFFFFF brightness 300
