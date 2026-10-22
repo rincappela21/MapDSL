@@ -207,6 +207,12 @@ class Displacement:
             `allowed_verts` block, verbatim (count + 10 flags in Source).
         face_explicit: True if the user wrote `face = ...` (needed to tell
             an ambiguous default `+z` apart from a deliberate one).
+        startposition: optional (x, y, z) override for the grid origin.  The
+            compiler derives it from the base face; the override exists so a
+            reverse-converted map can reproduce the source grid's vertex order
+            exactly instead of trusting the derived one.
+        normal: optional (x, y, z) override for the flat displacement normal
+            (used only when `normals_rows` is empty).
     """
     name: str
     base_brush_name: Optional[str] = None
@@ -227,6 +233,8 @@ class Displacement:
     triangle_tags_rows: list = field(default_factory=list)
     allowed_verts_rows: list = field(default_factory=list)
     face_explicit: bool = False
+    startposition: Optional[tuple] = None
+    normal: Optional[tuple] = None
 
 
 # ---------------------------------------------------------------------------

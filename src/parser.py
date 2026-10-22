@@ -15,6 +15,22 @@ from lexer import Token, TokenType, lex
 from ast_nodes import *
 
 
+def _parse_coord_triple(text) -> tuple[float, float, float] | None:
+    """Parse the string form of a coordinate (`parse_value` strips parens).
+
+    Returns (x, y, z) or None if `text` is not three numbers.
+    """
+    if not isinstance(text, str):
+        return None
+    parts = text.split()
+    if len(parts) != 3:
+        return None
+    try:
+        return (float(parts[0]), float(parts[1]), float(parts[2]))
+    except ValueError:
+        return None
+
+
 # Sentinel class for `ref("name")` brush references inside helper calls.
 # The Parser tracks named brushes as they're parsed; when a helper call
 # uses `ref("wall1")`, we resolve it to the Brush object at call time.
@@ -3079,9 +3095,35 @@ class Parser:
                         sides = self.parse_helper_call()
                         disp.base_inline_sides = sides
                 elif key == 'face':
-                    val = self.parse_value()
-                    disp.face_selector = val
+                    # `face = normal(nx ny nz)` selects the face whose outward
+                    # normal points that way — needed for slanted surfaces,
+                    # which no axis alias can name.
+                    if (self.peek().type == TokenType.IDENT
+                            and self.peek().value == 'normal'):
+                        self.advance()
+                        coords = self.parse_value()
+                        disp.face_selector = f"normal {coords}".strip()
+                    else:
+                        disp.face_selector = self.parse_value()
                     disp.face_explicit = True
+                elif key == 'startposition':
+                    vals = _parse_coord_triple(self.parse_value())
+                    if vals is None:
+                        self.record_error(
+                            class_name="invalid_startposition",
+                            message="startposition needs a (x y z) coordinate",
+                        )
+                    else:
+                        disp.startposition = vals
+                elif key == 'normal':
+                    vals = _parse_coord_triple(self.parse_value())
+                    if vals is None:
+                        self.record_error(
+                            class_name="invalid_normal",
+                            message="normal needs a (x y z) coordinate",
+                        )
+                    else:
+                        disp.normal = vals
                 elif key == 'power':
                     val = self.parse_value()
                     disp.power = int(float(val))

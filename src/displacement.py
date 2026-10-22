@@ -41,16 +41,28 @@ def grid_size(power: int) -> int:
     return (1 << power) + 1   # 2^power + 1
 
 
-def compute_face_corners(side: Side) -> tuple[tuple, tuple, tuple, tuple]:
-    """Compute the 4 corners of a quad face from its 3 plane points.
+def compute_face_corners(side, brush=None) -> tuple[tuple, tuple, tuple, tuple]:
+    """Compute the 4 corners of a quad face.
 
-    A displacement face must be a quadrilateral. The 3 plane points define
-    a triangle; we compute the 4th corner as the missing vertex of the
-    parallelogram.
+    With a `brush`, the corners come from intersecting the brush's actual
+    half-spaces (see `face_frame`), which is exact for every quad — including
+    the slanted terrain faces that no axis projection describes.
 
-    Returns (corner0, corner1, corner2, corner3) as (x, y, z) tuples,
-    in order: bottom-left, bottom-right, top-right, top-left.
+    Without one, fall back to the historic approximation: the 3 plane points
+    define a triangle and the 4th corner is the missing vertex of the
+    parallelogram.  That is only right when the face *is* a parallelogram, so
+    it is now the fallback rather than the definition.
+
+    Returns (corner0, corner1, corner2, corner3) as (x, y, z) tuples.
     """
+    if brush is not None:
+        try:
+            from face_frame import build_face_frame
+            frame = build_face_frame(brush.sides, side)
+            if frame is not None:
+                return tuple(frame.corners)
+        except Exception:
+            pass
     p1 = (side.plane.p1.x, side.plane.p1.y, side.plane.p1.z)
     p2 = (side.plane.p2.x, side.plane.p2.y, side.plane.p2.z)
     p3 = (side.plane.p3.x, side.plane.p3.y, side.plane.p3.z)
@@ -126,7 +138,8 @@ def _project_and_aabb(corners: tuple) -> tuple[tuple, tuple, tuple]:
 # ---------------------------------------------------------------------------
 
 def compute_distance_grid(disp: Displacement, corners: tuple,
-                           aabb: tuple, grid_n: int) -> list[list[float]]:
+                           aabb: tuple, grid_n: int,
+                           frame=None) -> list[list[float]]:
     """Compute the per-vertex distance grid.
 
     For each vertex in the grid, compute its world position (in the
@@ -149,14 +162,20 @@ def compute_distance_grid(disp: Displacement, corners: tuple,
             # u, v in [0, 1]
             u = j / (grid_n - 1) if grid_n > 1 else 0
             v = i / (grid_n - 1) if grid_n > 1 else 0
-            a = min_a + u * (max_a - min_a)
-            b = min_b + v * (max_b - min_b)
-            # World position (fixed axis value is the face's plane position).
-            world = [0.0, 0.0, 0.0]
-            world[a_axis] = a
-            world[b_axis] = b
-            # For the fixed axis, use the average of the corners.
-            world[fixed_axis] = sum(c[fixed_axis] for c in corners) / 4
+            if frame is not None:
+                # Face-local space: correct for slanted faces, where the
+                # axis projection below would paint in the wrong plane.
+                world = list(frame.point(u, v))
+            else:
+                a = min_a + u * (max_a - min_a)
+                b = min_b + v * (max_b - min_b)
+                # World position (fixed axis value is the face's plane
+                # position).
+                world = [0.0, 0.0, 0.0]
+                world[a_axis] = a
+                world[b_axis] = b
+                # For the fixed axis, use the average of the corners.
+                world[fixed_axis] = sum(c[fixed_axis] for c in corners) / 4
 
             # Apply each paint operation.
             for paint in disp.paints:
@@ -184,7 +203,8 @@ def compute_distance_grid(disp: Displacement, corners: tuple,
 
 
 def compute_alpha_grid(disp: Displacement, corners: tuple,
-                        aabb: tuple, grid_n: int) -> list[list[int]]:
+                        aabb: tuple, grid_n: int,
+                        frame=None) -> list[list[int]]:
     """Compute the per-vertex alpha grid from paint_alpha operations."""
     (min_a, min_b), (max_a, max_b), (a_axis, b_axis, fixed_axis) = aabb
     grid = [[0] * grid_n for _ in range(grid_n)]
@@ -196,12 +216,15 @@ def compute_alpha_grid(disp: Displacement, corners: tuple,
         for j in range(grid_n):
             u = j / (grid_n - 1) if grid_n > 1 else 0
             v = i / (grid_n - 1) if grid_n > 1 else 0
-            a = min_a + u * (max_a - min_a)
-            b = min_b + v * (max_b - min_b)
-            world = [0.0, 0.0, 0.0]
-            world[a_axis] = a
-            world[b_axis] = b
-            world[fixed_axis] = sum(c[fixed_axis] for c in corners) / 4
+            if frame is not None:
+                world = list(frame.point(u, v))
+            else:
+                a = min_a + u * (max_a - min_a)
+                b = min_b + v * (max_b - min_b)
+                world = [0.0, 0.0, 0.0]
+                world[a_axis] = a
+                world[b_axis] = b
+                world[fixed_axis] = sum(c[fixed_axis] for c in corners) / 4
 
             for paint in disp.paints:
                 if not paint.is_alpha:
@@ -233,19 +256,32 @@ def compute_alpha_grid(disp: Displacement, corners: tuple,
 # dispinfo block generation
 # ---------------------------------------------------------------------------
 
-def generate_dispinfo(disp: Displacement, side: Side) -> str:
+def generate_dispinfo(disp: Displacement, side: Side, brush=None) -> str:
     """Generate the `dispinfo { ... }` VMF block for a displacement.
 
     Args:
         disp: the Displacement AST node.
         side: the Side of the base brush that this displacement lives on.
+        brush: the base brush, when known.  It lets the grid be built in the
+            face's real coordinate system instead of a world-axis projection,
+            which is the difference between correct and wrong on a slanted
+            displacement face.
 
     Returns:
         VMF text for the `dispinfo` block (to be appended inside the `side`
         block in the emitter).
     """
     grid_n = grid_size(disp.power)
-    corners = compute_face_corners(side)
+    frame = None
+    if brush is not None:
+        try:
+            from face_frame import build_face_frame
+            frame = build_face_frame(brush.sides, side,
+                                     origin=disp.startposition)
+        except Exception:
+            frame = None
+    corners = (tuple(frame.corners) if frame is not None
+               else compute_face_corners(side))
     aabb = compute_face_aabb_2d(corners)
 
     # Compute or use provided grids.
@@ -254,30 +290,48 @@ def generate_dispinfo(disp: Displacement, side: Side) -> str:
         # Each row is a space-separated string of floats.
         distances_grid = [[float(x) for x in row.split()] for row in disp.distances_rows]
     else:
-        distances_grid = compute_distance_grid(disp, corners, aabb, grid_n)
+        distances_grid = compute_distance_grid(disp, corners, aabb, grid_n,
+                                               frame=frame)
 
     if disp.alphas_rows:
         alphas_grid = [[int(float(x)) for x in row.split()] for row in disp.alphas_rows]
     else:
-        alphas_grid = compute_alpha_grid(disp, corners, aabb, grid_n)
+        alphas_grid = compute_alpha_grid(disp, corners, aabb, grid_n,
+                                         frame=frame)
 
     # Auto-generate normals (all pointing along the face's outward normal — flat).
     # We compute the actual outward normal (including sign) from the face corners,
     # so that a `bottom` / `west` / `south` / `-x` / `-y` / `-z` face gets normals
     # pointing in the correct direction (negative axis), not the hardcoded `+1`.
     (min_a, min_b), (max_a, max_b), (a_axis, b_axis, fixed_axis) = aabb
-    raw_normal = compute_face_normal(corners)
-    # Normalize to a unit vector along the dominant axis.
-    abs_n = (abs(raw_normal[0]), abs(raw_normal[1]), abs(raw_normal[2]))
-    if abs_n[0] >= abs_n[1] and abs_n[0] >= abs_n[2]:
-        sign = 1.0 if raw_normal[0] > 0 else -1.0
-        normal_vec = [sign, 0.0, 0.0]
-    elif abs_n[1] >= abs_n[2]:
-        sign = 1.0 if raw_normal[1] > 0 else -1.0
-        normal_vec = [0.0, sign, 0.0]
+    raw_normal = (frame.normal if frame is not None
+                  else compute_face_normal(corners))
+    if disp.normal is not None:
+        # Explicit override: the reverse converter knows the source face normal
+        # and, for a slanted face, the axis-snapped default would be wrong.
+        _n = tuple(float(c) for c in disp.normal)
+        _L = math.sqrt(sum(c * c for c in _n))
+        normal_vec = [c / _L for c in _n] if _L > 1e-9 else [0.0, 0.0, 1.0]
+    elif frame is not None:
+        # The face has a real frame, so its outward normal is known exactly.
+        # Snapping a 2:1 slope's (0.24, 0.97, 0) to (0, 1, 0) would light the
+        # surface as if it were a wall.
+        _L = math.sqrt(sum(c * c for c in frame.normal))
+        normal_vec = ([c / _L for c in frame.normal] if _L > 1e-9
+                      else [0.0, 0.0, 1.0])
     else:
-        sign = 1.0 if raw_normal[2] > 0 else -1.0
-        normal_vec = [0.0, 0.0, sign]
+        # Legacy path (no brush half-spaces available): approximate by snapping
+        # to the dominant axis.
+        abs_n = (abs(raw_normal[0]), abs(raw_normal[1]), abs(raw_normal[2]))
+        if abs_n[0] >= abs_n[1] and abs_n[0] >= abs_n[2]:
+            sign = 1.0 if raw_normal[0] > 0 else -1.0
+            normal_vec = [sign, 0.0, 0.0]
+        elif abs_n[1] >= abs_n[2]:
+            sign = 1.0 if raw_normal[1] > 0 else -1.0
+            normal_vec = [0.0, sign, 0.0]
+        else:
+            sign = 1.0 if raw_normal[2] > 0 else -1.0
+            normal_vec = [0.0, 0.0, sign]
     # NOTE: disp.normals_rows (if provided) is emitted directly below.
     # If not provided, we emit normal_vec for every vertex in the grid.
 
@@ -289,10 +343,22 @@ def generate_dispinfo(disp: Displacement, side: Side) -> str:
     # The previous code emitted (min_a, min_b, fixed_value) which is wrong
     # for any face not on the +Z axis.
     sp = [0.0, 0.0, 0.0]
-    sp[a_axis] = min_a
-    sp[b_axis] = min_b
-    sp[fixed_axis] = sum(c[fixed_axis] for c in corners) / 4
-    lines.append(f'\t\t\t\t"startposition" "[{sp[0]:.6g} {sp[1]:.6g} {sp[2]:.6g} 1]"')
+    if disp.startposition is not None:
+        # Verbatim override: the source grid may be addressed from a different
+        # corner than our derived one (u/v axis choice), and using the source
+        # value keeps the row data pointing at the same vertices.
+        sp = [float(c) for c in disp.startposition]
+    elif frame is not None:
+        # The face's own bottom-left corner, in the basis the grid uses.
+        sp = list(frame.origin)
+    else:
+        sp[a_axis] = min_a
+        sp[b_axis] = min_b
+        sp[fixed_axis] = sum(c[fixed_axis] for c in corners) / 4
+    # `+ 0.0` turns a -0.0 into 0.0: Hammer writes "0", and "-0" in a
+    # startposition is confusing to read even though it parses.
+    lines.append(f'\t\t\t\t"startposition" "[{sp[0] + 0.0:.6g} {sp[1] + 0.0:.6g} '
+                 f'{sp[2] + 0.0:.6g} 1]"')
     lines.append(f'\t\t\t\t"elevation" "{disp.elevation:.6g}"')
     lines.append(f'\t\t\t\t"subdiv" "{"1" if disp.subdiv else "0"}"')
     # `flags` (2 = no physics, 4 = no hull, 8 = no ray) is accepted by the
@@ -425,7 +491,7 @@ def find_displacement_face(brush: Brush, selector: str) -> Optional[Side]:
     Returns:
         The matching Side, or None if no match.
     """
-    sel_lower = selector.lower()
+    sel_lower = selector.lower().strip()
     # Numeric index?
     try:
         idx = int(sel_lower)
@@ -434,6 +500,45 @@ def find_displacement_face(brush: Brush, selector: str) -> Optional[Side]:
         return None
     except ValueError:
         pass
+
+    def _side_outward(side):
+        """Unit outward normal of `side`, or None."""
+        if not side.plane:
+            return None
+        from map_utils import compute_plane_normal as _cpn
+        nx, ny, nz = _cpn(side.plane.p1, side.plane.p2, side.plane.p3)
+        L = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if L < 1e-9:
+            return None
+        # Source stores inward normals; outward is the negation.
+        return (-nx / L, -ny / L, -nz / L)
+
+    # `normal(nx ny nz)` — direction match, for faces no axis alias can name
+    # (a 2:1 terrain slope, for example).
+    if sel_lower.startswith("normal"):
+        nums = [p for p in sel_lower.replace("(", " ").replace(")", " ").split()
+                if p != "normal"]
+        try:
+            target = tuple(float(v) for v in nums[:3])
+        except ValueError:
+            return None
+        if len(target) != 3:
+            return None
+        L = math.sqrt(sum(c * c for c in target))
+        if L < 1e-9:
+            return None
+        target = tuple(c / L for c in target)
+        best_side, best_dot = None, -2.0
+        for side in brush.sides:
+            n = _side_outward(side)
+            if n is None:
+                continue
+            d = n[0] * target[0] + n[1] * target[1] + n[2] * target[2]
+            if d > best_dot:
+                best_dot, best_side = d, side
+        # A direction selector is a positive identification: a near-miss is
+        # a different face, not this one with a rounding error.
+        return best_side if best_dot > 0.999 else None
 
     # Axis alias?
     from map_utils import AXIS_ALIASES

@@ -410,7 +410,9 @@ class VMFEmitter:
         if hasattr(side, '_displacement') and side._displacement is not None:
             import displacement as _disp_mod
             try:
-                dispinfo_text = _disp_mod.generate_dispinfo(side._displacement, side)
+                dispinfo_text = _disp_mod.generate_dispinfo(
+                    side._displacement, side,
+                    getattr(side, '_disp_brush', None))
                 lines.append(dispinfo_text)
             except Exception as e:
                 import sys
@@ -470,6 +472,9 @@ class VMFEmitter:
                 target_side = _disp_mod.find_displacement_face(brush, disp.face_selector)
                 if target_side is not None:
                     target_side._displacement = disp
+                    # The grid is generated in this face's own basis; the
+                    # brush supplies the real corners for a slanted face.
+                    target_side._disp_brush = brush
                 else:
                     import sys
                     print(f"displacement: WARNING could not find face "

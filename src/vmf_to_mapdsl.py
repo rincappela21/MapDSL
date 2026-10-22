@@ -2852,8 +2852,6 @@ class MapDSLEmitter:
         halfspaces = _halfspace_set(getattr(solid, 'sides', ()))
         if not halfspaces:
             return False
-        # (cache key only — the actual comparison is tolerant, see
-        # `_halfspaces_match`)
         # Key on the candidate text as well as the solid: the verdict is a
         # property of the (text, original shape) PAIR, so caching on the shape
         # alone would leak one candidate's verdict onto another.
@@ -2874,8 +2872,12 @@ class MapDSLEmitter:
                 # AST: writing the VMF rounds to 6 significant digits and snaps
                 # to the grid, and it is the written file the suite measures.
                 brushes = parse_vmf(emit_vmf(ast), is_path=False)
+                # Compare oriented half-spaces, not plane lists.  A solid that
+                # arrives triangulated (12 coplanar sides on a 6-face prism)
+                # and re-emits as 6 merged faces is the same shape; counting
+                # planes rejected it and forced a raw fallback.
                 ok = (len(brushes) == 1
-                      and _planes_match(solid.sides, brushes[0].sides)
+                      and _halfspace_set(brushes[0].sides) == halfspaces
                       and _aabb_matches(solid.sides, brushes[0].sides)
                       and _volumes_match(solid.sides, brushes[0].sides))
         except Exception:
@@ -3553,35 +3555,107 @@ class MapDSLEmitter:
         lines.append(f"{indent}}}")
         return "\n".join(lines)
 
+    @staticmethod
+    def _rows_are(rows: list, expected: str) -> bool:
+        """True if every value in `rows` equals `expected` (numeric compare)."""
+        for row in rows:
+            for val in str(row).split():
+                if val != expected:
+                    return False
+        return True
+
+    @staticmethod
+    def _rows_are_zero(rows: list) -> bool:
+        """True if every value in `rows` is numerically zero."""
+        for row in rows:
+            for val in str(row).split():
+                try:
+                    if float(val) != 0.0:
+                        return False
+                except ValueError:
+                    return False
+        return True
+
     def _emit_displacement(self, solid, disp: DispRec,
                            name: Optional[str], indent: str,
                            is_detail: bool = False) -> str:
-        """Emit a `displacement "name" { base = box(...); face = ...; ... }` block."""
-        # Displacements don't support `func = detail` (the displacement block
-        # is its own top-level decl, not a brush). If the source was a
-        # func_detail-wrapped displacement, we emit a comment to preserve the
-        # intent — the user will need to manually mark the underlying brush.
-        detail_note = "// (was func_detail — re-apply manually)\n" if is_detail else ""
-        lines = [f"{detail_note}{indent}displacement {self._fmt_name(name, required=True)}{{"]
-        lines.append(
-            f"{indent}    base = box(({self._fmt_pt(disp.base_box.min)}) "
-            f"({self._fmt_pt(disp.base_box.max)}))"
-        )
+        """Emit a `displacement "name" { base = ...; face = ...; ... }` block.
+
+        The per-vertex grids are written back verbatim.  A displacement that
+        keeps only its base geometry (the old behaviour: rows as comments) is
+        a *flat* surface, which silently flattens every hill in the map — this
+        is the single most damaging loss the reverse converter had.
+
+        When the base is not an axis-aligned box, the base brush is emitted
+        as an exact named brush and referenced with `base = ref(...)`; that
+        keeps the base's real sides (materials, UVs) instead of guessing.
+        """
+        lines: list[str] = []
+        if disp.base_box is not None:
+            base_expr = (f"box(({self._fmt_pt(disp.base_box.min)}) "
+                         f"({self._fmt_pt(disp.base_box.max)}))")
+            disp_name = name
+            # Displacements don't support `func = detail` (the displacement
+            # block is its own top-level decl, not a brush).  Preserve the
+            # intent as a comment.
+            if is_detail:
+                lines.append(f"{indent}// (was func_detail — re-apply manually)")
+        else:
+            base_name = name or f"disp_base_{getattr(solid, 'solid_id', 0)}"
+            lines.append(self._emit_raw_brush(solid, base_name, indent,
+                                              is_detail=is_detail))
+            base_expr = f'ref("{base_name}")'
+            disp_name = f"{base_name}_disp"
+
+        lines.append(f"{indent}displacement {self._fmt_name(disp_name, required=True)}{{")
+        lines.append(f"{indent}    base = {base_expr}")
         lines.append(f"{indent}    face = {disp.disp_face_selector}")
         lines.append(f"{indent}    power = {disp.power}")
         if disp.mat:
             lines.append(f'{indent}    mat = "{disp.mat}"')
-        # Emit raw row data as comments (the forward emitter doesn't currently
-        # consume them via the MapDSL displacement block, but we preserve
-        # them for manual recovery).
-        if disp.distances_rows:
-            lines.append(f"{indent}    // raw distances (preserved verbatim):")
-            for i, row in enumerate(disp.distances_rows):
-                lines.append(f"{indent}    //   row{i} = {row}")
-        if disp.normals_rows:
-            lines.append(f"{indent}    // raw normals (preserved verbatim):")
-            for i, row in enumerate(disp.normals_rows):
-                lines.append(f"{indent}    //   row{i} = {row}")
+        # `startposition` is what addresses row0/col0 on the surface.  Carrying
+        # the source value (instead of re-deriving it) is what makes the grids
+        # below land on the same vertices they came from.
+        if disp.startposition is not None:
+            lines.append(f"{indent}    startposition = "
+                         f"({self._fmt_pt(disp.startposition)})")
+        if disp.normal is not None:
+            lines.append(f"{indent}    normal = ({self._fmt_pt(disp.normal)})")
+        if disp.elevation:
+            lines.append(f"{indent}    elevation = {_fmt_float(disp.elevation)}")
+        if disp.subdiv:
+            lines.append(f"{indent}    subdiv = true")
+        if disp.flags:
+            lines.append(f"{indent}    flags = {disp.flags}")
+
+        def _rows_block(tag: str, rows: list) -> None:
+            if not rows:
+                return
+            lines.append(f"{indent}    {tag} {{")
+            for i, row in enumerate(rows):
+                lines.append(f"{indent}        row{i} = {row}")
+            lines.append(f"{indent}    }}")
+
+        # Grids the compiler would regenerate identically are omitted so the
+        # output stays readable; anything that differs is carried verbatim.
+        _rows_block("normals", disp.normals_rows)
+        _rows_block("distances", disp.distances_rows)
+        if disp.offsets_rows and not self._rows_are_zero(disp.offsets_rows):
+            _rows_block("offsets", disp.offsets_rows)
+        if (disp.offset_normals_rows
+                and disp.offset_normals_rows != disp.normals_rows
+                and not self._rows_are_zero(disp.offset_normals_rows)):
+            _rows_block("offset_normals", disp.offset_normals_rows)
+        if disp.alphas_rows and not self._rows_are_zero(disp.alphas_rows):
+            _rows_block("alphas", disp.alphas_rows)
+        if disp.triangle_tags_rows and not self._rows_are(disp.triangle_tags_rows, "9"):
+            _rows_block("triangle_tags", disp.triangle_tags_rows)
+        if disp.allowed_verts and disp.allowed_verts not in (
+                ['allowed_count', '0'], ['0']):
+            lines.append(f"{indent}    allowed_verts {{")
+            for entry in disp.allowed_verts:
+                lines.append(f'{indent}        "{entry}"')
+            lines.append(f"{indent}    }}")
         lines.append(f"{indent}}}")
         return "\n".join(lines)
 
@@ -3664,6 +3738,24 @@ class MapDSLEmitter:
 
     # ---- Entity shortcut table (Phase 3) ----------------------------------
 
+    # Keyvalues a shortcut never needs to spell out: they are structural
+    # (classname/targetname/origin) or carried by a dedicated field
+    # (spawnflags).
+    _SHORTCUT_STRUCTURAL = frozenset(
+        {"classname", "targetname", "origin", "spawnflags"})
+
+    def _shortcut_can_express(self, ent: VmfEntity, consumed) -> bool:
+        """False if the entity has keyvalues this shortcut would drop.
+
+        Every shortcut writes a curated subset of the entity's keyvalues.  A
+        light with `_lightHDR` or a prop with `skin` used to lose those values
+        silently (they are real fields, not defaults).  When anything is left
+        over, the caller falls back to the full `entity` form, which writes
+        every keyvalue verbatim.
+        """
+        extra = set(ent.keyvalues) - set(consumed) - self._SHORTCUT_STRUCTURAL
+        return not extra
+
     def _try_entity_shortcut(self, ent: VmfEntity, indent: str) -> Optional[str]:
         """Try to emit the entity using a MapDSL shortcut form.
 
@@ -3675,18 +3767,30 @@ class MapDSLEmitter:
         kv = ent.keyvalues
 
         if cls == "info_player_start":
+            if not self._shortcut_can_express(ent, {"angles"}):
+                return None
             ang = kv.get("angles", "0 0 0")
             return (f"{indent}player_spawn at ({self._fmt_pt(origin)}) "
                     f"angles ({self._fmt_pt(_parse_vec3(ang))})")
 
         if cls == "light":
+            if not self._shortcut_can_express(ent, {"_light"}):
+                return None
             return self._emit_light_shortcut("light", ent, indent)
         if cls == "light_spot":
+            if not self._shortcut_can_express(
+                    ent, {"_light", "angles", "_cone"}):
+                return None
             return self._emit_light_spot_shortcut(ent, indent)
         if cls == "light_environment":
+            if not self._shortcut_can_express(
+                    ent, {"_light", "_ambient", "angles", "pitch"}):
+                return None
             return self._emit_light_environment_shortcut(ent, indent)
 
         if cls == "env_cubemap":
+            if not self._shortcut_can_express(ent, {"cubemapsize", "sides"}):
+                return None
             size = kv.get("cubemapsize", "0")
             sides = kv.get("sides", "")
             name = ent.targetname or None
@@ -3707,6 +3811,9 @@ class MapDSLEmitter:
             return "".join(parts)
 
         if cls == "prop_static":
+            if not self._shortcut_can_express(
+                    ent, {"model", "angles", "uniformscale"}):
+                return None
             name = ent.targetname or None
             model = kv.get("model", "")
             ang = kv.get("angles", "0 0 0")
@@ -3719,12 +3826,6 @@ class MapDSLEmitter:
                 parts.append(f" angles ({self._fmt_pt(_parse_vec3(ang))})")
             if scale:
                 parts.append(f" scale {scale}")
-            # Preserve extra KVs (fademindist, skin, etc.) as a comment.
-            extra = {k: v for k, v in kv.items()
-                     if k not in ("model", "angles", "uniformscale", "origin",
-                                  "targetname", "classname")}
-            if extra:
-                parts.append(f" // extra: {extra}")
             return "".join(parts)
 
         if cls == "func_ladder" and ent.solids:
@@ -3910,9 +4011,28 @@ class MapDSLEmitter:
         # that's part of a cluster gets emitted as part of the cluster (a
         # single `stairs()` or `hollow()` call); non-clustered solids get
         # emitted individually (cylinder/wedge/box/raw).
+        # A displaced brush must never be swallowed by a stairs/hollow/
+        # subtract cluster.  Those helpers emit their own brush geometry and
+        # have no way to carry a `dispinfo`, so clustering a terrain brush
+        # silently flattens it (36 of arena_byre_d's 277 displacements used to
+        # disappear this way).  Dropping the cluster costs one helper call; the
+        # brush still emits through the normal path, displacement intact.
+        def _drop_displaced(groups_in):
+            kept = []
+            for g in groups_in:
+                idxs = g[0]
+                if any(0 <= k < len(doc.world_solids)
+                       and any(getattr(sd, 'dispinfo', None) is not None
+                               for sd in getattr(doc.world_solids[k], 'sides', ()))
+                       for k in idxs):
+                    continue
+                kept.append(g)
+            return kept
+
         groups = []
         if self.use_multi:
-            groups = recognize_multi_brush_groups(doc.world_solids)
+            groups = _drop_displaced(
+                recognize_multi_brush_groups(doc.world_solids))
 
         # Phase 7b: subtract recognition. Run AFTER stairs/hollow grouping
         # so we only look at remaining (non-consumed) box-shaped solids.
@@ -3921,7 +4041,8 @@ class MapDSLEmitter:
             for k in idxs:
                 if k < len(subtract_consumed):
                     subtract_consumed[k] = True
-        subtract_groups = recognize_subtract_groups_via_face_db(doc.world_solids, subtract_consumed)
+        subtract_groups = _drop_displaced(
+            recognize_subtract_groups_via_face_db(doc.world_solids, subtract_consumed))
         groups.extend(subtract_groups)
 
         # Map: solid_index → (group_indices_tuple, kind, rec)

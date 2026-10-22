@@ -1,0 +1,16 @@
+// Phase 5 — displacement on a slanted (non-axis-aligned) face.
+//
+// The slope's outward normal is (0.2425 0.9701 0), which no axis alias can
+// name, so the face is selected by direction.  The grid is laid out in the
+// face's own frame: `startposition` is a real corner of the slope, and the
+// emitted normals follow the face instead of being snapped to +Y.
+
+mapversion = "1"
+grid = "1"
+
+displacement "slope" {
+    base = prism([(0 0) (128 0) (128 64) (0 96)] 32 "z")
+    face = normal(0.242536 0.970143 0)
+    power = 2
+    paint at (118 76 16) radius 48 height 24 falloff smooth
+}

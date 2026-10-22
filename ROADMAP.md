@@ -14,11 +14,11 @@ criterion so "done" is never a judgement call.
 
 | Check | Result | Command |
 |---|---|---|
-| Regression harness | **112 passed, 0 failed** (47 baseline, +6 Phase 1, +5 union, +13 FGD, +12 texture, +18 displacement, +11 prefab/include) | `python src/verify_fixes.py` |
-| Round-trip matrix | **88 / 88 (100%)** — was 38/88 (43%) before Phase 1, 87/88 after it | `python tests/run_tests.py` |
-| Helper coverage on `tests/out/vmf` | **71.1%** with the guard, 95.6% without (was 29.5% after Phase 1) | `python tests/measure_recognition_fidelity.py tests/out/vmf` |
-| Fuzz round-trip | **1000 / 1000**, 58 s, 80.5% avg helper coverage | `python tests/fuzz_roundtrip.py --iters 1000` |
-| All fixtures compile → reverse → recompile | 88/88 | (stage columns in the report) |
+| Regression harness | **124 passed, 0 failed** (47 baseline, +6 Phase 1, +5 union, +13 FGD, +12 texture, +18 displacement, +11 prefab/include, +5 real-world quirks, +7 Phase 5) | `python src/verify_fixes.py` |
+| Round-trip matrix | **91 / 91 (100%)** — was 38/88 (43%) before Phase 1, 88/88 after Phase 4 | `python tests/run_tests.py` |
+| Helper coverage on `tests/out/vmf` | **75.0%** with the guard, 95.8% without (was 71.1% after Phase 4) | `python tests/measure_recognition_fidelity.py tests/out/vmf` |
+| Fuzz round-trip | **1000 / 1000**, 70 s, 84.1% avg helper coverage | `python tests/fuzz_roundtrip.py --iters 1000` |
+| All fixtures compile → reverse → recompile | 91/91 | (stage columns in the report) |
 | Example compiles | **17 / 18** (1 intentional failure: `broken_test.vmdsl`) | `for f in examples/*.vmdsl; do python src/mapdsl.py compile "$f" -o /tmp/x.vmf; done` |
 | Preview render | OK (PNG emitted) | `python src/mapdsl.py preview …` |
 
@@ -540,12 +540,47 @@ TF2 maps (`arena_byre`, `koth_winter_ridge`, `arena_nucleus`, `mvm_coaltown`,
 world brush and none has a degenerate base, so `displacement_on_brush_entity`
 and `displacement_base_degenerate` do not reject real maps.
 
-**Open finding (not fixed): displacements on unrecognised solids are dropped.**
-All 277 `dispinfo` blocks in `arena_byre_d` sit on 6-sided solids and there is
-no degenerate base among them, yet only 116 reach the `.vmdsl`: the other 161
-brushes fall into the `raw` side-block fallback, which has no way to express
-`dispinfo`. Making the raw path emit a `displacement` block (or at least a loud
-marker) is the next fidelity win for terrain maps.
+**Open finding at the time (fixed in Phase 5): displacements on unrecognised
+solids were dropped.** All 277 `dispinfo` blocks in `arena_byre_d` sit on
+6-sided solids with no degenerate base, yet only 116 reached the `.vmdsl`. See
+Phase 5 below for the fix (277 of 277 now survive, `sum|dist|` identical).
+
+---
+
+## Phase 5 — Terrain fidelity (displacements that survive the round-trip)
+
+**Why:** the Phase 4 result above was the measurement that named the problem.
+161 of 277 byre displacements were being dropped, and the ones that were kept
+lost their per-vertex data (the reverse converter wrote the grids as comments).
+A terrain map converted with MapDSL was a flat copy of itself.
+
+| Work | Result |
+|---|---|
+| Grids written back verbatim | `normals`, `distances`, `alphas`, `triangle_tags`, `offsets`, `offset_normals`, `allowed_verts`, plus `startposition` and `normal`, are emitted as real blocks. Nothing is re-rounded: the strings come straight from the source |
+| Non-box bases | `recognize_displacement` no longer requires `recognize_box`. A terrain brush on an extruded prism is emitted as a named base brush and referenced with `base = ref(...)`, keeping its own sides |
+| Displaced brushes kept out of groups | `stairs`/`hollow`/`subtract` clusters are dropped when any member carries `dispinfo`; the helpers cannot express one, so clustering silently flattened the terrain (36 of the missing 161) |
+| Slanted faces | New `src/face_frame.py` derives the face's real corners and in-plane basis from the brush's half-spaces. `face = normal(nx ny nz)` selects a face no alias can name, and the emitted `startposition`/`normals` follow the face instead of an axis projection |
+| Explicit frame overrides | `startposition = (x y z)` and `normal = (x y z)` let the reverse converter put row0/col0 and the flat normal back exactly where they came from |
+| Sheared boxes | The parallelepiped factorisation now reads a pure shear off the matrix's diagonal (no rotation at all) and only falls back to QR/polar when the diagonal is degenerate. A shear no longer comes back as a -180 degree rotation; coverage on the stress corpus went 71.1% → 75.0% |
+
+End-to-end result with the Phase 5 build:
+
+| Map | Displacements kept | Vertex data | Re-compile |
+|---|---|---|---|
+| `arena_byre_d.vmf` | **277 / 277** | 7877 verts, `sum|dist|` 23949.3 (identical) | EXIT 0 |
+| `koth_winter_ridge_d.vmf` | **180 / 180** | 15412 verts, `sum|dist|` 706221.3 (identical) | EXIT 0, 4 power-4 advisories |
+
+Geometry on both maps still passes the decomposition-insensitive check
+(volume within 2%, identical union AABB), and a new fixture
+(`tests/vmdsl/displacement/disp_slant_normal.vmdsl`) pins the slanted case:
+compile → reverse → recompile matches on AABBs, volume, side attributes and
+displacement totals. Seven `verify_fixes` assertions cover the syntax, the
+face frame, the verbatim grids and the shear factorisation.
+
+**Remaining:** per-face `uaxis`/`vaxis` are still re-derived when a brush is
+recognised (reported by `vmf_roundtrip_check` as a side-attribute difference on
+real maps), and a brush with displacements on more than one face is not
+expressible yet.
 
 ---
 

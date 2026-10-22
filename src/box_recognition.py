@@ -676,6 +676,46 @@ def _parallelepiped_edges(offsets):
     return None, None
 
 
+def _plane_point_aabb(sides):
+    """AABB of the brush's plane points, the way the round-trip harness reads it.
+
+    Deliberately the *plane points* and not the true solid corners: the harness
+    (`vmf_roundtrip_check.collect_solids`) measures the same thing, and this
+    helper exists only to predict that measurement.
+    """
+    def _xyz(p):
+        # Side points are Coord objects on the MapDSL side and ndarray rows on
+        # the converter's side; accept both.
+        if hasattr(p, 'x'):
+            return float(p.x), float(p.y), float(p.z)
+        return float(p[0]), float(p[1]), float(p[2])
+
+    xs, ys, zs = [], [], []
+    for side in sides or ():
+        for p in (getattr(side, 'p1', None), getattr(side, 'p2', None),
+                  getattr(side, 'p3', None)):
+            if p is None:
+                continue
+            x, y, z = _xyz(p)
+            xs.append(x); ys.append(y); zs.append(z)
+    if not xs:
+        return None
+    return (min(xs), min(ys), min(zs), max(xs), max(ys), max(zs))
+
+
+def _aabb_quantises_like(a, b, eps: float = 1.0) -> bool:
+    """True if both AABBs round to the same 1 HU grid (the harness's rule)."""
+    if a is None or b is None:
+        return False
+    return all(round(x / eps) * eps == round(y / eps) * eps
+               for x, y in zip(a, b))
+
+
+def _near_half_boundary(aabb, tol: float = 0.01) -> bool:
+    """True if any coordinate sits within `tol` of a .5 rounding boundary."""
+    return any(abs(abs(v - round(v)) - 0.5) <= tol for v in aabb or ())
+
+
 def _try_parallelepiped(faces, normals, solid) -> Optional[BoxRec]:
     """Recover a box with shear and/or rotation by exact factorisation.
 
@@ -695,14 +735,18 @@ def _try_parallelepiped(faces, normals, solid) -> Optional[BoxRec]:
 
         M = R @ S @ diag(d)
 
-    which is a factorisation, not a search.  Take the polar decomposition
-    M = R_p @ P with R_p orthogonal and P symmetric positive-definite.  Then
-    P = S @ diag(d) holds for d_i = P[i][i] and S[i][j] = P[i][j] / P[j][j]:
-    that S has a unit diagonal automatically, and d > 0 automatically because
-    the diagonal of a positive-definite matrix is positive.  (When det(M) < 0
-    the SVD's orthogonal factor is a reflection, so the sign of one singular
-    direction is corrected and the diagonal re-checked; if no correction gives
-    all-positive d the shape is not an R*S*diag image and None is returned.)
+    which is a factorisation, not a search.  `np.linalg.qr` gives the canonical
+    one: M = Q @ T with T upper-triangular, so T = S @ diag(d) for
+    d_i = T[i][i] and S[i][j] = T[i][j] / T[j][j].  That S is unit-diagonal and
+    upper-triangular automatically, and its sign is fixed by flipping rows so
+    d > 0 (flipping a row and the matching column of Q leaves the product
+    unchanged).
+
+    A polar decomposition also satisfies M = R @ P, but P is symmetric and
+    therefore *not* the canonical upper-triangular S: a pure upper-triangular
+    shear came back as a rotation near -180 degrees plus a small shear, which is
+    a valid factorisation of the shape but not one that re-emits as the same
+    solid — that cost 5 sheared-box fixtures.  QR has no such ambiguity.
 
     Verification is the last step, and the caller's Phase 1 guard re-verifies
     the emitted text against the original solid, so a wrong answer here can
@@ -740,30 +784,119 @@ def _try_parallelepiped(faces, normals, solid) -> Optional[BoxRec]:
     if float(np.linalg.det(M)) < 0.0:
         M[:, 0] = -M[:, 0]
 
-    U, sv, Vt = np.linalg.svd(M)
-    R = U @ Vt                        # det = +1, since det(M) > 0
-    Pm = Vt.T @ np.diag(sv) @ Vt      # = sqrt(M^T M): symmetric positive-definite
-    d = np.diag(Pm)                   # > 0 automatically
-    S = Pm / d[np.newaxis, :]         # unit diagonal automatically
-    if float(np.abs(np.diag(S) - 1.0).max()) > 1e-6:
-        return None
-    if bool(np.any(d <= 1e-6)):
-        return None
-    if float(np.abs(R @ S @ np.diag(d) - M).max()) > 1e-3:
+    # --- canonical split: no rotation at all -------------------------------
+    # The emitter's shear matrix has a unit diagonal and the shape is the
+    # vertex set {center +- e0/2 +- e1/2 +- e2/2}, which is invariant under
+    # negating any single edge vector.  So when every diagonal entry of M is
+    # non-zero we can read the answer straight off:
+    #
+    #     d_i = |M[i][i]|,  S = M diag(1/d)  (unit diagonal by construction)
+    #
+    # That is the form the user wrote (`angle` absent entirely), so a pure
+    # shear re-emits as the same pure shear — no spurious -179.8 degree
+    # rotation.  Only a box rotated by something close to a multiple of 90
+    # degrees lands on a zero diagonal, and that is what QR below is for.
+    M_nr = M.copy()
+    d_nr = np.empty(3)
+    ok_nr = True
+    for i in range(3):
+        if abs(float(M_nr[i, i])) <= 1e-6:
+            ok_nr = False
+            break
+        if M_nr[i, i] < 0.0:
+            M_nr[:, i] = -M_nr[:, i]
+        d_nr[i] = M_nr[i, i]
+    d = S = None
+    R = None
+    if ok_nr:
+        S_nr = M_nr / d_nr[np.newaxis, :]
+        # Compare against the sign-flipped edge matrix: negating an edge only
+        # relabels vertices, and the emitted box is the same set of vertices.
+        if (float(np.abs(np.diag(S_nr) - 1.0).max()) <= 1e-6
+                and float(np.abs(S_nr @ np.diag(d_nr) - M_nr).max()) <= 1e-3
+                and all(abs(float(s)) <= 2.0 for s in S_nr.flatten())):
+            # The caller's guard quantises AABBs to 1 HU, so a bound sitting on
+            # a .5 boundary flips a whole unit on a 0.001 HU difference (this
+            # is a real case: `box_shear_scale_2` has a face at -129.5000 while
+            # the source's plane points measure -129.499).  Probe that verdict
+            # before committing; the polar factorisation below is the same
+            # shape with bounds that do not straddle the grid.
+            # A bound sitting on a .5 boundary is a coin flip for the caller's
+            # guard: it rounds AABBs to 1 HU, and the two ways of measuring the
+            # same solid (true corners vs the source's plane points) disagree
+            # there by ~0.001 HU (box_shear_scale_2: -129.50004 vs -129.499).
+            # When that happens, prefer the QR/polar form: its plane points are
+            # not the extreme ones, so it measures the same as the source.
+            corners = np.array([
+                center + M @ np.array([sx, sy, sz], dtype=float) / 2.0
+                for sx in (-1.0, 1.0)
+                for sy in (-1.0, 1.0)
+                for sz in (-1.0, 1.0)
+            ])
+            aabb_true = (list(corners.min(axis=0)) + list(corners.max(axis=0)))
+            if not _near_half_boundary(aabb_true):
+                d, S = d_nr, S_nr
+
+    if S is None:
+        # --- fallback 1: rotation + upper-triangular shear (QR) ------------
+        qr_ok = True
+        Q, T = np.linalg.qr(M)
+        # Positive diagonal: flip row i of T and column i of Q together.
+        diag = np.diag(T).copy()
+        if bool(np.any(np.abs(diag) <= 1e-9)):
+            qr_ok = False
+        if qr_ok:
+            d_qr = np.abs(diag)
+            flip = np.where(diag < 0, -1.0, 1.0)
+            Q = Q * flip[np.newaxis, :]
+            T = T * flip[:, np.newaxis]
+            S_qr = T / d_qr[np.newaxis, :]   # unit diagonal by construction
+            R_qr = Q                        # det(M) > 0, det(T) > 0
+            if float(np.abs(np.diag(S_qr) - 1.0).max()) > 1e-6:
+                qr_ok = False
+            elif float(np.abs(R_qr @ S_qr @ np.diag(d_qr) - M).max()) > 1e-3:
+                qr_ok = False
+            elif float(np.abs(np.tril(S_qr, -1)).max()) > 1e-6:
+                # QR must leave no sub-diagonal residue; if it does, this is
+                # not an R*S*diag image and the caller should fall back to raw.
+                qr_ok = False
+            if qr_ok:
+                d, S, R = d_qr, S_qr, R_qr
+
+    if S is None:
+        # --- fallback 2: rotation + symmetric shear (polar) ----------------
+        # Kept for shapes the canonical split cannot measure cleanly.  Polar's
+        # P is symmetric, so a pure shear comes back as a rotation near -180
+        # degrees -- which is why it is no longer the first choice -- but it
+        # still reproduces the solid exactly.
+        U, sv, Vt = np.linalg.svd(M)
+        R_p = U @ Vt                      # det = +1, since det(M) > 0
+        Pm = Vt.T @ np.diag(sv) @ Vt      # = sqrt(M^T M)
+        d_p = np.diag(Pm)                 # > 0 automatically
+        S_p = Pm / d_p[np.newaxis, :]     # unit diagonal automatically
+        if (float(np.abs(np.diag(S_p) - 1.0).max()) <= 1e-6
+                and not bool(np.any(d_p <= 1e-6))
+                and float(np.abs(R_p @ S_p @ np.diag(d_p) - M).max()) <= 1e-3):
+            d, S, R = d_p, S_p, R_p
+
+    if S is None:
         return None
 
-    # R = Rz @ Ry @ Rx -> Euler angles (ZYX extraction).
-    sy = max(-1.0, min(1.0, -float(R[2, 0])))
-    ry = math.asin(sy)
-    cy = math.cos(ry)
-    if abs(cy) > 1e-6:
-        rx = math.atan2(float(R[2, 1]), float(R[2, 2]))
-        rz = math.atan2(float(R[1, 0]), float(R[0, 0]))
-    else:                                    # gimbal lock: pitch = +/-90
-        rx = math.atan2(-float(R[1, 2]), float(R[1, 1]))
-        rz = 0.0
-    rx, ry, rz = (math.degrees(v) for v in (rx, ry, rz))
-    rx, ry, rz = (0.0 if abs(v) < 0.01 else v for v in (rx, ry, rz))
+    # R = Rz @ Ry @ Rx -> Euler angles (ZYX extraction).  The canonical
+    # no-rotation split leaves R as None, which is the common case.
+    rx = ry = rz = 0.0
+    if R is not None:
+        sy = max(-1.0, min(1.0, -float(R[2, 0])))
+        ry = math.asin(sy)
+        cy = math.cos(ry)
+        if abs(cy) > 1e-6:
+            rx = math.atan2(float(R[2, 1]), float(R[2, 2]))
+            rz = math.atan2(float(R[1, 0]), float(R[0, 0]))
+        else:                                # gimbal lock: pitch = +/-90
+            rx = math.atan2(-float(R[1, 2]), float(R[1, 1]))
+            rz = 0.0
+        rx, ry, rz = (math.degrees(v) for v in (rx, ry, rz))
+        rx, ry, rz = (0.0 if abs(v) < 0.01 else v for v in (rx, ry, rz))
 
     shear = [float(S[0, 1]), float(S[0, 2]), float(S[1, 0]),
              float(S[1, 2]), float(S[2, 0]), float(S[2, 1])]

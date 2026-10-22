@@ -295,6 +295,30 @@ selector picks which face becomes the displacement surface; it must be a
 quadrilateral. If `face` is omitted the base must expose exactly one `+Z`
 quad, otherwise the compiler asks for an explicit selector.
 
+`face` accepts an axis alias (`top`, `-x`, …), a face index, or a direction
+for a face no alias can name — a 2:1 terrain slope is the common case:
+
+```
+displacement "slope" {
+    base = prism([(0 0) (128 0) (128 64) (0 96)] 32 "z")
+    face = normal(0.242536 0.970143 0)   # outward normal of the slanted face
+    power = 2
+    paint at (118 76 16) radius 48 height 24 falloff smooth
+}
+```
+
+The grid is laid out in the face's own frame (its real corners, its own
+in-plane axes), so painting and the emitted `startposition` land on the
+surface instead of on a world-axis projection of it. Two keys address that
+frame explicitly — both are written by `vmf_to_mapdsl` so a converted map
+reproduces the source grids exactly:
+
+* `startposition = (x y z)` — the corner the grid's `row0`/column 0 starts
+  from (otherwise derived from the face).
+* `normal = (x y z)` — the flat normal written into `normals` when no
+  `normals` block is given (otherwise the face's own normal is used; the
+  legacy axis snap only applies when the base's half-spaces are unknown).
+
 Every dispinfo grid can also be written out vertex by vertex (row count is
 `2^power + 1`, triangle tags are `2^power` rows of `2 * 2^power` tags):
 

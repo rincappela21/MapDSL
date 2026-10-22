@@ -913,5 +913,71 @@ test("stray control bytes outside strings are skipped, not fatal",
           if e.severity == 'error'],
      "vertical-tab byte rejected")
 
+print("\n=== Phase 5: displacement on slanted faces / verbatim grids ===")
+
+# A 2:1 terrain slope's normal is (0.24 0.97 0), which no axis alias can name.
+# `face = normal(...)` selects it by direction; the grid is then laid out in the
+# face's own frame instead of being projected onto a world axis.
+_slant_src = '''
+mapversion = "1"
+grid = "1"
+displacement "slope" {
+    base = prism([(0 0) (128 0) (128 64) (0 96)] 32 "z")
+    face = normal(0.242536 0.970143 0)
+    power = 2
+}
+'''
+_slant_ast = parse(_slant_src)
+test("`face = normal(...)` parses without errors",
+     not _slant_ast.errors,
+     f"errors={[e.message for e in _slant_ast.errors]}")
+
+_slant_vmf = emit_vmf(_slant_ast)
+_slant_start = None
+for _line in _slant_vmf.splitlines():
+    if '"startposition"' in _line:
+        _slant_start = _line.split('"')[3]
+        break
+# The slope's own corner: the +Z axis projection used to put the grid origin
+# at a point that is not on the face at all.
+_nums = [float(v) for v in (_slant_start or '""').strip('[]').split()[:3]]
+test("slanted displacement grid starts at a real face corner",
+     len(_nums) == 3 and abs(_nums[0]) < 1 and
+     abs(_nums[1] - 96) < 1 and abs(_nums[2]) < 1,
+     f"startposition={_slant_start!r}")
+test("slanted face keeps its real normal (not axis-snapped to +Y)",
+     '0.242536 0.970143' in _slant_vmf, "normal was snapped")
+
+# Reverse conversion must write the grids back, not strip them to comments: a
+# displacement that keeps only its base geometry silently flattens the map.
+from vmf_roundtrip_check import disp_totals as _disp_totals
+try:
+    from vmf_to_mapdsl import convert_vmf_text as _convert
+except Exception:                                    # pragma: no cover
+    _convert = None
+if _convert is not None:
+    _rt_dsl = _convert(_slant_vmf)
+    test("reverse converter names a slanted face by direction",
+         'face = normal(' in _rt_dsl, _rt_dsl[:400])
+    test("reverse converter writes displacement grids (not comments)",
+         'distances {' in _rt_dsl and '//   row0' not in _rt_dsl)
+    _rt_vmf = emit_vmf(parse(_rt_dsl))
+    _before = _disp_totals(_slant_vmf, is_path=False)
+    _after = _disp_totals(_rt_vmf, is_path=False)
+    test("displacement survives VMF -> DSL -> VMF",
+         _before == _after and _before['surfaces'] == 1,
+         f"before={_before} after={_after}")
+
+    # A pure shear used to come back from the polar decomposition as a rotation
+    # near -180 degrees plus a residual shear: the same shape, but not the one
+    # the user wrote and not something anyone can edit.
+    _shear_vmf = emit_vmf(parse(
+        'mapversion = "1"\ngrid = "1"\n'
+        'brush "b" { box((-128 -128 0) (128 128 128) shear=(0.5 0 0)) }\n'))
+    _shear_dsl = _convert(_shear_vmf)
+    test("pure shear re-emits as shear, without a -180 degree rotation",
+         'shear=(' in _shear_dsl and 'angle=(' not in _shear_dsl,
+         [ln for ln in _shear_dsl.splitlines() if 'box((' in ln][:1])
+
 print(f"\n\n=== SUMMARY: {passed} passed, {failed} failed ===")
 sys.exit(0 if failed == 0 else 1)

@@ -43,8 +43,17 @@ operation — `A = (0 0 0)-(128 128 128)`, `B = (64 64 0)-(192 192 128)`.*
   faces, and `power` outside 2–4
 - `subdiv = true` emits the flag but does not change the emitted grid —
   Source performs the subdivision at compile time
-- The reverse converter still writes displacement grids as comments, so a
-  VMF→MapDSL round-trip loses per-vertex height data
+- A brush carrying displacements on **more than one face** is not expressible
+  yet: `displacement` blocks attach one face each, and the reverse converter
+  skips such a brush's displacements rather than guessing which is which
+- Slanted faces work through `face = normal(nx ny nz)`; the grid is built in
+  the face's own frame, so it is correct for a slope and not just an
+  axis-aligned face. Faces that are quads but not rectangles (clipped
+  trapezoids) still fall back to the old projected grid
+- The reverse converter writes every grid back verbatim (`normals`,
+  `distances`, `alphas`, `triangle_tags`, `offsets`, `offset_normals`,
+  `allowed_verts`, plus `startposition`/`normal`), so a VMF→MapDSL→VMF
+  round-trip preserves per-vertex height data exactly
 
 ### Face-Reference System (§14)
 - Helper-aliases (`stairs1.treads`, `carved_room.cut`, `hollow.inner`, etc.)
@@ -107,13 +116,14 @@ operation — `A = (0 0 0)-(128 128 128)`, `B = (64 64 0)-(192 192 128)`.*
 ### Reverse Conversion (VMF → MapDSL)
 - Helper recognition is self-validating: a candidate that does not reproduce the
   original solid falls back to exact `raw` side data, so coverage is lost rather
-  than geometry. On the 88-fixture stress corpus that is **71.1% helper coverage**
-  (95.6% without the guard); the remaining 27 rejected solids are listed with
-  their measured cause in [ROADMAP.md](ROADMAP.md#remaining-rejections-27-solids-documented-rather-than-hidden).
-  The main classes are sheared cylinders/prisms/wedges (a `prism_shear` guess is
-  reached first and does not model a sheared circular cross-section) and sheared
-  boxes (the exact parallelepiped factorisation returns a valid but non-canonical
-  rotation+shear pair instead of the intended pure shear).
+  than geometry. On the 91-fixture stress corpus that is **75.0% helper coverage**
+  (95.8% without the guard); the remaining rejected solids are the sheared
+  cylinders/prisms/wedges (a `prism_shear` guess is reached first and does not
+  model a sheared circular cross-section). Sheared boxes now recover their
+  original pure shear instead of a valid-looking rotation near -180°.
+- Per-face texture axes (`uaxis`/`vaxis`) are not carried by the helper forms, so
+  they are re-derived on emission; `vmf_roundtrip_check` reports this as a
+  side-attribute difference on real maps even when the geometry is identical.
 
 #### Decompiler quirks (found on real TF2 maps)
 - Outputs written with `0x1B` field separators (VMEX-era decompilers) are
@@ -121,11 +131,18 @@ operation — `A = (0 0 0)-(128 128 128)`, `B = (64 64 0)-(192 192 128)`.*
   `.vmdsl`, and stray control bytes outside strings are skipped by the lexer
 - `!activator` / `!caller` / `!self` / `!player` / `!world` lex as single
   identifiers and are not reported as dangling output targets (§4.13)
-- Solids the reverse converter cannot recognise (`raw` brush fallback) lose
-  their `dispinfo`: on `arena_byre_d.vmf` 116 of 277 displacements survive the
-  round-trip. The displacement blocks that are emitted re-compile cleanly
-- On `koth_winter_ridge_d.vmf` the round-trip now completes with two
-  `displacement_power4_physics` warnings and no errors
+- Displacements are no longer limited to recognised boxes: a terrain brush on
+  an extruded prism is emitted as a named base brush plus `base = ref(...)`.
+  On `arena_byre_d.vmf` **277 of 277** displacements survive the round-trip
+  (`sum|dist| = 23949.3`, identical); `koth_winter_ridge_d.vmf` keeps all 180
+  (`sum|dist| = 706221.3`)
+- A displaced brush is never folded into a `stairs`/`hollow`/`subtract`
+  cluster any more: those helpers emit their own brushes and would silently
+  flatten the terrain (36 of the byre displacements used to disappear this
+  way)
+- On `koth_winter_ridge_d.vmf` the round-trip completes with four
+  `displacement_power4_physics` advisories (one per power-4 surface) and no
+  errors
 
 ### Brush Helpers
 - `polyhedron` works but uses scipy.spatial.ConvexHull (requires scipy)

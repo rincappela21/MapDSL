@@ -131,6 +131,12 @@ class Lexer:
                 # Only when followed by an alphanumeric or +/-. A standalone
                 # '.' (e.g. at end of sentence) is not part of an ident.
                 chars.append(self.advance())
+            elif (c == '*' and chars
+                  and not (self.peek(1).isalnum() or self.peek(1) in '_*')):
+                # Entity names may end in a wildcard: `door_red_spawn1_*`.
+                # Only a *trailing* '*' is absorbed, so `$w*2` still lexes as
+                # multiplication and a standalone `*` stays an operator.
+                chars.append(self.advance())
             else:
                 break
         return Token(TokenType.IDENT, ''.join(chars), start_line, start_col)

@@ -18,7 +18,8 @@ Dependencies on vmf_to_mapdsl.py:
 These are imported lazily to avoid circular imports.
 """
 from __future__ import annotations
-from dataclasses import dataclass
+import math
+from dataclasses import dataclass, field
 from typing import Optional
 
 
@@ -28,17 +29,33 @@ from typing import Optional
 
 @dataclass
 class DispRec:
-    """Recognized displacement on a solid."""
-    base_box: object           # BoxRec — the AABB of the base brush
-                               # (typed as object to avoid hard import; runtime
-                               #  instance is vmf_to_mapdsl.BoxRec)
-    disp_side_index: int       # which side of the solid carries dispinfo
-    disp_face_selector: str    # "top" / "bottom" / "+x" / "-x" / "+y" / "-y"
-    power: int                 # 2, 3, or 4
-    mat: str                   # displacement face material
-    normals_rows: list         # raw dispinfo normals rows (verbatim strings)
-    distances_rows: list       # raw dispinfo distances rows
-    alphas_rows: list
+    """Recognized displacement on a solid.
+
+    `base_box` is None when the base brush is not an axis-aligned box (terrain
+    brushes are usually extruded prisms).  The converter then emits the base
+    brush through the normal recognizer path and references it with
+    `base = ref("...")`, which keeps helper fidelity for the base and still
+    carries the displacement.
+    """
+    base_box: object = None    # BoxRec for an inline `base = box(...)`,
+                               # or None to emit the base as a named brush
+    disp_side_index: int = 0   # which side of the solid carries dispinfo
+    disp_face_selector: str = "top"   # alias, index, or `normal(nx ny nz)`
+    power: int = 3             # 2, 3, or 4
+    mat: str = ""              # displacement face material
+    # Per-vertex grids, verbatim (kept as strings so nothing is re-rounded).
+    normals_rows: list = field(default_factory=list)
+    distances_rows: list = field(default_factory=list)
+    alphas_rows: list = field(default_factory=list)
+    triangle_tags_rows: list = field(default_factory=list)
+    offsets_rows: list = field(default_factory=list)
+    offset_normals_rows: list = field(default_factory=list)
+    allowed_verts: list = field(default_factory=list)
+    startposition: object = None   # (x, y, z) from the source, or None
+    normal: object = None          # explicit flat normal override, or None
+    elevation: float = 0.0
+    subdiv: bool = False
+    flags: int = 0
 
 
 # ============================================================================
@@ -80,57 +97,59 @@ def _face_selector_for_normal(axis: tuple) -> str:
 
 
 def _extract_disp_rows(disp_info: dict, key: str) -> list:
-    """Extract row0..rowN strings from a dispinfo sub-block."""
-    deps = _get_deps()
-    _fmt_float = deps['_fmt_float']
+    """Return the raw `row0..rowN` strings for one dispinfo grid.
 
-    if key not in disp_info:
-        return []
-    sub = disp_info[key]
-    # vmf_mesh._parse_dispinfo stores these as list-of-lists for normals/distances
-    # and we need to re-serialize them back to VMF-style "x y z ..." strings.
-    if key == "normals":
-        out = []
-        for row in sub:
-            # row is list of [nx, ny, nz] triples.
-            parts = []
-            for v in row:
-                parts.extend([float(v[0]), float(v[1]), float(v[2])])
-            out.append(" ".join(_fmt_float(p) for p in parts))
-        return out
-    if key == "distances":
-        out = []
-        for row in sub:
-            out.append(" ".join(_fmt_float(float(v)) for v in row))
-        return out
-    if key == "alphas":
-        # Stored as raw rows in dispinfo — but vmf_mesh doesn't parse alphas.
-        # Try to get them from the raw block if available.
-        if isinstance(sub, list):
-            return sub
-        return []
-    return []
+    `_parse_dispinfo` keeps the source text for every grid, so a round-trip
+    never re-formats (and therefore never perturbs) displacement data.
+    """
+    rows = disp_info.get(f"{key}_rows")
+    return list(rows) if rows else []
 
 
 # ============================================================================
 # Displacement recognizer (Phase 4)
 # ============================================================================
 
+def _selector_for_normal(normal) -> Optional[str]:
+    """Name the face whose outward normal is `normal`.
+
+    Axis-aligned faces keep the readable alias (`top`, `+x`, ...); anything
+    else becomes a direction selector, because no alias can express a 2:1
+    terrain slope.
+    """
+    deps = _get_deps()
+    axis = deps['_axis_of_normal'](normal)
+    if axis is not None:
+        return _face_selector_for_normal(axis)
+    L = math.sqrt(sum(float(c) * float(c) for c in normal))
+    if L < 1e-9:
+        return None
+    nx, ny, nz = (float(c) / L for c in normal)
+    # %.6g keeps enough precision to re-identify the face after the brush has
+    # been re-emitted by a helper, without emitting 17 digits.
+    return "normal({:.6g} {:.6g} {:.6g})".format(nx, ny, nz)
+
+
 def recognize_displacement(solid) -> Optional[DispRec]:
-    """Recognize an axis-aligned box brush with a displacement on one face.
+    """Recognize a brush with a displacement on exactly one face.
+
+    The base may be any convex brush (box, prism, wedge, sheared thing) — the
+    old version required `recognize_box`, which silently dropped every terrain
+    brush built on an extruded prism.  When the base is not a box the caller
+    emits it as a named brush and references it, so the shape is preserved by
+    whatever recognizer does fit it.
 
     Returns DispRec on success, None on miss.
     """
     deps = _get_deps()
     _side_normal_robust = deps['_side_normal_robust']
-    _axis_of_normal = deps['_axis_of_normal']
     recognize_box = deps['recognize_box']
 
     disp_idx = None
     for i, side in enumerate(solid.sides):
         if getattr(side, 'dispinfo', None) is not None:
             if disp_idx is not None:
-                return None
+                return None      # several disp faces: not expressible yet
             disp_idx = i
     if disp_idx is None:
         return None
@@ -139,22 +158,32 @@ def recognize_displacement(solid) -> Optional[DispRec]:
     disp_normal = _side_normal_robust(disp_side)
     if disp_normal is None:
         return None
-    disp_axis = _axis_of_normal(disp_normal)
-    if disp_axis is None:
+    selector = _selector_for_normal(disp_normal)
+    if selector is None:
         return None
 
+    info = disp_side.dispinfo or {}
     box = recognize_box(solid)
-    if box is None:
-        return None
 
-    info = disp_side.dispinfo
+    startpos = info.get("startposition")
+    if startpos is not None:
+        startpos = tuple(float(c) for c in startpos)
+
     return DispRec(
         base_box=box,
         disp_side_index=disp_idx,
-        disp_face_selector=_face_selector_for_normal(disp_axis),
+        disp_face_selector=selector,
         power=int(info.get("power", 3)),
         mat=disp_side.material,
         normals_rows=_extract_disp_rows(info, "normals"),
         distances_rows=_extract_disp_rows(info, "distances"),
         alphas_rows=_extract_disp_rows(info, "alphas"),
+        triangle_tags_rows=_extract_disp_rows(info, "triangle_tags"),
+        offsets_rows=_extract_disp_rows(info, "offsets"),
+        offset_normals_rows=_extract_disp_rows(info, "offset_normals"),
+        allowed_verts=list(info.get("allowed_verts") or []),
+        startposition=startpos,
+        elevation=float(info.get("elevation") or 0.0),
+        subdiv=bool(info.get("subdiv")),
+        flags=int(info.get("flags") or 0),
     )

@@ -218,16 +218,210 @@ def collect_entities(path_or_text: str, is_path: bool = True):
     return out
 
 
+# ---------------------------------------------------------------------------
+# Attribute fidelity
+#
+# The geometry comparison above cannot see a lost face attribute: a map whose
+# displacements are all flattened, whose UVs default and whose lightmaps are
+# reset still has the same half-spaces, the same materials and the same
+# volume.  These collectors compare what actually got written, so a silent
+# attribute loss fails loudly instead of looking like a clean round-trip.
+# ---------------------------------------------------------------------------
+
+# Keys that cannot be compared across a recompile:
+#   id/hammerid  — editor-assigned, regenerated.
+#   sides        — a list of brush *side ids* (info_overlay, env_cubemap); the
+#                  ids are reallocated by the emitter, so the numbers differ
+#                  even when every referenced face is correct.
+_VOLATILE_ENTITY_KEYS = frozenset({"id", "hammerid", "sides"})
+
+
+def _norm_value(value) -> str:
+    """Normalise a keyvalue for comparison: numbers to 0.01, else text.
+
+    The forward emitter writes coordinates with 6 significant digits, so
+    `1191.3199` comes back as `1191.32` — a formatting round-off, not a
+    fidelity loss.  Comparing at 0.01 HU keeps that quiet while still catching
+    a dropped or altered keyvalue.
+    """
+    s = str(value).strip()
+    parts = s.split()
+    try:
+        return " ".join(f"{float(t) + 0.0:.2f}" for t in parts)
+    except ValueError:
+        return s
+
+
+def _norm_numbers(value) -> str:
+    """Normalise a numeric string so `[1 0 0 0] 0.25` == `[ 1 0 0 0 ] 0.2500`."""
+    import re
+    nums = re.findall(r'-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?', str(value))
+    return " ".join(f"{float(x):.4g}" for x in nums)
+
+
+def _iter_solid_kv(root):
+    """Yield each solid's keyvalue dict, world solids first.
+
+    `solid` is normally a list of (kv, child_names) pairs, but an entity that
+    happens to have a *keyvalue* called `solid` also lands under that key, as a
+    string — hence the type guards.
+    """
+    blocks = list(root.get("world", [])) + list(root.get("entity", []))
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        entries = block.get("solid")
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            kv = entry[0] if isinstance(entry, tuple) else entry
+            if isinstance(kv, dict):
+                yield kv
+
+
+def _disp_signature(side_kv) -> tuple:
+    """A compact fingerprint of a side's dispinfo block.
+
+    (power, surface count, vertex count, nonzero count, sum|dist|, max|dist|,
+    sum(alphas)).  A flattened displacement changes every one of the last
+    four; a reordered grid changes the sums.  Exact per-vertex equality is not
+    required because the forward emitter may legitimately re-emit rows with
+    different float formatting.
+    """
+    entries = side_kv.get("dispinfo")
+    if not entries:
+        return ()
+    dk = entries[0][0] if isinstance(entries[0], tuple) else entries[0]
+    if not isinstance(dk, dict):
+        return ()
+    power = int(float(dk.get("power", "3")))
+    grid_n = (1 << power) + 1
+
+    def rows(name):
+        block = dk.get(name)
+        if not block:
+            return []
+        blk = block[0][0] if isinstance(block[0], tuple) else block[0]
+        if not isinstance(blk, dict):
+            return []
+        return [blk.get(f"row{i}", "") for i in range(grid_n)]
+
+    dist = [float(v) for r in rows("distances") for v in r.split()]
+    alpha = [float(v) for r in rows("alphas") for v in r.split()]
+    nz = sum(1 for v in dist if abs(v) != 0.0)
+    return (power, grid_n * grid_n, nz,
+            round(sum(abs(v) for v in dist), 2),
+            round(max((abs(v) for v in dist), default=0.0), 2),
+            round(sum(alpha), 1))
+
+
+def collect_side_signatures(path_or_text: str, is_path: bool = True) -> list:
+    """Every side's (material, uaxis, vaxis, lightmapscale, disp signature)."""
+    text = (Path(path_or_text).read_text(encoding="utf-8", errors="replace")
+            if is_path else path_or_text)
+    root = vmf_mesh._parse_root(text)
+    out = []
+    for solid_kv in _iter_solid_kv(root):
+        for entry in solid_kv.get("side", []):
+            side_kv = entry[0] if isinstance(entry, tuple) else entry
+            if not isinstance(side_kv, dict):
+                continue
+            out.append((
+                side_kv.get("material", ""),
+                _norm_numbers(side_kv.get("uaxis", "")),
+                _norm_numbers(side_kv.get("vaxis", "")),
+                _norm_numbers(side_kv.get("lightmapscale", "16")),
+                _disp_signature(side_kv),
+            ))
+    return sorted(out)
+
+
+def collect_entity_signatures(path_or_text: str, is_path: bool = True) -> list:
+    """Every entity's (classname, sorted meaningful keyvalues).
+
+    Keys whose value is `0` or empty are skipped: those are the engine
+    defaults, and the forward emitter legitimately omits them.  Anything that
+    carries information (a target, a model, a message, a colour, a non-zero
+    flag) must survive verbatim.
+    """
+    text = (Path(path_or_text).read_text(encoding="utf-8", errors="replace")
+            if is_path else path_or_text)
+    root = vmf_mesh._parse_root(text)
+    out = []
+    for ent in root.get("entity", []):
+        if not isinstance(ent, dict):
+            continue
+        cls = ent.get("classname", "")
+        if cls == "func_detail":
+            continue          # unwrapped by design
+        kvs = tuple(sorted(
+            (k, _norm_value(v)) for k, v in ent.items()
+            if not isinstance(v, list)
+            and k not in _VOLATILE_ENTITY_KEYS
+            and _norm_value(v) not in ("", "0.00")
+        ))
+        out.append((cls, kvs))
+    return sorted(out)
+
+
+def disp_totals(path_or_text: str, is_path: bool = True) -> dict:
+    """Aggregate displacement statistics — the terrain-fidelity metric."""
+    sigs = [s[4] for s in collect_side_signatures(path_or_text, is_path=is_path) if s[4]]
+    return {
+        "surfaces": len(sigs),
+        "vertices": sum(s[1] for s in sigs),
+        "nonzero": sum(s[2] for s in sigs),
+        "sum_abs": round(sum(s[3] for s in sigs), 1),
+        "max_abs": max((s[4] for s in sigs), default=0.0),
+    }
+
+
+def _multiset_diff(a: list, b: list, label: str) -> tuple:
+    """Return (ok, message) for two sorted multidimensional signature lists."""
+    from collections import Counter
+    ca, cb = Counter(a), Counter(b)
+    only_a = list((ca - cb).elements())
+    only_b = list((cb - ca).elements())
+    if not only_a and not only_b:
+        return True, (f"[PASS] {label} match" +
+                      (f" ({len(a)} entries)" if a else " (none in either file)"))
+    msg = [f"[FAIL] {label} differ: {len(only_a)} only in A, {len(only_b)} only in B"]
+    for item in only_a[:3]:
+        msg.append(f"  only in A: {item}")
+    for item in only_b[:3]:
+        msg.append(f"  only in B: {item}")
+    return False, "\n".join(msg)
+
+
+def compare_attributes(a_path: str, b_path: str) -> list:
+    """Compare per-side and per-entity attributes between two VMFs.
+
+    Returns a list of (ok, message) pairs.  Keeping this separate from main()
+    lets tests and the real-map harness reuse the same judgement.
+    """
+    results = []
+    results.append(_multiset_diff(collect_side_signatures(a_path),
+                                  collect_side_signatures(b_path),
+                                  "Side attributes (material/uv/lightmap/disp)"))
+    results.append(_multiset_diff(collect_entity_signatures(a_path),
+                                  collect_entity_signatures(b_path),
+                                  "Entity keyvalues"))
+    return results
+
+
 def fmt_pt(p, eps=0.5):
     """Round to grid for stable comparison."""
     return tuple(round(v / eps) * eps for v in p)
 
 
 def main():
-    if len(sys.argv) < 3:
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    strict = "--strict" in sys.argv
+    if len(args) < 2:
         print(__doc__)
         sys.exit(1)
-    a_path, b_path = sys.argv[1], sys.argv[2]
+    a_path, b_path = args[0], args[1]
+    failures = []
 
     a_solids = collect_solids(a_path)
     b_solids = collect_solids(b_path)
@@ -250,6 +444,7 @@ def main():
         print(f"\n[PASS] Solid AABBs match ({len(a_aabbs)} solids, eps={eps} HU)")
     else:
         print(f"\n[FAIL] Solid AABBs differ")
+        failures.append("solids")
         # Show first few differences
         a_set = set(a_aabbs)
         b_set = set(b_aabbs)
@@ -267,6 +462,7 @@ def main():
         print(f"[PASS] Entity count + classnames + origins match ({len(a_e)})")
     else:
         print(f"[FAIL] Entities differ")
+        failures.append("entities")
         a_es = set(a_e)
         b_es = set(b_e)
         for e in sorted(a_es - b_es)[:5]:
@@ -294,12 +490,36 @@ def main():
     if vol_diff < vol_tol and union_match:
         print(f"[PASS] Decomposition-insensitive match (volume={a_total_vol:.1f} HU³, {len(a_solids)} solids)")
     else:
+        failures.append("volume")
         reasons = []
         if vol_diff >= vol_tol:
             reasons.append(f"volume A={a_total_vol:.1f} vs B={b_total_vol:.1f} (diff={vol_diff:.1f})")
         if not union_match:
             reasons.append(f"union AABB A={a_union_min}->{a_union_max} vs B={b_union_min}->{b_union_max}")
         print(f"[FAIL] Decomposition-insensitive mismatch: {'; '.join(reasons)}")
+
+    # Attribute fidelity: what geometry comparison cannot see.
+    print()
+    for ok, message in compare_attributes(a_path, b_path):
+        print(message)
+        if not ok:
+            failures.append("attributes")
+
+    a_disp = disp_totals(a_path)
+    b_disp = disp_totals(b_path)
+    same_disp = (a_disp["surfaces"] == b_disp["surfaces"]
+                 and a_disp["vertices"] == b_disp["vertices"]
+                 and abs(a_disp["sum_abs"] - b_disp["sum_abs"])
+                 <= max(1.0, 0.001 * a_disp["sum_abs"]))
+    if same_disp:
+        print(f"[PASS] Displacement data matches ({a_disp['surfaces']} surfaces, "
+              f"{a_disp['vertices']} verts, sum|dist|={a_disp['sum_abs']})")
+    else:
+        print(f"[FAIL] Displacement data lost: A={a_disp} B={b_disp}")
+        failures.append("displacements")
+
+    if strict and failures:
+        sys.exit(1)
 
 
 if __name__ == '__main__':

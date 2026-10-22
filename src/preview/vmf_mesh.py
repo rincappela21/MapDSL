@@ -207,61 +207,95 @@ def _parse_plane(plane_str: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 # Displacement parsing + tessellation
 # ---------------------------------------------------------------------------
 
+def _disp_row_block(disp_kv: dict, name: str) -> tuple[dict, list[str]]:
+    """Return (kv dict, row strings) for a `name { "row0" "..." }` sub-block.
+
+    Rows are returned verbatim, in `row0..rowN` order, because the reverse
+    converter writes them straight back into MapDSL (round-trip fidelity needs
+    the original text, not a re-formatted grid).
+    """
+    entries = disp_kv.get(name)
+    if not entries:
+        return {}, []
+    block = entries[0][0] if isinstance(entries[0], tuple) else entries[0]
+    if not isinstance(block, dict):
+        return {}, []
+    rows = []
+    while f"row{len(rows)}" in block:
+        rows.append(block[f"row{len(rows)}"])
+    return block, rows
+
+
 def _parse_dispinfo(disp_kv: dict) -> dict:
     """Parse a `dispinfo { ... }` block from a VMF side.
 
+    Everything Source stores is kept: the grid rows verbatim (so the reverse
+    converter can write them back untouched) plus the decoded grids the
+    preview tessellator uses.
+
     Returns a dict with:
-      - power: int (2, 3, or 4)
+      - power, grid_n
       - startposition: np.ndarray (3,)
       - normals: list of lists of [nx, ny, nz] (grid_n × grid_n)
       - distances: list of lists of float (grid_n × grid_n)
+      - alphas: list of lists of int (grid_n × grid_n)
+      - *_rows: the raw row strings (normals, distances, alphas,
+                triangle_tags, offsets, offset_normals)
+      - allowed_verts: raw quoted entries, in document order
+      - elevation, subdiv, flags
     """
     import re
 
-    power = int(disp_kv.get("power", "3"))
+    power = int(float(disp_kv.get("power", "3")))
     grid_n = (1 << power) + 1  # 2^power + 1
 
     # Parse startposition: "[-256 -256 8 1]"
     startpos_str = disp_kv.get("startposition", "[0 0 0 1]")
-    startpos_m = re.search(r'\[([\d.\- ]+)', startpos_str)
-    if startpos_m:
-        parts = startpos_m.group(1).split()
-        startpos = np.array([float(x) for x in parts[:3]], dtype=np.float64)
+    nums = re.findall(r'-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?', startpos_str)
+    if len(nums) >= 3:
+        startpos = np.array([float(x) for x in nums[:3]], dtype=np.float64)
     else:
         startpos = np.zeros(3)
 
-    # Parse normals block: each row has grid_n × 3 floats.
-    normals = []
-    norm_entries = disp_kv.get("normals", [])
-    if isinstance(norm_entries, list) and norm_entries:
-        norm_kv = norm_entries[0][0] if isinstance(norm_entries[0], tuple) else norm_entries[0]
-        if isinstance(norm_kv, dict):
-            for i in range(grid_n):
-                row_str = norm_kv.get(f"row{i}", "")
-                vals = [float(x) for x in row_str.split()]
-                # Each vertex has 3 normal components.
-                row_normals = []
-                for j in range(grid_n):
-                    idx = j * 3
-                    if idx + 2 < len(vals):
-                        row_normals.append([vals[idx], vals[idx + 1], vals[idx + 2]])
-                    else:
-                        row_normals.append([0, 0, 1])
-                normals.append(row_normals)
+    def _grid(rows, per_vertex, cast, default):
+        grid = []
+        for i in range(grid_n):
+            row_str = rows[i] if i < len(rows) else ""
+            try:
+                vals = [cast(x) for x in row_str.split()]
+            except ValueError:
+                vals = []
+            row = []
+            for j in range(grid_n):
+                idx = j * per_vertex
+                if idx + per_vertex <= len(vals):
+                    chunk = vals[idx:idx + per_vertex]
+                    row.append(chunk[0] if per_vertex == 1 else chunk)
+                else:
+                    row.append(default() if callable(default) else default)
+            grid.append(row)
+        return grid
 
-    # Parse distances block: each row has grid_n floats.
-    distances = []
-    dist_entries = disp_kv.get("distances", [])
-    if isinstance(dist_entries, list) and dist_entries:
-        dist_kv = dist_entries[0][0] if isinstance(dist_entries[0], tuple) else dist_entries[0]
-        if isinstance(dist_kv, dict):
-            for i in range(grid_n):
-                row_str = dist_kv.get(f"row{i}", "")
-                vals = [float(x) for x in row_str.split()]
-                # Pad to grid_n if needed.
-                while len(vals) < grid_n:
-                    vals.append(0.0)
-                distances.append(vals[:grid_n])
+    _nk, normals_rows = _disp_row_block(disp_kv, "normals")
+    _dk, distances_rows = _disp_row_block(disp_kv, "distances")
+    _ak, alphas_rows = _disp_row_block(disp_kv, "alphas")
+    __, triangle_tags_rows = _disp_row_block(disp_kv, "triangle_tags")
+    _ok, offsets_rows = _disp_row_block(disp_kv, "offsets")
+    _onk, offset_normals_rows = _disp_row_block(disp_kv, "offset_normals")
+
+    normals = _grid(normals_rows, 3, float, lambda: [0.0, 0.0, 1.0])
+    distances = _grid(distances_rows, 1, float, 0.0)
+    alphas = _grid(alphas_rows, 1, lambda x: int(float(x)), 0)
+
+    allowed_verts = []
+    av_entries = disp_kv.get("allowed_verts")
+    if av_entries:
+        av_block = av_entries[0][0] if isinstance(av_entries[0], tuple) else av_entries[0]
+        if isinstance(av_block, dict):
+            for k, v in av_block.items():
+                allowed_verts.append(k)
+                if v != "":
+                    allowed_verts.append(v)
 
     return {
         "power": power,
@@ -269,6 +303,17 @@ def _parse_dispinfo(disp_kv: dict) -> dict:
         "startposition": startpos,
         "normals": normals,
         "distances": distances,
+        "alphas": alphas,
+        "normals_rows": normals_rows,
+        "distances_rows": distances_rows,
+        "alphas_rows": alphas_rows,
+        "triangle_tags_rows": triangle_tags_rows,
+        "offsets_rows": offsets_rows,
+        "offset_normals_rows": offset_normals_rows,
+        "allowed_verts": allowed_verts,
+        "elevation": float(disp_kv.get("elevation", "0") or 0),
+        "subdiv": str(disp_kv.get("subdiv", "0")).strip() not in ("", "0"),
+        "flags": int(float(disp_kv.get("flags", "0") or 0)),
     }
 
 
