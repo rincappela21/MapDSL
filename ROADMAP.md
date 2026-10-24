@@ -615,6 +615,54 @@ fuzz suites unchanged.
 
 ---
 
+## Diagnosis — Phase 5.2 candidate: the chamfered-box dead zone
+
+Visual review of the `--debug-visgroups` round-trips (Hammer + PNG isolations
+rendered with `run.py preview`, artifacts in `tests/out/`, Oct 2026) shows the
+~4,800 not-recovered world brushes across the four traced maps are **not** a
+miscellany — they are almost all boxes with 1–6 extra 45° corner cuts:
+
+| Map | not recovered | box+1cut | box+2cut | 3–6+ cuts | proper boxes | skew |
+|---|---|---|---|---|---|---|
+| `arena_byre_d` | 1015 | 181 | 354 | 456 | 9 | ~15 |
+| `de_dust2_d` | 795 | 338 | 207 | 212 | 37 | 1 |
+| `arena_nucleus_d` | 1059 | 235 | 198 | 587 | 0 | ~39 |
+| `de_inferno_d` | 1992 | 350 | 764 | 861 | 7 | ~10 |
+
+PNG isolations of representatives (`tests/out/single_*.png`) show: a 1776-long
+trapezoid playerclip beam (profile = hexagon extruded along X), a 988-tall
+pentagon-profile clip prism, a chicken-wire beam whose profile is a 6-gon with
+two parallel 26.57° walls — i.e. **polygon-profile prisms** — plus a
+parallelogram slab (z-sheared box) and one compound (45° chamfer + 26.57°
+slope in the same solid).
+
+**Mechanism (per-solid dispatch replay, `tests/out/nr_probe_orig.py`):** on the
+original planes, 100% of the not-recovered are *no-claim*. Two adjacent gates
+create a dead zone in `recognize_prism` / `recognize_chamfer`:
+
+1. `prism` requires **≥3 non-axis walls** (a Phase C false-positive guard) while
+   `chamfer` accepts **exactly 1** — so a box with 2+ chamfered corners is
+   claimed by neither. Measured unlock if the gate relaxes to ≥2 walls (keeping
+   every other FP gate: area/min-side/aspect/height, plus the validation guard):
+   byre **244**, dust2 **366**, nucleus **84**, inferno **1357** — **2051 solids**
+   that are clean of tool-texture policy and provably convex-polygon extrusions.
+2. `_NON_HELPER_MATERIALS` policy blocks helpers on playerclip / nodraw / skip /
+   trigger volumes: byre **465** + nucleus **666** 2+-cut shapes are shape-eligible
+   but policy-blocked (dust2/inferno: 0). Decision needed on whether invisible
+   volumes deserve helper form — semantically safe because validation re-compiles
+   every candidate anyway.
+3. The box+1cut family (~700 across maps) stays raw when the sloped face is
+   *not* 45° with horizontal-overhang rejected as "wedge-like" — those are
+   `clip()` shapes the clip branch refuses (e.g. 26.57° roof slopes).
+4. Small tails: 37 proper boxes (dust2, incl. ten 5×13×32 slats and two
+   224×256×257 walls) and ~150/map parallelogram slabs (z-shear the shear
+   solvers don't attempt).
+
+**Note:** `trigger` never appears — the "trigger boxes" seen in Hammer are
+playerclip/nodraw *tool-textured* world brushes (303–916 per map touch nodraw).
+
+---
+
 ## Suggested first week
 
 | Day | Work |
