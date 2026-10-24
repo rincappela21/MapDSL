@@ -584,6 +584,37 @@ expressible yet.
 
 ---
 
+## Landed — Phase 5.1: hollow must be a closed shell
+
+**Why:** the Phase 5 map runs left exactly one *wrong* result in the corpus.
+`recognize_hollow` accepted a 5-box "shell with one face open" (an old
+"no floor" allowance) and `hollow()` always emits six boxes, so the missing
+face was invented. On `de_inferno_d` that was five rooms: a 5632 × 6272 × 16 HU
+skybox floor under each, **+577,036,269 HU³ (+9.9% world volume)** and five
+phantom solids. The same allowance also added a floor to `arena_byre_d`'s
+overview room (one extra brush).
+
+**Fix:** only a closed 6-box shell is recognised — six distinct faces, one
+full-span slab each, equal thickness. That is provably the exact geometry
+`hollow(min, max, t)` emits, so a match can no longer fabricate, and a 5-box
+room loses the helper call (coverage) instead of gaining a brush (geometry).
+`recognize_multi_brush_groups` no longer tries 5-element subsets.
+
+| Map | Before | After |
+|---|---|---|
+| `de_inferno_d` | 5168 vs **5173** solids, volume off by 577.0 M HU³ (FAIL) | **5168 vs 5168**, volume identical to 0.1 HU³ (PASS) |
+| `de_inferno_d` AABB multiset | 51 source-only / 56 recompiled-only | **47 / 47**, all ±0.1 HU rounding |
+| `arena_byre_d` | 2313 vs **2314** solids, AABBs FAIL | **2313 vs 2313, AABBs match** (eps 1 HU) |
+| `arena_byre_d` side attrs | 8209 only in A / 8423 only in B | 8209 / **8417** |
+| `hollow` calls | byre 1, inferno 5 (all 5-box) | 0 (both emit exact boxes/subtract) |
+| Genuine 6-box shells | `de_dust2_d`, `de_dust_d` | **unchanged** (still `hollow(...)`) |
+
+`verify_fixes` 127 → **130** checks (open shell not collapsed, no brush invented
+in the empty floor footprint, closed shell still recognised). Round-trip and
+fuzz suites unchanged.
+
+---
+
 ## Suggested first week
 
 | Day | Work |

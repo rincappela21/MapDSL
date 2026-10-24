@@ -15,6 +15,16 @@ from lexer import Token, TokenType, lex
 from ast_nodes import *
 
 
+# Helpers that are written as a statement (`name(args) [as ident]`) and produce
+# brushes.  Valid at top level and inside an entity block (a brush-entity solid
+# can itself be a chamfered/clipped brush).
+MULTI_HELPER_STATEMENTS = frozenset({
+    'stairs', 'hollow', 'arch', 'revolve', 'subtract', 'intersect', 'union',
+    'hull', 'array', 'mirror', 'translate', 'rotate', 'scale', 'shear',
+    'clip', 'prism', 'bevel_brush', 'chamfer',
+})
+
+
 def _parse_coord_triple(text) -> tuple[float, float, float] | None:
     """Parse the string form of a coordinate (`parse_value` strips parens).
 
@@ -207,51 +217,9 @@ class Parser:
 
                 # Multi-brush helpers
                 if (t.type == TokenType.IDENT
-                        and t.value in ('stairs', 'hollow', 'arch', 'revolve',
-                                         'subtract', 'intersect', 'union', 'hull',
-                                         'array',
-                                         'mirror', 'translate', 'rotate', 'scale', 'shear',
-                                         'clip', 'prism', 'bevel_brush', 'chamfer')
+                        and t.value in MULTI_HELPER_STATEMENTS
                         and self.peek(1).type == TokenType.LPAREN):
-                    # BUG-ME-006: support optional `as <name>` syntax so
-                    # multi-brush helper output can be referenced via
-                    # face-refs like `stairs1.treads`. Without this, all
-                    # stairs share the same step_0/step_1/... naming and
-                    # face_ref resolution cannot disambiguate.
-                    helper_name = t.value
-                    multi_brushes = self.parse_multi_brush_helper()
-                    # Check for `as <name>` after the helper call.
-                    if (self.peek().type == TokenType.IDENT
-                            and self.peek().value == 'as'):
-                        self.advance()   # consume `as`
-                        group_name = self.expect(TokenType.IDENT).value
-                        # For single-brush transforms (clip, bevel_brush),
-                        # the `as` name IS the brush name (no prefix).
-                        # For multi-brush helpers (stairs, hollow), prefix
-                        # each sub-brush: stairs() as s1 -> s1_step_0
-                        if len(multi_brushes) == 1:
-                            multi_brushes[0].name = group_name
-                        elif len(multi_brushes) > 1:
-                            for b in multi_brushes:
-                                if b.name:
-                                    b.name = f"{group_name}_{b.name}"
-                                else:
-                                    b.name = group_name
-                        # If multi_brushes is empty (e.g., subtract where
-                        # cutter == parent), skip naming — there are no
-                        # brushes to name.
-                        # Also store group_name as a helper_param so the
-                        # emitter can reference it later if needed.
-                        for b in multi_brushes:
-                            b.helper_params['_group_name'] = group_name
-                    m.brushes.extend(multi_brushes)
-                    # Register all sub-brushes by name for ref() lookups.
-                    # If the helper call was `stairs(...) as s1` and produced
-                    # brushes named "s1_step_0", "s1_step_1", etc., they're
-                    # registered under those names.
-                    for b in multi_brushes:
-                        if b.name:
-                            self._brush_registry[b.name] = b
+                    m.brushes.extend(self._parse_multi_helper_statement())
                     continue
 
                 # entity classname "name" { ... }
@@ -429,6 +397,40 @@ class Parser:
         m.errors = self.errors
         return m
 
+    def _parse_multi_helper_statement(self) -> list:
+        """Parse `stairs(...)`, `chamfer(ref(...), ...) as name`, etc.
+
+        Used both at top level and inside an `entity { }` block, because the
+        reverse converter can emit a helper for a brush-entity solid (a
+        chamfered `func_areaportal` brush, for example).  The caller owns the
+        destination list; consumed `ref(...)` brushes are marked by
+        `parse_multi_brush_helper` and are filtered out by the entity path.
+        """
+        multi_brushes = self.parse_multi_brush_helper()
+        # BUG-ME-006: optional `as <name>` so multi-brush helper output can
+        # be referenced via face-refs like `stairs1.treads`.
+        if (self.peek().type == TokenType.IDENT
+                and self.peek().value == 'as'):
+            self.advance()   # consume `as`
+            group_name = self.expect(TokenType.IDENT).value
+            # For single-brush transforms (clip, bevel_brush) the `as` name
+            # IS the brush name.  Multi-brush helpers prefix each sub-brush:
+            # stairs() as s1 -> s1_step_0, s1_step_1, ...
+            if len(multi_brushes) == 1:
+                multi_brushes[0].name = group_name
+            elif len(multi_brushes) > 1:
+                for b in multi_brushes:
+                    b.name = f"{group_name}_{b.name}" if b.name else group_name
+            # If multi_brushes is empty (e.g. subtract where cutter == parent),
+            # there is nothing to name.
+            for b in multi_brushes:
+                b.helper_params['_group_name'] = group_name
+        # Register all sub-brushes by name for ref() lookups.
+        for b in multi_brushes:
+            if b.name:
+                self._brush_registry[b.name] = b
+        return multi_brushes
+
     def _recover_to_top_level(self):
         """Skip tokens until we reach a likely top-level statement boundary.
 
@@ -441,11 +443,9 @@ class Parser:
             'displacement', 'cubemap', 'light', 'light_spot', 'light_environment',
             'player_spawn', 'prop', 'ladder', 'trigger_multiple', 'trigger_once',
             'trigger_teleport', 'trigger_push',
-            'skybox', 'let', 'stairs', 'hollow', 'arch', 'revolve', 'clip', 'prism', 'bevel_brush', 'chamfer',
-            'subtract', 'intersect', 'union', 'hull', 'array', 'mirror', 'translate', 'rotate', 'scale', 'shear',
-            'include', 'prefab', 'instance', 'preset',
+            'skybox', 'let', 'include', 'prefab', 'instance', 'preset',
             'visgroup', 'preview',
-        }
+        } | MULTI_HELPER_STATEMENTS
         while self.peek().type != TokenType.EOF:
             t = self.peek()
             if t.type == TokenType.LBRACE:
@@ -1374,10 +1374,11 @@ class Parser:
                         for b in self._map.brushes:
                             if b.name == name:
                                 b.helper_params['_csg_consumed'] = True
-                    else:
-                        brush = self._brush_registry.get(name)
-                        if brush is not None:
-                            brush.helper_params['_csg_consumed'] = True
+                    # Entity brushes are not in m.brushes, so always mark the
+                    # registry entry as well (it points at the same object).
+                    brush = self._brush_registry.get(name)
+                    if brush is not None:
+                        brush.helper_params['_csg_consumed'] = True
             # Return as list[Brush]
             if isinstance(result, list) and result and isinstance(result[0], Brush):
                 return result
@@ -1496,10 +1497,10 @@ class Parser:
                     for b in self._map.brushes:
                         if b.name == name:
                             b.helper_params['_csg_consumed'] = True
-                else:
-                    brush = self._brush_registry.get(name)
-                    if brush is not None:
-                        brush.helper_params['_csg_consumed'] = True
+                # Also mark the registry entry: entity brushes live only there.
+                brush = self._brush_registry.get(name)
+                if brush is not None:
+                    brush.helper_params['_csg_consumed'] = True
 
         # Multi-brush helpers return lists of Brush objects
         if isinstance(result, list) and result and isinstance(result[0], Brush):
@@ -1813,6 +1814,24 @@ class Parser:
             if t.type == TokenType.IDENT and t.value == 'brush':
                 brush = self.parse_brush()
                 ent.brushes.append(brush)
+                # Register the name so `ref("name")` in a following helper
+                # statement inside this entity can resolve it.
+                if brush.name:
+                    self._brush_registry[brush.name] = brush
+                continue
+
+            # Helper statement inside an entity.  The reverse converter emits
+            # these for brush-entity solids it recognised (e.g. a chamfered
+            # func_areaportal brush): `brush "x_src" { box(...) }` followed by
+            # `chamfer(ref("x_src"), ...)`.  The helper's output becomes the
+            # entity's brush and the consumed source is dropped, matching the
+            # top-level semantics.
+            if (t.type == TokenType.IDENT
+                    and t.value in MULTI_HELPER_STATEMENTS
+                    and self.peek(1).type == TokenType.LPAREN):
+                ent.brushes.extend(self._parse_multi_helper_statement())
+                ent.brushes = [b for b in ent.brushes
+                               if not b.helper_params.get('_csg_consumed')]
                 continue
 
             # output OnOpen -> door1 Close() after 0.1 fire 1

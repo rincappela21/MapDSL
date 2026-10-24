@@ -327,7 +327,8 @@ def recognize_hollow(solids: list) -> Optional[HollowRec]:
       - wall_w (-X): (x1,y1,z1)-(x1+t,y2,z2)
 
     The outer AABB of all 6 boxes = hollow's (min, max). Each box's "thickness"
-    is the dimension perpendicular to its outer face — all should equal `t`.
+    is the dimension perpendicular to its outer face — all should equal `t`,
+    and all six faces must be present (see the n != 6 guard below).
 
     Returns HollowRec on success, None on miss.
     """
@@ -336,8 +337,13 @@ def recognize_hollow(solids: list) -> Optional[HollowRec]:
     _dominant_material = deps['_dominant_material']
 
     n = len(solids)
-    # Strict: hollow() produces exactly 6 boxes. Allow 5 (no floor case).
-    if n != 6 and n != 5:
+    # Strict: hollow() always emits exactly 6 boxes, so only a closed 6-box
+    # shell can be reproduced exactly.  A 5-box "shell with one face open"
+    # used to be accepted too, but hollow() still emits the missing box: on
+    # de_inferno_d that fabricated a floor slab under a skybox room (5632 x
+    # 6272 x 16 HU of new solid, +10% world volume).  Losing the helper call
+    # costs coverage; fabricating geometry costs the map.
+    if n != 6:
         return None
 
     # All solids must be boxes.
@@ -421,16 +427,15 @@ def recognize_hollow(solids: list) -> Optional[HollowRec]:
     if avg_thickness > span_x / 2 or avg_thickness > span_y / 2 or avg_thickness > span_z / 2:
         return None
 
-    # For a complete shell, all 6 faces should be present. We allow 5 (missing
-    # floor case) for the "no floor" pattern.
-    if len(faces_present) < 5:
+    # A complete shell needs all six faces, one box each.  Two boxes cannot
+    # share a face here: every box must span the full outer range on its two
+    # non-thin axes, so a face is covered by exactly one full slab.
+    if len(faces_present) != 6:
         return None
-    # The 5-or-6 faces must include both ±X, both ±Y, and at least one of ±Z
-    # (so we have a recognizable shell, not a random collection of boxes).
     x_faces = {f for f in faces_present if f[0] == 0}
     y_faces = {f for f in faces_present if f[0] == 1}
     z_faces = {f for f in faces_present if f[0] == 2}
-    if len(x_faces) < 2 or len(y_faces) < 2 or len(z_faces) < 1:
+    if len(x_faces) != 2 or len(y_faces) != 2 or len(z_faces) != 2:
         return None
 
     # Material: dominant across all sides of all solids.
@@ -595,8 +600,8 @@ def recognize_multi_brush_groups(solids: list) -> list:
 
     # Second pass: hollow detection. For each unconsumed box, find its
     # connected component (transitive closure of "adjacent or overlapping")
-    # of same-material boxes, then try recognize_hollow() on 5- and 6-element
-    # subsets of that component.
+    # of same-material boxes, then try recognize_hollow() on 6-element
+    # subsets of that component (a closed shell is the only exact match).
     from itertools import combinations
     for i in range(n):
         if consumed[i]:
@@ -613,12 +618,12 @@ def recognize_multi_brush_groups(solids: list) -> list:
                                            materials_cache,
                                            grid if use_grid else None,
                                            GRID_CELL_SIZE if use_grid else 512.0,
-                                           max_size=8)  # hollow groups are 5-6 elements
-        if len(component) < 5:
+                                           max_size=8)  # a shell is 6 boxes
+        if len(component) < 6:
             continue
 
-        # Try the full component first if it's exactly 5 or 6.
-        if 5 <= len(component) <= 6:
+        # Try the full component first if it's exactly 6.
+        if len(component) == 6:
             comp_solids = [solids[k] for k in component]
             rec = recognize_hollow(comp_solids)
             if rec is not None:
@@ -627,23 +632,18 @@ def recognize_multi_brush_groups(solids: list) -> list:
                 groups.append((tuple(sorted(component)), 'hollow', rec))
                 continue
 
-        # Otherwise, try all 6-subsets and 5-subsets of the component.
-        # Cap at 8 to avoid combinatorial explosion on large maps
-        # (C(8,5)=56, C(8,6)=28 — manageable. C(10,5)=252 — too slow.)
+        # Otherwise, try all 6-subsets of the component.  Cap at 8 to avoid
+        # combinatorial explosion on large maps (C(8,6)=28 is fine, C(10,6)=210
+        # is not).
         if len(component) > 8:
             continue
-        found = False
-        for size in (6, 5):
-            if found:
+        for combo in combinations(component, 6):
+            combo_solids = [solids[k] for k in combo]
+            rec = recognize_hollow(combo_solids)
+            if rec is not None:
+                for k in combo:
+                    consumed[k] = True
+                groups.append((tuple(sorted(combo)), 'hollow', rec))
                 break
-            for combo in combinations(component, size):
-                combo_solids = [solids[k] for k in combo]
-                rec = recognize_hollow(combo_solids)
-                if rec is not None:
-                    for k in combo:
-                        consumed[k] = True
-                    groups.append((tuple(sorted(combo)), 'hollow', rec))
-                    found = True
-                    break
 
     return groups

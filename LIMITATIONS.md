@@ -136,6 +136,14 @@ operation — `A = (0 0 0)-(128 128 128)`, `B = (64 64 0)-(192 192 128)`.*
   On `arena_byre_d.vmf` **277 of 277** displacements survive the round-trip
   (`sum|dist| = 23949.3`, identical); `koth_winter_ridge_d.vmf` keeps all 180
   (`sum|dist| = 706221.3`)
+- `hollow()` is only recognised from a **closed** six-box shell. A room built
+  as five separate brushes (four walls that stop under their own ceiling, or a
+  floor provided by a different brush) stays five brushes — or becomes a
+  `subtract()` — instead of being completed with an invented sixth box.
+  `hollow()` always emits six, so the old 5-box allowance fabricated geometry:
+  five open-topped skybox rooms on `de_inferno_d` each gained a
+  5632 × 6272 × 16 HU floor (+9.9% world volume). With the guard, that map
+  round-trips to 5168 vs 5168 solids with identical volume.
 - A displaced brush is never folded into a `stairs`/`hollow`/`subtract`
   cluster any more: those helpers emit their own brushes and would silently
   flatten the terrain (36 of the byre displacements used to disappear this

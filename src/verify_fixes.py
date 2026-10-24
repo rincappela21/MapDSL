@@ -979,5 +979,90 @@ if _convert is not None:
          'shear=(' in _shear_dsl and 'angle=(' not in _shear_dsl,
          [ln for ln in _shear_dsl.splitlines() if 'box((' in ln][:1])
 
+print("\n=== Entity helpers (found by --debug-visgroups map runs) ===")
+
+# A brush-entity solid can itself be a chamfered box; the reverse converter
+# emits a temp brush plus `chamfer(ref(...))` inside the entity.  The parser
+# used to accept only `brush`/`output`/keyvalues there, so the call was a
+# syntax error and (on de_inferno) recovery then re-parsed the temp brushes as
+# top-level solids, colliding on the name `chamfer_src`.
+_ent_src = '''
+mapversion = "1"
+grid = "1"
+entity func_areaportal {
+    brush "chamfer_src" {
+        box((112 1344 96) (128 1536 288))
+        mat = "tools/toolsareaportal"
+    }
+    chamfer(ref("chamfer_src"), (117.333 1472 256), (0 0.242536 0.970143), "negative")
+}
+'''
+_ent_ast = parse(_ent_src)
+test("chamfer() inside an entity parses without errors",
+     not _ent_ast.errors,
+     f"errors={[e.message for e in _ent_ast.errors]}")
+_ent = _ent_ast.entities[0] if _ent_ast.entities else None
+test("entity helper consumes its ref source brush",
+     _ent is not None and len(_ent.brushes) == 1,
+     f"brushes={[-1 if _ent is None else len(_ent.brushes)]}")
+_ent_vmf = emit_vmf(_ent_ast)
+_ent_solids = len(re.findall(r'^\s*solid\s*$', _ent_vmf, re.M))
+test("chamfered brush-entity solid is emitted exactly once",
+     _ent_solids == 1, f"solids={_ent_solids}")
+
+print("\n=== Hollow must be a closed shell (de_inferno_d false positive) ===")
+
+# de_inferno_d has a skybox room built as four walls that stop under their own
+# ceiling, with nothing below them.  The room is 2032 HU tall with 16 HU walls,
+# so the old "5-box shell, one face open" case accepted it (the 16 HU shortfall
+# sits inside the 1% span tolerance) and hollow() emitted the missing floor:
+# 5632 x 6272 x 16 HU of brand-new solid, +10% world volume.  Same geometry at
+# test scale below: 8 HU walls in a 1000 HU room.  The room must now fall
+# through to a decomposition that invents nothing, while a closed 6-box shell
+# must still be recognised.
+def _shell_dsl(with_floor, walls_full_height=False):
+    top = 1000 if walls_full_height else 992
+    boxes = [
+        ('ceiling', (0, 0, 992), (256, 256, 1000)),
+        ('wall_n', (0, 248, 0), (256, 256, top)),
+        ('wall_s', (0, 0, 0), (256, 8, top)),
+        ('wall_e', (248, 0, 0), (256, 256, top)),
+        ('wall_w', (0, 0, 0), (8, 256, top)),
+    ]
+    if with_floor:
+        boxes.append(('floor', (0, 0, 0), (256, 256, 8)))
+    out = ['mapversion = "1"', 'grid = "1"']
+    for name, lo, hi in boxes:
+        # A clip material keeps subtract() out of this test: it is about the
+        # shell recogniser, not about which helper wins.
+        out.append(f'brush "{name}" {{ box(({lo[0]} {lo[1]} {lo[2]}) '
+                   f'({hi[0]} {hi[1]} {hi[2]})) '
+                   f'mat = "tools/toolsplayerclip" }}')
+    return "\n".join(out) + "\n"
+
+_open_dsl = _convert(emit_vmf(parse(_shell_dsl(False))))
+test("5-box open shell is not turned into hollow()",
+     'hollow(' not in _open_dsl,
+     [ln for ln in _open_dsl.splitlines() if 'hollow(' in ln][:1])
+
+# The room floor is empty air in the source, so no emitted brush may span its
+# footprint.  hollow's floor brush did: (0 0 0)-(256 256 8).
+import vmf_roundtrip_check as _rt
+_open_solids = _rt.collect_solids(emit_vmf(parse(_open_dsl)), is_path=False)
+_slab = (8, 8, 0, 248, 248, 8)
+_invented = [s for s in _open_solids
+             if all(s[0][i] <= _slab[i] + 0.5 and s[1][i] >= _slab[i + 3] - 0.5
+                    for i in range(3))]
+test("no brush is invented in the empty floor region",
+     not _invented, f"invented={[s[:2] for s in _invented][:2]}")
+
+# A genuine hollow() written in MapDSL has walls that span the full height
+# (they overlap the floor and ceiling slabs), so its own output must still be
+# recognised as hollow().
+_closed_dsl = _convert(emit_vmf(parse(_shell_dsl(True, walls_full_height=True))))
+test("closed 6-box shell is still recognised as hollow()",
+     'hollow(' in _closed_dsl,
+     [ln for ln in _closed_dsl.splitlines() if 'hollow(' in ln][:1])
+
 print(f"\n\n=== SUMMARY: {passed} passed, {failed} failed ===")
 sys.exit(0 if failed == 0 else 1)
