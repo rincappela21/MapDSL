@@ -812,6 +812,8 @@ class Parser:
         _KWARG_HELPERS = {'box', 'cylinder', 'wedge', 'prism', 'angled_wall'}
         if helper_name in _KWARG_HELPERS:
             args, kwargs = self._parse_box_args()
+            if helper_name == 'prism':
+                args = self._remap_prism_profile(args)
             if helper_name not in brush_helpers.HELPERS:
                 self.error(f"unknown brush helper: {helper_name}")
             resolved_args = [self._resolve_ref(a) for a in args]
@@ -1015,7 +1017,7 @@ class Parser:
                     ref_name = self.expect(TokenType.STRING).value
                     self.expect(TokenType.RPAREN)
                     args.append(_BrushRef(ref_name))
-                elif val in ('angle', 'material', 'scale', 'shear'):
+                elif val in ('angle', 'material', 'scale', 'shear', 'origin'):
                     # Kwarg: consume the name, '=', and the value
                     self.advance()  # consume the kwarg name
                     if self.peek().type == TokenType.EQUALS:
@@ -1058,6 +1060,47 @@ class Parser:
 
         self.expect(TokenType.RPAREN)
         return args, kwargs
+
+    def _remap_prism_profile(self, args) -> list:
+        """Phase 5.2b: route text-path prism profile pairs into the right slots.
+
+        Profiles are emitted as `(a b)` pairs (first two numbers inside
+        parens) in the perpendicular plane. `parse_coord` fills them into
+        Coord(x=a, y=b, z=0) regardless of axis, while `brush_helpers.prism`
+        reads the profile from the two cross-section slots:
+        axis 'z' → (x, y), axis 'x' → (y, z), axis 'y' → (x, z).
+
+        Without this remap every text-authored prism on axis 'x'/'y' kept
+        only the second pair component and degenerated to a razor-thin
+        solid whose walls all shared a point — exactly the shape the
+        recognition guard then (correctly) refused to reproduce. The remap
+        only runs for plain 2D pairs (a Coord with z == 0); coordinates
+        from $vars or 3D literals pass through untouched.
+        """
+        from ast_nodes import Coord
+        if not args:
+            return args
+        profile = args[0]
+        axis = args[2] if len(args) > 2 else 'z'
+        if not isinstance(axis, str) or not isinstance(profile, list):
+            return args
+        if any(isinstance(c, _BrushRef) for c in profile):
+            return args
+        out = []
+        for c in profile:
+            if not isinstance(c, Coord) or getattr(c, 'z', 0.0) != 0.0:
+                out.append(c)
+                continue
+            a, b = c.x, c.y
+            if axis == 'x':
+                out.append(Coord(0.0, a, b))
+            elif axis == 'y':
+                out.append(Coord(a, 0.0, b))
+            elif axis == 'z':
+                out.append(Coord(a, b, 0.0))
+            else:
+                out.append(c)
+        return [out] + list(args[1:])
 
     def _parse_chamfer_args(self) -> tuple:
         """Parse chamfer() arguments with optional kwargs (angle=, keep=, material=).

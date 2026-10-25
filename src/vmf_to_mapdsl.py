@@ -3240,6 +3240,19 @@ class MapDSLEmitter:
         ]
         if pr.material:
             parts.append(f' "{pr.material}"')
+        # Phase 5.2b: carry the cap-plane anchor so a recognised prism
+        # re-compiles at its real world position instead of drifting to
+        # coordinate zero on the extrusion axis.
+        if getattr(pr, 'origin', None) is not None:
+            o = float(pr.origin)
+            if pr.axis == 'x':
+                off = (o, 0.0, 0.0)
+            elif pr.axis == 'y':
+                off = (0.0, o, 0.0)
+            else:
+                off = (0.0, 0.0, o)
+            parts.append(' origin=({} {} {})'.format(
+                *(_fmt_float(v) for v in off)))
         # Add shear= kwarg if the prism is sheared
         if hasattr(pr, 'shear') and pr.shear is not None and any(abs(s) > 0.01 for s in pr.shear):
             sh = pr.shear

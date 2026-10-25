@@ -284,6 +284,42 @@ def _apply_rotation_to_sides(sides: list, angle: tuple, center=None) -> list[Sid
     return new_sides
 
 
+def _apply_translation_to_sides(sides: list, offset) -> list[Side]:
+    """Translate a list of Side objects by an (dx, dy, dz) offset.
+
+    Phase 5.2b: lets text-authored prisms sit at a real world position. The
+    plain prism() grammar anchors the profile at the cross-section plane and
+    extrudes 0..height along the axis, so a prism recognised from a solid
+    whose cap planes sit at, e.g., x=-1440, can only round-trip when it can
+    state that anchor. Plane points shift by the offset; uaxis/vaxis axes
+    and rotation/lightmap-scale attributes are carried over unchanged (they
+    are basis/attribute data, not positions).
+    """
+    if offset is None:
+        return sides
+    if hasattr(offset, 'x'):
+        dx, dy, dz = float(offset.x), float(offset.y), float(offset.z)
+    else:
+        dx, dy, dz = (float(v) for v in offset)
+    if dx == 0.0 and dy == 0.0 and dz == 0.0:
+        return sides
+    new_sides = []
+    for s in sides:
+        p = s.plane
+        new_sides.append(Side(
+            plane=Plane(
+                Coord(p.p1.x + dx, p.p1.y + dy, p.p1.z + dz),
+                Coord(p.p2.x + dx, p.p2.y + dy, p.p2.z + dz),
+                Coord(p.p3.x + dx, p.p3.y + dy, p.p3.z + dz),
+            ),
+            material=s.material,
+            uaxis=s.uaxis, vaxis=s.vaxis,
+            rotation=s.rotation, lightmapscale=s.lightmapscale,
+            smoothing_groups=s.smoothing_groups,
+        ))
+    return new_sides
+
+
 def _apply_scale_to_sides(sides: list, scale: tuple, center=None) -> list[Side]:
     """Apply per-axis scale (sx, sy, sz) to a list of Side objects around a center.
 
@@ -2259,7 +2295,8 @@ def _split_concave_profile(pts_2d: list) -> list:
 
 def prism(profile: list, height: float = 64.0, axis: str = "z",
           material="concrete/concretewall001a",
-          angle: tuple = None, shear: tuple = None) -> list[Side]:
+          angle: tuple = None, shear: tuple = None,
+          origin: object = None) -> list[Side]:
     """Extrude a 2D polygon profile along an axis to create a prism.
 
     Args:
@@ -2310,11 +2347,13 @@ def prism(profile: list, height: float = 64.0, axis: str = "z",
                 # Pass shear through to the recursive call (sub-prisms are
                 # convex, so they take the normal code path which applies shear).
                 sub_sides = prism(sub_profile, height, axis, material, shear=shear)
+                sub_sides = _apply_translation_to_sides(sub_sides, origin)
                 brushes.append(Brush(sides=sub_sides))
             # Apply rotation to each brush's sides
             if angle is not None:
                 for b in brushes:
-                    b.sides = _apply_rotation_to_sides(b.sides, angle)
+                    b.sides = _apply_translation_to_sides(
+                        _apply_rotation_to_sides(b.sides, angle), origin)
             return brushes  # Return list[Brush] instead of list[Side]
 
     # Now safe to reverse winding for convex profiles (affects cap triangulation)
@@ -2369,8 +2408,12 @@ def prism(profile: list, height: float = 64.0, axis: str = "z",
     # Apply shear (before rotation)
     if shear is not None:
         sides = _apply_shear_to_sides(sides, shear)
-
-    return _apply_rotation_to_sides(sides, angle)
+    # Phase 5.2b: origin shifts the extrusion anchor so a text prism can sit
+    # anywhere in the world (rotate first, then translate — translation
+    # commutes with rotation only intrinsically, and "rotate about the
+    # authored origin then move" is the intuitive semantics).
+    return _apply_translation_to_sides(_apply_rotation_to_sides(sides, angle),
+                                       origin)
 
 
 def _slice_brush(brush: Brush, nx: float, ny: float, nz: float, d: float,

@@ -13,8 +13,15 @@ Dependencies on vmf_to_mapdsl.py:
 - _group_sides_into_faces: logical-face grouping
 - _opposite_pair_separation: distance between opposite cap planes
 - _dominant_material: material selection
-- _NON_HELPER_MATERIALS: reject invisible collision/trigger materials
 - _faces_adjacent_to_gap: gap-adjacent face filter
+
+Phase 5.2b: tool-textured solids (playerclip, nodraw, skip, trigger, ...)
+dropped it in this module now emitted as prisms() instead of rejected. The
+re-compile recognition guard (only run when a candidate is round-tripped
+and every emit_solid fallback path is exact) is the safety net, so a replay
+that does not reproduce the raw volume still loses its claim. This unlocks
+the big invisible clip/nodraw beams and chamfered columns that decompiled
+maps build as tool-textured world brushes (ROADMAP "Phase 5.2").
 
 These are imported lazily to avoid circular imports.
 """
@@ -36,6 +43,7 @@ class PrismRec:
     axis: str                # "x" | "y" | "z"
     material: str
     shear: tuple = None      # (sxy, sxz, syx, syz, szx, szy) or None
+    origin: object = None    # cap-plane anchor offset (Phase 5.2b) as Coord/s tuple
 
 
 @dataclass
@@ -144,7 +152,6 @@ def recognize_prism(solid) -> Optional[PrismRec]:
     _axis_index_of = deps['_axis_index_of']
     _opposite_pair_separation = deps['_opposite_pair_separation']
     _dominant_material = deps['_dominant_material']
-    _NON_HELPER_MATERIALS = deps['_NON_HELPER_MATERIALS']
 
     faces = _group_sides_into_faces(solid.sides)
     # Need at least 5 logical faces (triangular prism = 3 walls + 2 caps).
@@ -215,6 +222,17 @@ def recognize_prism(solid) -> Optional[PrismRec]:
     height = _opposite_pair_separation(cap_pair)
     if height < 1.0:
         return None
+    # Phase 5.2b: where the cap planes sit along the extrusion axis. The
+    # plain prism grammar anchors the profile at ax=0 and extrudes
+    # 0..height, so a solid whose caps live at, e.g., x=-1440 round-trips
+    # only if the anchor is carried along (the reverse emitter puts it in
+    # the prism()'s origin= kwarg). Pairs keyed at zero omit it.
+    try:
+        cap_min = min(float(p[cap_axis_idx]) for f in cap_pair for p in f.points)
+        if abs(cap_min) < 0.001:
+            cap_min = 0.0
+    except Exception:
+        cap_min = 0.0
 
     # Build the 2D profile. Each wall face has a plane that intersects the
     # cap plane in a line. The profile vertices are the intersections of
@@ -299,17 +317,20 @@ def recognize_prism(solid) -> Optional[PrismRec]:
             return None
 
     mat = _dominant_material(solid.sides)
-    # Phase 1 FP rejection: reject non-helper materials.
-    # These materials (player clip, skip, trigger, etc.) are invisible
-    # collision volumes that happen to have the right shape but aren't
-    # real prism outputs.
-    if mat in _NON_HELPER_MATERIALS:
-        return None
+    # Phase 5.2b: tool-textured invisible volumes (player clip, skip,
+    # trigger, ...) are NO LONGER rejected on material alone. They are
+    # exactly the shapes the user is reviewing in Hammer — those
+    # collision volumes implement as prisms, and the re-compile
+    # validation guard proves each candidate round-trips within
+    # tolerance before it is accepted. (Note: nodraw was never in the
+    # rejected set, blocklods are valid cutter materials.)
+    # Deps cleanup: _NON_HELPER_MATERIALS no longer needed here.
     return PrismRec(
         profile=[(float(x), float(y)) for x, y in profile],
         height=float(height),
         axis=cap_axis_name,
         material=mat,
+        origin=cap_min if cap_min else None,
     )
 
 

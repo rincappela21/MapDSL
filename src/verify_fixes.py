@@ -1111,5 +1111,29 @@ if _convert is not None:
          [ln.strip() for ln in _bevel_back.splitlines()
           if 'brush' in ln or 'prism(' in ln][:1])
 
+print("\n=== Phase 5.2b: tool-material prisms recover (material gate off) ===")
+
+# Phase 1 rejected invisible collision volumes (playerclip/skip/trigger/...)
+# on _dominant_material alone. Phase 5.2b drops that gate: the solids the
+# user reviews in Hammer as big red clip/nodraw volumes are genuine prisms
+# and the re-compile validation guard already proves every claim round-trips
+# within tolerance, so material alone is no reason to stay raw.
+if _convert is not None:
+    _clip_dsl = ('mapversion = "1"\ngrid = "1"\n'
+                 'brush "clip_beam" {\n'
+                 '    prism([(1120 -416) (1456 -416) (1424 -224) '
+                 '(1136 -224) (1120 -320)] 1776 "x" '
+                 '"tools/toolsplayerclip")\n}\n')
+    _clip_vmf = emit_vmf(parse(_clip_dsl))
+    _clip_back = _convert(_clip_vmf)
+    test("playerclip pentagon-profile beam round-trips as prism()",
+         'prism([' in _clip_back,
+         [ln.strip() for ln in _clip_back.splitlines() if 'prism(' in ln][:1])
+    _clip_line = " ".join(ln.strip() for ln in _clip_back.splitlines()
+                          if 'prism([' in ln)
+    test("prism keeps tools/toolsplayerclip through the round-trip",
+         'toolsplayerclip' in _clip_line,
+         _clip_line[:120])
+
 print(f"\n\n=== SUMMARY: {passed} passed, {failed} failed ===")
 sys.exit(0 if failed == 0 else 1)

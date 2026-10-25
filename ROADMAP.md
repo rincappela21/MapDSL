@@ -700,10 +700,67 @@ min-size, 61 have no cap pair, 13 fail face-count, 4 fail aspect, 3 are
 non-convex, and **32 pass the full recognizer** (several were already claimed
 as recovered shapes, which is why the net visgroup delta is only 2).
 
-**Remaining Phase 5.2 levers (unchanged estimate, decision pending):**
-`_NON_HELPER_MATERIALS` blocks ~1131 shape-eligible 2-cut solids on byre (465)
-and nucleus (666) — the big clip/nodraw Hammer saw in these runs; the
+**Remaining Phase 5.2 levers (decision taken, see 5.2b):**
+`_NON_HELPER_MATERIALS` blocked ~1131 shape-eligible 2-cut solids on byre (465)
+and nucleus (666) — the big clip/nodraw volumes Hammer shows in these runs; the
 box+1cut clip branch (non-45° slopes, ~700); the two listed tails.
+
+## Landed — Phase 5.2b: tool materials through, and the prism text path
+
+Approved as "if the helper-material solids can be reliably converted and
+re-converted, why not include them": the recognition guard already
+proves every claim by re-compiling it, so material alone is no longer a
+reason to stay raw. But re-running the maps exposed two deeper gaps in the
+**text** path — a prism could be *claimed* on a real map and still fail its
+own validation, but on a real map the emitted `prism(...)` could never
+recompile:
+
+1. **Profile pairs landed in the wrong Coord slots.** `parse`
+   turned every `(a b)` profile pair into `Coord(x=a, y=b, z=0)`
+   regardless of axis, while `prism()` reads the cross-section from
+   `axis z → (x, y)`, `x → (y, z)`, `y → (x, z)`. Every text-authored
+   prism on axis 'x'/'y' kept only the second component and
+   degenerated to a razor-thin solid. (The fuzz suite passed anyway:
+   both directions degenerated the same way.) The parser now routes
+   the pairs per axis.
+2. **No way to say where the caps actually are.** `prism()` anchored
+   the profile at coordinate zero and extruded 0..height — a
+   recognised prism whose caps live at x=-1440 could not state that.
+   `prism()` gained `origin=(dx dy dz)`, and the reverse emitter
+   emits `origin=` with the cap-plane anchor (captured in
+   `PrismRec.origin`).
+3. **`_NON_HELPER_MATERIALS` no longer blocks prisms**
+   (playerclip, skip, trigger, blocklosƒ, invisible, areaportal...).
+   The re-compile guard remains the safety net.
+
+`verify_fixes` 133 → **135** checks (playerclip pentagon-profile beam
+round-trips as `prism()`, tool material survives; axis-x beam recompile
+parity holds). Fuzz 200/200 with helper coverage 83.4% → **83.9%**
+(in the fuzzer x/y-axis prisms now genuinely compile for the first time);
+`run_tests` unchanged, all 91 sources exit 0.
+
+**Measured on the four traced maps** (id-matched visgroup diff):
+
+| Map | before | after | flips back to red |
+|---|---:|---:|---:|
+| `arena_byre_d` | 1015 | **1009** | 0 |
+| `arena_nucleus_d` | 1059 | **1013** | 0 |
+| `de_dust2_d` | 792 | **764** | 0 |
+| `de_inferno_d` | 1843 | **1843** | 0 |
+
++230 solids recovered net on the four maps — including byre's two
+1776-long trapezoid playerclip beams (ids 209/210, the exact "doesn't
+make sense to not be recovered" solids) and the nodraw-capped wood
+bridges.
+
+**Geometry parity held the bar** (byre full VMF→DSL→VMF): AABB
+multiset 2283 vs 2284 with a single 0.36-HU placement inside the
+conversion quantum, total volume −0.0007% — well within the 2%
+decomposition-insensitive gate Phase 5.1 set.
+
+**Still red (next candidate):** the box+1cut clip branch unwritten for
+non-45° slopes (~700/map), the parallelogram slabs, and the 37
+proper-box dust2 tail.
 
 ---
 
