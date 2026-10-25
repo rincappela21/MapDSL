@@ -1064,5 +1064,52 @@ test("closed 6-box shell is still recognised as hollow()",
      'hollow(' in _closed_dsl,
      [ln for ln in _closed_dsl.splitlines() if 'hollow(' in ln][:1])
 
+print("\n=== Phase 5.2: prism wall gate (box with 2+ corner chamfers) ===")
+
+# The old prism recognizer required ≥3 non-axis walls (a Phase C
+# false-positive guard), while recognize_chamfer accepts exactly one.  A box
+# with 2+ chamfered corners — a hexagon-profile prism, extremely common on
+# decompiled maps (see ROADMAP "Phase 5.2") — was claimed by NEITHER and fell
+# to raw.  The gate is now ≥2 non-axis walls; a 1-cut bevel is still
+# chamfer's job and must not be stolen.
+if _convert is not None:
+    # A square base with two opposite corners cut by 45°: 4 axis walls + 2
+    # 45° walls = exactly the dead-zone profile.  On the old gate this
+    # round-tripped to raw side data instead of prism().
+    _p2_dsl = ('mapversion = "1"\ngrid = "1"\n'
+               'brush "chamfered_pillar" {\n'
+               '    prism([(0 0) (256 0) (256 96) (224 128) (32 128) (0 96)] '
+               '128 "z" "dev/dev_measuregeneric01")\n}\n')
+    _p2_vmf = emit_vmf(parse(_p2_dsl))
+    _p2_back = _convert(_p2_vmf)
+    test("box with two 45° corner chamfers round-trips as prism()",
+         'prism([' in _p2_back,
+         [ln.strip() for ln in _p2_back.splitlines() if 'brush' in ln][:1])
+    # And it must be the prism the user wrote: same profile points.
+    _p2_line = " ".join(ln.strip() for ln in _p2_back.splitlines() if 'prism([' in ln)
+    test("prism profile points survive the round-trip"
+         " (0 96) (32 128) both present",
+         '(0 96)' in _p2_line and '(32 128)' in _p2_line,
+         _p2_line[:200])
+
+    # A box with exactly ONE 45° chamfer must not be claimed by the
+    # relaxed prism gate — that shape belongs to recognize_chamfer.
+    # (Pre-existing quirk, unrelated to this change: chamfer DOES claim
+    # such solids but recovers the wrong edge spec ("north+bottom 16"
+    # instead of "top+north 32"), so the validation guard rejects it and
+    # it falls back to raw.  Recorded as a Phase 5.3 candidate in
+    # ROADMAP.md.  This check guards the actual regression risk of the
+    # gate relaxation: prism stealing 1-cut bevels.)
+    _bevel_vmf = emit_vmf(parse(
+        'mapversion = "1"\ngrid = "1"\n'
+        'brush "bevel_wall" {\n'
+        '    chamfer((0 0 0) (256 256 128), "top+north", 32)\n'
+        '    mat = "dev/dev_measurewall01a"\n}\n'))
+    _bevel_back = _convert(_bevel_vmf)
+    test("single 45° chamfer is not stolen by the relaxed prism gate",
+         'prism([' not in _bevel_back,
+         [ln.strip() for ln in _bevel_back.splitlines()
+          if 'brush' in ln or 'prism(' in ln][:1])
+
 print(f"\n\n=== SUMMARY: {passed} passed, {failed} failed ===")
 sys.exit(0 if failed == 0 else 1)

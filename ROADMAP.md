@@ -663,6 +663,50 @@ playerclip/nodraw *tool-textured* world brushes (303–916 per map touch nodraw)
 
 ---
 
+## Landed — Phase 5.2 (first slice): prism gate + profile noise
+
+**Changes:**
+
+1. **Wall gate ≥3 → ≥2 non-axis walls.** A box with 2+ chamfered corners is
+   a convex-polygon-profile prism, so `recognize_prism` now accepts it; the
+   1-cut bevel still belongs to `recognize_chamfer` and is guarded by a new
+   check ("single 45° chamfer is not stolen by the relaxed prism gate").
+2. **Profile point snapping.** Decompiled VMFs carry ~1e-2 HU float noise in
+   wall plane points (e.g. z=-319.996 next to z=-320). The old round-to-0.001
+   dedupe kept the noise as a spare profile vertex, so the convex hull had 5
+   corners while the unique-point check demanded 6 — every textbook 2-cut
+   prism was rejected at the convexity stage. Points now snap to a 1/16 HU
+   grid (well inside the validation guard's 0.25 HU plane quantum).
+
+`verify_fixes` 130 → **133** checks. Fuzz (200 iters) and run_tests (91/91)
+unchanged, all green.
+
+**Measured map unlock (per-solid visgroup diff, same tool, old vs new):
+small — because the census overestimated, not because the fix is wrong:**
+
+| Map | before | after | flips |
+|---|---:|---:|---|
+| `arena_byre_d` | 1015 | 1015 | 0 |
+| `arena_nucleus_d` | 1059 | 1059 | 0 |
+| `de_dust2_d` | 794 | 792 | 2 recovered (5-side mixed-material walls claimed) |
+| `de_inferno_d` | 1993 | 1993 | 0 |
+
+The census's "2-cut" tag was a coarse 45°-face heuristic on raw sides; the
+real `recognize_prism` path is stricter. Stage-trace replay on the full dust2
+corpus (`tests/out/probe_dust2_stages.py`, methods in `tests/out/`): of 1990
+solids, 1527 have <2 non-axis walls (plain boxes and single chamfers — not
+prisms at all), 244 are 4-wall rectangular profiles (box territory), 106 fail
+min-size, 61 have no cap pair, 13 fail face-count, 4 fail aspect, 3 are
+non-convex, and **32 pass the full recognizer** (several were already claimed
+as recovered shapes, which is why the net visgroup delta is only 2).
+
+**Remaining Phase 5.2 levers (unchanged estimate, decision pending):**
+`_NON_HELPER_MATERIALS` blocks ~1131 shape-eligible 2-cut solids on byre (465)
+and nucleus (666) — the big clip/nodraw Hammer saw in these runs; the
+box+1cut clip branch (non-45° slopes, ~700); the two listed tails.
+
+---
+
 ## Suggested first week
 
 | Day | Work |

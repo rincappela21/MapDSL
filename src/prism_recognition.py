@@ -184,13 +184,18 @@ def recognize_prism(solid) -> Optional[PrismRec]:
                 continue
             if len(walls) < 3:
                 continue
-            # Phase C: reject bevel-like shapes. A beveled box has 6 axis
-            # faces + 1 chamfer, which the prism recognizer might accept
-            # as a prism (2 caps + 5 "walls"). But a real prism has ≥3
-            # NON-axis-aligned walls (polygon sides). If fewer than 3 walls
-            # are non-axis-aligned, it's a chamfered box, not a prism.
+            # Phase C / 5.2: the 1-cut bevel (6 axis faces + one chamfer)
+            # belongs to recognize_chamfer, so it must not be claimed here.
+            # A box with 2+ chamfered corners, on the other hand, is exactly
+            # a polygon-profile prism (e.g. cross-section hexagon extruded
+            # along an axis — real maps have thousands of these playersclip
+            # beams and wall chamfers; see ROADMAP "Phase 5.2"), and prism()
+            # reproduces it. So the gate is: at least 2 non-axis-aligned walls.
+            # The remaining false-positive gates below (profile area, min
+            # side, height, aspect ratio, non-helper materials) plus the
+            # re-compile validation guard still protect real boxes.
             non_axis_walls = [w for w in walls if _axis_of_normal(w.normal) is None]
-            if len(non_axis_walls) < 3:
+            if len(non_axis_walls) < 2:
                 continue
             cap_pair = caps
             wall_faces = walls
@@ -225,8 +230,18 @@ def recognize_prism(solid) -> Optional[PrismRec]:
             pts_2d.append((float(p[perp_axes[0]]), float(p[perp_axes[1]])))
     if len(pts_2d) < 3:
         return None
-    # Round to avoid float noise creating duplicate "unique" points.
-    pts_2d_unique = list({(round(x, 3), round(y, 3)) for x, y in pts_2d})
+    # Round/snap the projected points.  Two purposes:
+    # 1) dedupe exact duplicates, and
+    # 2) Phase 5.2: decompiled VMFs carry ~1e-2 HU float noise in the wall
+    #    plane points (e.g. z=-319.996 sitting next to z=-320 from a shared
+    #    vertex).  The previous round-to-0.001 dedupe kept that noise as an
+    #    extra profile vertex, so the convex hull emitted 5 corners while the
+    #    unique-point check demanded 6 — and every textbook prism on real maps
+    #    (playerclip beams, wall chamfers) was rejected.  Snap to a 1/16 HU
+    #    grid instead, which is well inside the validation guard's 0.25 HU
+    #    plane-offset quantum, so noise collapses onto the real vertex.
+    pts_2d_unique = list({(round(x * 16) / 16, round(y * 16) / 16)
+                          for x, y in pts_2d})
     if len(pts_2d_unique) < 3:
         return None
 
