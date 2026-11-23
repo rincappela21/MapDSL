@@ -114,7 +114,6 @@ from stairs_recognition import (
 # Reuse the existing VMF tokenizer + parser from the preview package.
 # It returns Solid/Side dataclasses with plane points + material + dispinfo.
 import vmf_mesh  # noqa: E402
-import numpy as np  # noqa: E402
 from console_compat import enable_utf8_console  # noqa: E402
 
 
@@ -1209,7 +1208,6 @@ def _forms_closed_volume(oriented_walls, parent_min, parent_max):
     cutter INTERIOR volume? Uses scipy HalfspaceIntersection."""
     from scipy.spatial import HalfspaceIntersection
     from scipy.optimize import linprog
-    import numpy as np
 
     halfspaces = []
     for (nx, ny, nz), d in oriented_walls:
@@ -1258,7 +1256,6 @@ def _simulate_and_verify(parent_min, parent_max,
                          fragment_indices, frag_aabbs):
     """A1 core: simulate subtract_brushes(parent, cutter) and verify fragment
     AABBs match observed. Returns 'match' or mismatch reason."""
-    import numpy as np
     from ast_nodes import Coord, Brush
     import brush_helpers
 
@@ -2996,6 +2993,14 @@ class MapDSLEmitter:
     # by construction — validating either would only cost time.
     _VALIDATION_EXEMPT = frozenset({'box', 'raw', 'displacement'})
 
+    # Safety net for the retry loop in `emit_solid`.  Termination is already
+    # guaranteed by `suppressed` growing with a DISTINCT kind per rejection, so
+    # this only matters if two strategies ever start returning the same kind.
+    # Keep it comfortably above the strategy count in `_emit_solid_dispatch`
+    # (14 today) — a cap at or below that would stop trying real strategies and
+    # drop the solid to `raw` while e.g. chamfer/frustum/box never ran.
+    _MAX_REJECTIONS = 32
+
     # Candidate kind -> counter it incremented in `self.stats`.  The variants
     # have their own suppression keys (so a wrong plain claim does not block
     # the sheared attempt) but share their family's counter, which is what the
@@ -3103,7 +3108,7 @@ class MapDSLEmitter:
                     self.stats[stat_key] -= 1
                 self.n_rejected += 1
                 suppressed.add(kind)
-                if len(suppressed) > 6:
+                if len(suppressed) >= self._MAX_REJECTIONS:
                     break
         finally:
             self._suppress = frozenset()
@@ -3193,16 +3198,28 @@ class MapDSLEmitter:
 
         Returns (text, was_recognized: bool, kind: str).
 
-        Tries (in order):
+        Tries (in order — this order is load-bearing, see the comments at the
+        two blocks that were moved for it):
           1. displacement recognizer (Phase 4)
-          2. cylinder recognizer (Phase 5)
-          3. wedge recognizer (Phase 5)
-          4. angled_wall recognizer (Phase 6 — rotated box, 6 faces)
-          5. bevel recognizer (Phase 6 — 7-face chamfered box)
-          6. clip recognizer (Phase 6 — best-effort sliced box)
-          7. prism recognizer (Phase 6 — extruded convex polygon)
-          8. box recognizer (Phase 2)
-          9. raw `side { ... }` fallback
+          2. cylinder recognizer (Phase 5 — plain, sheared, rotated)
+          3. wedge recognizer (Phase 5 — plain, rotated)
+          4. rotated/sheared box (Phase 6 — the unified box recognizer; runs
+             before the sheared wedge/prism attempts, which also accept a
+             sheared box's six antiparallel faces and fit it badly)
+          5. sheared wedge (Phase 5 — edge-vector approach)
+          6. angled_wall (Phase 6 — single-axis rotated box, legacy fallback)
+          7. prism recognizer (Phase 6 — extruded convex polygon, plain then
+             sheared; BEFORE chamfer, which a 5-6-face prism can match)
+          8. chamfer recognizer (Phase 6/D — emits chamfer(), or bevel()/clip()
+             in legacy_emit mode)
+          9. frustum recognizer (Phase 5.4 — tapered box)
+         10. box recognizer (Phase 2)
+         11. raw `side { ... }` fallback
+
+        Each strategy has its own suppression key (`self._suppress`), so the
+        caller can retire one recognizer and ask again without losing the
+        others; the variants that share a family counter are listed in
+        `_STAT_KEY`.
         """
         # Detect func_detail attribute (per design doc §4.7 — func_detail
         # entities unwrap to top-level world brushes with `func = detail`).

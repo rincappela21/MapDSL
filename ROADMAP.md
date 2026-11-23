@@ -996,6 +996,33 @@ different trade-off than the one this phase made, so they are left alone.
 The other remaining tails: 3–6-cut convex shapes that are neither prisms
 nor chamfers, and the blunt-wedge edge-spec mis-recovery noted under 5.2.
 
+### Deferred: splitting `vmf_to_mapdsl.py`
+
+At 5,340 lines it is the largest file in the project, and the recognizers
+have already been extracted (`box_`, `prism_`, `wedge_`, `cylinder_`,
+`chamfer_`, `angled_wall_recognition`, `displacement`), so the remaining bulk
+is in three parts that could be separated without touching the recognizers:
+
+| Part | Lines (approx.) | Pulls in |
+|---|---:|---|
+| `MapDSLEmitter` (dispatch + `_emit_*`) | 2,350 | recognizers, brush_helpers |
+| half-space guard (`_halfspace_*`, `_plane_*`, `_aabb_*`, `_volumes_*`) | 500 | numpy only |
+| entity/light shortcuts + `emit_document` | 800 | the emitter |
+
+The obstacle is import direction: recognizers reach back into this module
+through `_get_deps()` for `_group_sides_into_faces`, `_dominant_material`
+etc., so moving the emitter out first would make the cycle
+`emitter -> recognizer -> vmf_to_mapdsl -> emitter`. The guard helpers are
+the clean cut (pure geometry, numpy only, no recognizer deps) and should go
+first, as `geometry_guard.py`, with `vmf_to_mapdsl` importing them and
+`_get_deps` re-exporting the same names so the recognizers keep working
+unchanged.
+
+Not done as part of the 5.4 cleanup: a 2,000-line move wants its own commit
+and a full coverage re-measure (byre + dust2) to prove the guard modules were
+not disturbed, which is a poor trade for a change that buys no recognition.
+Do it the next time a *third* of a change lands in the emitter body.
+
 ---
 
 ## Suggested first week

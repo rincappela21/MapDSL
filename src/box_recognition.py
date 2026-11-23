@@ -324,7 +324,6 @@ def recognize_rotated_box(solid) -> Optional[BoxRec]:
     # (+n or -n) to use for each. Try all 6 permutations × 4 sign combos
     # (each column can be +n or -n, but the relative signs must give det=+1).
     # Pick the one whose Euler decomposition best reconstructs R.
-    import numpy as np
     import itertools
 
     pair_normals = [normals[p[0]] for p in pairs]
@@ -501,7 +500,6 @@ def recognize_rotated_box(solid) -> Optional[BoxRec]:
 
 def _axis_rotation(angle_deg: float, axis: int):
     """Rotation matrix for a single-axis rotation about X/Y/Z (ZYX convention)."""
-    import numpy as np
     t = math.radians(angle_deg)
     c, s = math.cos(t), math.sin(t)
     if axis == 0:
@@ -525,7 +523,6 @@ def _pair_plane_center(faces):
     off in z), and a centre that far out shifts every face of the emitted box.
     Plane distances are unaffected by which vertices survive triangulation.
     """
-    import numpy as np
 
     entries = []
     for f in faces:
@@ -576,7 +573,6 @@ def _unrotated_bounds(faces, R):
     different faces, which biases the mean, and a centre off by one unit moves
     every face of the emitted box by the same unit.
     """
-    import numpy as np
 
     pts = [np.asarray(p, dtype=float) for f in faces for p in f.points]
     if not pts:
@@ -661,7 +657,6 @@ def _parallelepiped_edges(offsets):
     Returns (edges, vertices) or (None, None).
     """
     import itertools
-    import numpy as np
 
     P = np.asarray(offsets, dtype=float)
     if len(P) != 8:
@@ -707,7 +702,6 @@ def _solid_corners(faces, tol: float = 0.05):
 
     Returns an (8, 3) array or None when the solid is not 8-cornered.
     """
-    import numpy as np
     from scipy.spatial import HalfspaceIntersection
     from scipy.optimize import linprog
 
@@ -779,7 +773,6 @@ def _plane_parallelepiped(faces):
 
     Returns (centre, E) or (None, None).
     """
-    import numpy as np
 
     if len(faces) != 6:
         return None, None
@@ -918,7 +911,6 @@ def _try_parallelepiped(faces, normals, solid) -> Optional[BoxRec]:
     the emitted text against the original solid, so a wrong answer here can
     only lose fidelity, never geometry.
     """
-    import numpy as np
 
     # Exact fit first (the source planes are exact; the corners are not).  The
     # corner route stays as the fallback for anything the plane solve rejects.
@@ -1109,7 +1101,6 @@ def recognize_frustum(solid) -> Optional[FrustumRec]:
 
     Real map case: byre 222, a 24x24 -> 16x16 playerclip volume.
     """
-    import numpy as np
 
     deps = _get_deps()
     _group_sides_into_faces = deps['_group_sides_into_faces']
