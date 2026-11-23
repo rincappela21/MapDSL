@@ -1080,17 +1080,108 @@ recompiles).
 the y-extruded trapezoid that must not come back as a sheared prism); fuzz
 200/200, 0 violations, helper coverage 92.5%.
 
-### Still red / backlog
+### Still red / backlog (as of 5.5; items 1 and 3 are addressed in 5.6)
 
-- **Rotated-profile prisms along an axis** (byre ~70 in the 6-face, 4-sloped
-  class; byre 909 a rhombus beam along x whose profile is rotated ~27°).
-  `prism` refuses (the profile projection leaves loose points), `wedge_sheared`
-  proposes a 16×1×18.5 box, `frustum` proposes `top_scale=0.99999`.  *Backlog
-  item 3 — same recognizer, same axis logic, deferred as agreed.*
+- **Rotated-profile prisms along an axis** — the guess was that byre's ~70
+  solids in the 6-face, 4-sloped class were rotated profiles whose projected
+  points go loose.  Measurement (5.6) says otherwise: only 2 of byre's 406 raw
+  solids refused on loose points (`1093`, `1695`, and correctly so — their wall
+  planes are tilted 0.87° off the extrusion axis, so they are not prisms at
+  all).  The ~70 were **gate-bound**: real prisms refused by the profile floors.
+  byre 909 is not a rhombus beam either — its profile is 1.3 HU thick.
 - **byre 780/793** — correct but unrepresentable at 1 HU (see 5.4).
 - **232 dust2 `chamfer` refusals with 3 axis faces** — solids where two
-  adjacent box faces are gone, so the "box + 1 cut" form cannot describe them;
-  they need a two-cut chamfer or a general 8-face convex form.
+  adjacent box faces are gone, so the "box + 1 cut" form cannot describe them.
+  They are axis prisms (three walls + two sloped caps) and are now claimed by
+  `prism` before chamfer is reached; the remaining chamfer refusals are the
+  "2 non-axis faces" class of 5.6 below.
+
+## Landed — Phase 5.6: exact profiles, the profile floors that outlived their reason
+
+The 5.5 residue was 406 byre / 240 dust2 raw solids. Two measurements split it
+into what was actually wrong:
+
+1. **The profile was recovered from points, not planes.** `recognize_prism`
+   projected the wall faces' stored points onto the cross-section plane and
+   took their convex hull, then demanded that *every* projected point be a hull
+   corner.  That is only true when the stored points happen to be the corners,
+   which is the common case on a decompiled brush but not a guarantee: a point
+   rounded onto the far side of the 1/16 HU dedupe grid shows up as a spare
+   vertex and the solid is refused (`8 projected points vs 6 hull corners`).
+   The profile is now the **intersection of the wall half-spaces** — every wall
+   is one edge, adjacent walls meet at the vertices — with the point-hull route
+   kept as the fallback (and the vertex order still starting at the
+   lexicographically smallest corner, so an axis-aligned profile emits exactly
+   what it did before).  Worth 10 dust2 solids on its own; the two remaining
+   byre loose-point solids are genuinely tilted and stay refused.
+2. **The profile floors were rejecting prisms, not slivers.** The aspect cap
+   (8) outlived the size floors it was tuned with and refused every long thin
+   prism — a 600×24 wall profile is aspect 21, a textbook `prism()`.  Measured
+   with `tests/out/probe_prism_gate2.py`, which disables the gates, takes the
+   guard's verdict once per solid and then reports which thresholds let
+   guard-accepted claims through:
+
+   | floors (area / side / aspect) | byre guard-ok | dust2 guard-ok |
+   |---|---:|---:|
+   | 64 / 4 / 8 (5.5) | 0 | 0 |
+   | 64 / 4 / 16 | 49 | 85 |
+   | 64 / 2 / 128 | 155 | 95 |
+   | **32 / 2 / 128 (chosen)** | **155** | **129** |
+   | 32 / 2 / unlimited | 155 | 129 |
+
+   32/2/128 is where both maps plateau.  155 of byre's 406 raw solids and 129
+   of dust2's 232 were prisms the guard re-compiles to the same half-spaces —
+   the gate was never the safety property.  A 2-HU edge is 32× the 1/16 HU
+   write grid, so an accepted profile is not a quantisation artefact.
+
+### Result
+
+| Map | 5.5 | now | raw 5.5 → now |
+|---|---:|---:|---:|
+| `arena_byre_d` | 81.9% | **88.8%** | 406 → 251 |
+| `de_dust2_d` | 87.8% | **94.9%** | 240 → 101 |
+
+The other five TF2 maps had not been re-measured since 5.3; with 5.6 they are:
+
+| Map | 5.3 | now | raw now |
+|---|---:|---:|---:|
+| `arena_nucleus_d` | 76.7% | **84.9%** | 292 |
+| `arena_ravine_d` | 83.8% | **98.2%** | 47 |
+| `arena_watchtower_d` | 83.1% | **91.3%** | 69 |
+| `arena_well_d` | 86.1% | **96.4%** | 72 |
+| `koth_winter_ridge_d` | 86.6% | **93.5%** | 96 |
+
+Seven-map total **81.9% → 92.9%** (raw 2,363 → 928 of 13,025 solids),
+displacements preserved on all seven.  CSV: `tf2_5_6_rest.csv`.
+
+CSVs: `tests/out/coverage/tf2_5_6.csv`, `css_5_6.csv`.  Displacements preserved
+(277/277, 67/67).  Geometry parity on byre's full VMF→DSL→VMF round-trip held:
+solids 2313 vs 2313, total volume −663,570 HU³ on 93.9 G HU³ (**−0.0007%**, the
+same as 5.2b), every AABB equal at the harness's 1-HU rounding.
+
+`verify_fixes` **148/148** (three new fixtures: a rotated pentagon profile whose
+plane points are nudged 0.08 HU along the faces, a 600×24 aspect-21 wall, and a
+3-HU profile edge); fuzz 200/200, 0 violations, helper coverage 92.7%.
+
+### Still red
+
+- **Six faces, four axis walls, two caps tilted differently** — byre 189, dust2
+  58.  These are *hexahedra*, not prisms: the top and bottom caps are not
+  parallel, so no shear reproduces them (`prism_sheared` claims dust2 24/451 and
+  the guard rejects the claim, correctly).  This is **backlog**, not a gate fix:
+  it needs a general 8-corner convex primitive (`hexahedron(...)`) —
+  brush_helpers building the six quads from the corners, recognition taking the
+  corner set from the existing `_solid_corners` and pairing opposite faces by
+  vertex incidence.  Deliberately not started; 92.9% is a good place to pause.
+- **byre 47** profile too small with `min_side=1.3` — genuinely 1-HU-thick
+  slivers, below any defensible floor.
+- **dust2 13 four-face solids** (tetrahedra — not prisms) and **2 solids whose
+  exact profile is a rectangle** that `recognize_box` still refuses (box noise,
+  not the prism path).
+- **byre 780/793** — correct but unrepresentable at 1 HU (see 5.4).
+- Relaxing the floors means the residue now spends 13 (byre) / 26 (dust2) extra
+  recompiles on claims the guard then rejects.  That is the price of the 155/129
+  recovered solids, and byre's coverage run still got faster (29.8 s → 25.9 s).
 
 ### Deferred: splitting `vmf_to_mapdsl.py`
 

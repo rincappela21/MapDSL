@@ -116,6 +116,102 @@ def _convex_hull_2d(points: list) -> Optional[list]:
     return hull
 
 
+def _profile_from_wall_planes(wall_faces, cap_axis_idx, cap_plane):
+    """Recover the cross-section polygon from the wall half-spaces.
+
+    The profile's vertices are where adjacent wall planes meet, so intersecting
+    the walls is exact while the walls' stored points are not: a decompiled
+    brush carries three arbitrary points per face, and on an axis-aligned
+    profile those happen to be corners but on a *rotated* profile they sit
+    mid-edge.  The old point-hull route therefore produced a smaller polygon
+    and its "every projected point is a hull corner" test refused a solid that
+    `prism()` reproduces exactly (ROADMAP 5.5 item 3).
+
+    Returns CCW vertices starting at the lexicographically smallest corner (the
+    order `_convex_hull_2d` produced, so an axis-aligned profile comes out
+    exactly as before), or None when the half-spaces do not bound a convex
+    polygon containing every wall point.
+    """
+    perp = [i for i in range(3) if i != cap_axis_idx]
+    planes = []
+    pts = []
+    for w in wall_faces:
+        n = w.normal
+        nl = math.sqrt(sum(float(c) ** 2 for c in n))
+        if nl < 1e-9 or not w.points:
+            return None
+        a = float(n[perp[0]]) / nl
+        b = float(n[perp[1]]) / nl
+        na = float(n[cap_axis_idx]) / nl
+        if abs(a) < 1e-6 and abs(b) < 1e-6:
+            return None
+        # The wall's plane is n.p = d.  Slice it at the cross-section plane
+        # (axis = cap_plane) so a small residual axis component is projected
+        # exactly instead of being folded into the offset.
+        d = sum(a * float(p[perp[0]]) + b * float(p[perp[1]])
+                + na * float(p[cap_axis_idx]) for p in w.points) / len(w.points)
+        planes.append((a, b, d - na * cap_plane))
+        for p in w.points:
+            pts.append((float(p[perp[0]]), float(p[perp[1]])))
+    if len(planes) < 3 or not pts:
+        return None
+
+    cx = sum(p[0] for p in pts) / len(pts)
+    cy = sum(p[1] for p in pts) / len(pts)
+    span = max(max(abs(p[0] - cx) for p in pts),
+               max(abs(p[1] - cy) for p in pts))
+    r = 4.0 * span + 1024.0
+    poly = [(cx - r, cy - r), (cx + r, cy - r),
+            (cx + r, cy + r), (cx - r, cy + r)]
+    for a, b, d in planes:
+        clipped = []
+        m = len(poly)
+        for i in range(m):
+            p1 = poly[i]
+            p2 = poly[(i + 1) % m]
+            d1 = a * p1[0] + b * p1[1] - d
+            d2 = a * p2[0] + b * p2[1] - d
+            if d1 <= 1e-6:
+                clipped.append(p1)
+            if (d1 > 1e-6) != (d2 > 1e-6):
+                t = d1 / (d1 - d2)
+                clipped.append((p1[0] + t * (p2[0] - p1[0]),
+                                p1[1] + t * (p2[1] - p1[1])))
+        poly = clipped
+        if len(poly) < 3:
+            return None
+
+    # Every wall point must lie inside the intersection.  A point outside means
+    # another wall clipped this one away -- the solid is not a convex extrusion
+    # of these walls (non-convex profile) and prism() would invent a shape.
+    for x, y in pts:
+        for a, b, d in planes:
+            if a * x + b * y - d > 0.5:
+                return None
+
+    # Snap to the 1/16 HU grid: decompiled points carry ~1e-2 noise, and this is
+    # well inside the guard's 0.25 HU plane-offset quantum.
+    snapped = [(round(x * 16) / 16, round(y * 16) / 16) for x, y in poly]
+    profile = []
+    for pt in snapped:
+        if not profile or pt != profile[-1]:
+            profile.append(pt)
+    while len(profile) > 1 and profile[0] == profile[-1]:
+        profile.pop()
+    if len(profile) < 3:
+        return None
+
+    area = 0.0
+    for i in range(len(profile)):
+        x1, y1 = profile[i]
+        x2, y2 = profile[(i + 1) % len(profile)]
+        area += (x2 - x1) * (y2 + y1)
+    if area > 0:                      # clockwise -> reverse to CCW
+        profile.reverse()
+    start = profile.index(min(profile))
+    return profile[start:] + profile[:start]
+
+
 def _order_polygon_ccw(points: list) -> list:
     """Order 2D polygon points CCW starting from the lowest-x point.
 
@@ -133,17 +229,32 @@ def _order_polygon_ccw(points: list) -> list:
 # they are named here because the re-compile validation guard, not the gate,
 # is what actually decides whether a claim survives (see ROADMAP 5.2b), so the
 # thresholds are a coverage/triage knob rather than a safety property.
-MIN_PROFILE_AREA = 64.0      # HU^2 — an 8x8 profile
-MIN_PROFILE_SIDE = 4.0       # HU — shortest profile edge
-MAX_PROFILE_ASPECT = 8.0     # longest/shortest profile edge
+MIN_PROFILE_AREA = 32.0      # HU^2 — a 4x8 profile
+MIN_PROFILE_SIDE = 2.0       # HU — shortest profile edge
+MAX_PROFILE_ASPECT = 128.0   # longest/shortest profile edge
 #
-# These were 256/16 until Phase 5.5.  The old floors were tuned before the
-# re-compile guard existed and rejected real geometry: dust2's site-wall
-# ramps and byre's chamfered clip slivers are 4-8 HU on their shortest edge.
-# Measured on the 5.4 residue (tests/out/probe_prism_gate.py), the guards
-# accept 69/83 claims at 64/4 on dust2 and 27/28 on byre, where the old
-# floors accepted none — i.e. the gate was the only thing rejecting them and
-# every new claim the guard does accept reproduces the solid exactly.
+# These were 256/16, then 64/4 with an aspect cap of 8 (Phase 5.5).  The old
+# floors were tuned before the re-compile guard existed and rejected real
+# geometry; the aspect cap outlived them and rejected every long thin prism
+# (a 1000x30 wall profile is aspect 33).
+#
+# Chosen by measurement on the then-raw residue with
+# `tests/out/probe_prism_gate2.py`, which disables the gates, takes the guard's
+# verdict once per solid and then reports which thresholds let guard-accepted
+# claims through:
+#
+# | floors (area / side / aspect) | byre guard-ok | dust2 guard-ok |
+# |---|---|---|
+# | 64 / 4 / 8 (5.5) | 0 | 0 |
+# | 64 / 4 / 16 | 49 | 85 |
+# | 64 / 2 / 128 | **155** | 95 |
+# | 32 / 2 / 128 (chosen) | **155** | **129** |
+# | 32 / 2 / unlimited | 155 | 129 |
+#
+# 32/2/128 is where both maps plateau, and every solid it admits is one the
+# guard re-compiles to the same half-spaces — the gate was never the safety
+# property (see ROADMAP 5.2b/5.5).  A 2-HU edge is still 32x the 1/16 HU write
+# grid, so the emitted profile is not a quantisation artefact.
 
 
 # ============================================================================
@@ -262,56 +373,61 @@ def recognize_prism(solid) -> Optional[PrismRec]:
     # cap plane in a line. The profile vertices are the intersections of
     # adjacent wall planes (with each other AND with the cap plane).
     #
-    # Simpler approach: collect ALL plane points from the wall faces, drop
-    # the cap-axis component (project onto the perpendicular plane), and
-    # compute the convex hull of those 2D points. That hull = the profile.
+    # Preferred route: intersect the wall half-spaces (exact for rotated
+    # profiles, see _profile_from_wall_planes).  Fallback: collect ALL plane
+    # points from the wall faces, drop the cap-axis component and take the
+    # convex hull of those 2D points -- which is only the profile when the
+    # stored points are already the corners.
     perp_axes = [i for i in range(3) if i != cap_axis_idx]
-    pts_2d = []
-    for w in wall_faces:
-        for p in w.points:
-            pts_2d.append((float(p[perp_axes[0]]), float(p[perp_axes[1]])))
-    if len(pts_2d) < 3:
-        return miss(f"only {len(pts_2d)} projected wall points")
-    # Round/snap the projected points.  Two purposes:
-    # 1) dedupe exact duplicates, and
-    # 2) Phase 5.2: decompiled VMFs carry ~1e-2 HU float noise in the wall
-    #    plane points (e.g. z=-319.996 sitting next to z=-320 from a shared
-    #    vertex).  The previous round-to-0.001 dedupe kept that noise as an
-    #    extra profile vertex, so the convex hull emitted 5 corners while the
-    #    unique-point check demanded 6 — and every textbook prism on real maps
-    #    (playerclip beams, wall chamfers) was rejected.  Snap to a 1/16 HU
-    #    grid instead, which is well inside the validation guard's 0.25 HU
-    #    plane-offset quantum, so noise collapses onto the real vertex.
-    pts_2d_unique = list({(round(x * 16) / 16, round(y * 16) / 16)
-                          for x, y in pts_2d})
-    if len(pts_2d_unique) < 3:
-        return miss(f"only {len(pts_2d_unique)} distinct projected points")
+    profile = _profile_from_wall_planes(wall_faces, cap_axis_idx, cap_min)
+    if profile is None:
+        # Fallback: project the wall points and hull them.  This is only exact
+        # when the stored points are already profile corners, i.e. on an
+        # axis-aligned profile; `_profile_from_wall_planes` handles the rest.
+        pts_2d = []
+        for w in wall_faces:
+            for p in w.points:
+                pts_2d.append((float(p[perp_axes[0]]), float(p[perp_axes[1]])))
+        if len(pts_2d) < 3:
+            return miss(f"only {len(pts_2d)} projected wall points")
+        # Round/snap the projected points.  Two purposes:
+        # 1) dedupe exact duplicates, and
+        # 2) Phase 5.2: decompiled VMFs carry ~1e-2 HU float noise in the wall
+        #    plane points (e.g. z=-319.996 sitting next to z=-320 from a shared
+        #    vertex).  The previous round-to-0.001 dedupe kept that noise as an
+        #    extra profile vertex, so the convex hull emitted 5 corners while the
+        #    unique-point check demanded 6 — and every textbook prism on real maps
+        #    (playerclip beams, wall chamfers) was rejected.  Snap to a 1/16 HU
+        #    grid instead, which is well inside the validation guard's 0.25 HU
+        #    plane-offset quantum, so noise collapses onto the real vertex.
+        pts_2d_unique = list({(round(x * 16) / 16, round(y * 16) / 16)
+                              for x, y in pts_2d})
+        if len(pts_2d_unique) < 3:
+            return miss(f"only {len(pts_2d_unique)} distinct projected points")
 
-    # Compute convex hull of the 2D points. For a clean prism the points
-    # all lie on the boundary, so the hull = the profile polygon.
-    try:
-        hull_pts = _convex_hull_2d(pts_2d_unique)
-    except Exception:
-        return miss("convex hull raised")
-    if hull_pts is None or len(hull_pts) < 3:
-        return miss("degenerate convex hull")
-    # Convexity: _convex_hull_2d returns only the hull, so by construction
-    # it's convex. But verify all original points are on/inside the hull
-    # (a sanity check that this is actually a convex prism, not a
-    # non-convex shape that happened to merge into too few faces).
-    if len(hull_pts) != len(pts_2d_unique):
-        # Some points are interior — the profile is non-convex or the
-        # walls don't all live on the hull boundary. Skip.
-        return miss(f"{len(pts_2d_unique)} projected points vs {len(hull_pts)} "
-                    "hull corners: profile not convex / loose points")
+        # Compute convex hull of the 2D points. For a clean prism the points
+        # all lie on the boundary, so the hull = the profile polygon.
+        try:
+            profile = _convex_hull_2d(pts_2d_unique)
+        except Exception:
+            return miss("convex hull raised")
+        if profile is None or len(profile) < 3:
+            return miss("degenerate convex hull")
+        # Convexity: _convex_hull_2d returns only the hull, so by construction
+        # it's convex. But verify all original points are on/inside the hull
+        # (a sanity check that this is actually a convex prism, not a
+        # non-convex shape that happened to merge into too few faces).
+        if len(profile) != len(pts_2d_unique):
+            # Some points are interior — the profile is non-convex or the
+            # walls don't all live on the hull boundary. Skip.
+            return miss(f"{len(pts_2d_unique)} projected points vs {len(profile)} "
+                        "hull corners: profile not convex / loose points")
 
-    # The convex hull already returns CCW-ordered points starting from the
-    # lexicographically smallest (x, y) point. This is deterministic and
-    # matches the forward compiler's processing order. The old _order_polygon_ccw
-    # (atan2 sort from centroid) produced a different starting point, causing
-    # the fragmenter to split differently on round-trip (pentagon vertex
-    # ordering bug). Using the hull's output directly fixes this.
-    profile = hull_pts  # already CCW from _convex_hull_2d
+    # Both routes return CCW points starting from the lexicographically
+    # smallest (x, y) point. This is deterministic and matches the forward
+    # compiler's processing order. The old _order_polygon_ccw (atan2 sort from
+    # centroid) produced a different starting point, causing the fragmenter to
+    # split differently on round-trip (pentagon vertex ordering bug).
 
     # 4 walls + a rectangular profile IS a box: leave it to recognize_box.
     # A non-rectangular (e.g. rhombic) 4-gon is a real prism, not a box.
@@ -326,12 +442,10 @@ def recognize_prism(solid) -> Optional[PrismRec]:
         if rect:
             return miss("rectangle profile: box's job")
 
-    # False-positive rejection: minimum size check.
-    # On decompiled maps, tiny triangular clip brushes (e.g., 8×24×200 HU
-    # player clips) match the prism pattern but are not real prisms.
-    # Require: area >= 256 HU², min_side >= 16 HU, height >= 16 HU.
-    # Also check aspect ratio (max_side/min_side <= 8) to reject elongated
-    # slivers that pass the area check but are just thin walls.
+    # False-positive rejection: minimum size check.  The thresholds are the
+    # module constants above (32 HU² / 2 HU / aspect 128, measured in Phase
+    # 5.6); they exist to keep obviously degenerate profiles out of the
+    # recompile path, not to decide what a prism is — the guard does that.
     if len(profile) >= 3:
         # Compute profile area, minimum and maximum side lengths
         area = 0.0
@@ -351,9 +465,8 @@ def recognize_prism(solid) -> Optional[PrismRec]:
         # The height floor used to be 16 HU, which rejected the real-map
         # parallelogram slabs (8 HU thick, e.g. byre solids 6/78/903/906).
         # Thickness adds no false-positive risk that the profile gates do not
-        # already cover: a slab must still be a real polygon extrusion with
-        # area >= 256 and min side >= 16, and the re-compile guard proves the
-        # emission before it is accepted.
+        # already cover: a slab must still be a real polygon extrusion and the
+        # re-compile guard proves the emission before it is accepted.
         if (area < MIN_PROFILE_AREA or min_side < MIN_PROFILE_SIDE
                 or height < 1.0):
             return miss(f"profile too small (area={area:.0f}, "

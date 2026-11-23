@@ -1255,5 +1255,84 @@ if _convert is not None:
          and 'shear=' not in _trap_back,
          _trap_line[:200] or _trap_back[:240])
 
+print("\n=== Phase 5.6: rotated profiles, long thin profiles ===")
+
+
+def _nudge_plane_points(vmf_text, delta=0.08):
+    """Slide each side's first and third plane point along the face.
+
+    The planes are untouched (both points stay in the face's plane), but the
+    points are no longer corners — which is what a decompiled brush's slightly
+    rounded plane points look like.  `delta` is 0.08 HU: past the recognizer's
+    1/16 HU dedupe grid, but far below the harness's 1-HU AABB rounding.
+    """
+    pat = re.compile(
+        r'\(\s*([-\d.eE+]+)\s+([-\d.eE+]+)\s+([-\d.eE+]+)\s*\)\s*'
+        r'\(\s*([-\d.eE+]+)\s+([-\d.eE+]+)\s+([-\d.eE+]+)\s*\)\s*'
+        r'\(\s*([-\d.eE+]+)\s+([-\d.eE+]+)\s+([-\d.eE+]+)\s*\)')
+
+    def repl(m):
+        vals = [float(g) for g in m.groups()]
+        p1, p2, p3 = vals[0:3], vals[3:6], vals[6:9]
+        edge = [p2[k] - p1[k] for k in range(3)]
+        length = sum(c * c for c in edge) ** 0.5 or 1.0
+        u = [c / length * delta for c in edge]
+        out = [tuple(p1[k] + u[k] for k in range(3)),
+               tuple(p2), tuple(p3[k] - u[k] for k in range(3))]
+        return ' '.join('(%.4f %.4f %.4f)' % p for p in out)
+
+    return pat.sub(repl, vmf_text)
+
+
+if _convert is not None:
+    # The profile's vertices are where adjacent wall planes meet, so it is
+    # recovered from the half-spaces.  The old route (project the wall points,
+    # take the hull) only worked when those points happened to be corners: on a
+    # ROTATED profile they sit mid-edge, the hull came out smaller than the
+    # solid, and the "every projected point is a hull corner" test refused
+    # geometry prism() reproduces exactly (byre 1093/1695).
+    # A pentagon profile, not a rotated rectangle: a rotated rectangle is a
+    # `box(..., angle=...)` and never reaches the prism path.
+    _rot_dsl = ('mapversion = "1"\ngrid = "1"\n'
+                'brush "rot" { prism([(0 0) (48 16) (40 60) (14 62) (-16 48)]'
+                ' 64 "x") }\n')
+    _rot_mid = _nudge_plane_points(emit_vmf(parse(_rot_dsl)))
+    _rot_back = _convert(_rot_mid)
+    _rot_line = " ".join(ln.strip() for ln in _rot_back.splitlines()
+                         if 'prism([' in ln)
+    test("rotated-profile prism with rounded plane points round-trips as prism()",
+         'prism([' in _rot_line and '"x"' in _rot_line,
+         _rot_line[:200] or _rot_back[:240])
+    _rot_src = _rt.collect_solids(_rot_mid, is_path=False)
+    _rot_dst = _rt.collect_solids(emit_vmf(parse(_rot_back)), is_path=False)
+    test("rotated-profile prism keeps its bounds and volume",
+         len(_rot_src) == 1 and len(_rot_dst) == 1
+         and all(abs(a - b) <= 0.5
+                 for a, b in zip(_rot_src[0][0], _rot_dst[0][0]))
+         and all(abs(a - b) <= 0.5
+                 for a, b in zip(_rot_src[0][1], _rot_dst[0][1])),
+         f"{_rot_src[:1]} vs {_rot_dst[:1]}")
+
+    # The aspect cap (8) outlived the size floors it was tuned with and refused
+    # every long thin prism — a 600x24 wall profile is aspect 21.  The 3-HU
+    # short edge is below the old 4-HU floor and above the 2-HU one.
+    _thin_dsl = ('mapversion = "1"\ngrid = "1"\n'
+                 'brush "thin" { prism([(0 0) (600 0) (580 24) (20 24)] 128 "z") }\n')
+    _thin_back = _convert(emit_vmf(parse(_thin_dsl)))
+    _thin_line = " ".join(ln.strip() for ln in _thin_back.splitlines()
+                          if 'prism([' in ln)
+    test("aspect-21 wall profile is not refused by the prism gate",
+         'prism([' in _thin_line and '"z"' in _thin_line,
+         _thin_line[:200] or _thin_back[:240])
+
+    _edge_dsl = ('mapversion = "1"\ngrid = "1"\n'
+                 'brush "edge" { prism([(0 0) (300 0) (290 3) (5 3)] 128 "z") }\n')
+    _edge_back = _convert(emit_vmf(parse(_edge_dsl)))
+    _edge_line = " ".join(ln.strip() for ln in _edge_back.splitlines()
+                          if 'prism([' in ln)
+    test("3-HU profile edge round-trips as prism()",
+         'prism([' in _edge_line and '"z"' in _edge_line,
+         _edge_line[:200] or _edge_back[:240])
+
 print(f"\n\n=== SUMMARY: {passed} passed, {failed} failed ===")
 sys.exit(0 if failed == 0 else 1)
