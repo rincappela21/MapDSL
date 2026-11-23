@@ -2671,6 +2671,39 @@ def _volumes_match(sides_a, sides_b,
     return abs(va - vb) <= max(abs_tol, rel_tol * max(va, vb))
 
 
+def _halfspace_sets_match_within(hs_a, hs_b, max_dn: int = 1,
+                                 max_dd: int = 2) -> bool:
+    """One-to-one ±quantum matching of two oriented half-space key sets.
+
+    The forward compiler regenerates every plane from regenerated trio
+    points, and its grid snapping can nudge a non-axis plane across one
+    plane-normal quantum boundary (0.005 per component) while rebuilding
+    the SAME geometry; the plane offset drifts a bucket or two with it
+    (d = n·p with support points far from the origin). Recognizer claims
+    that recompile to the same shape must still pass the guard.
+
+    Requires equal row counts and a one-to-one pairing; genuine structural
+    differences never survive. The guard still runs AABB + volume checks
+    on the underlying solids for whatever this accepts.
+    """
+    if len(hs_a) != len(hs_b):
+        return False
+    remaining = list(hs_b)
+    for ka in hs_a:
+        picked = None
+        for i, kb in enumerate(remaining):
+            if (abs(ka[0] - kb[0]) <= max_dn and
+                    abs(ka[1] - kb[1]) <= max_dn and
+                    abs(ka[2] - kb[2]) <= max_dn and
+                    abs(ka[3] - kb[3]) <= max_dd):
+                picked = i
+                break
+        if picked is None:
+            return False
+        remaining.pop(picked)
+    return not remaining
+
+
 def _halfspace_set(sides):
     """Frozenset of ORIENTED half-space keys for a collection of sides.
 
@@ -2704,6 +2737,185 @@ def _halfspace_set(sides):
         if key is not None:
             keys.add(key)
     return frozenset(keys)
+
+
+_HALFSPACE_AREA_EPS = 0.0625   # HU^2: a face smaller than the 0.25 HU plane
+                               # quantum squared is not expressible in VMF
+
+
+def _hs2_clip_poly(poly, a, b, c):
+    """Sutherland–Hodgman clip of a 2D polygon against a·x + b·y + c ≤ 0.
+
+    `poly` is a list of (x, y) numpy float pairs; returns the clipped
+    polygon (possibly empty).  Numerically forgiving: huge `c` distances
+    from far-off planes behave like half of the triangle being cut, exactly
+    the geometry of a sliver face being carved away by a neighbouring face.
+    """
+    if not poly:
+        return []
+    out = []
+    n = len(poly)
+    for k in range(n):
+        cur = poly[k]
+        nxt = poly[(k + 1) % n]
+        dc = a * cur[0] + b * cur[1] + c
+        dn = a * nxt[0] + b * nxt[1] + c
+        if dc <= 0:
+            out.append(cur)
+        if (dc < 0) != (dn < 0) and (dc != dn):
+            t = dc / (dc - dn)
+            out.append(cur + t * (nxt - cur))
+    return out
+
+
+def _halfspace_keys_shapewise(sides):
+    """Keys of the half-space set MINUS faces that carry no volume.
+
+    A face is decoration when its polygon (the plane clipped by every other
+    half-space) has (near-)zero area: a tangent plane touches the solid along
+    an edge or vertex only, and a sliver narrower than the VMF plane quantum
+    cannot be expressed by decompilers or compilers.  Decompiled solids drop
+    those faces; forward-emitted helpers keep them — same shape, different
+    decoration.  The plain half-space comparison rejects the exact shape on
+    that alone (e.g. `wedge()` emitted ramp faces whose tangent wall the
+    decompiler dropped, or a clip plane that grazes a box edge).
+
+    Return None when the pruning cannot be computed (e.g. the solid is not a
+    closed convex body) — the caller must then fall back to the exact keys.
+    """
+    pts_all = []
+    for side in sides or ():
+        trio = _side_points(side)
+        if trio is not None:
+            pts_all.extend(trio)
+    if not pts_all:
+        return None
+    n = len(pts_all)
+    interior = (sum(p[0] for p in pts_all) / n,
+                sum(p[1] for p in pts_all) / n,
+                sum(p[2] for p in pts_all) / n)
+
+    # Unique oriented planes as rows [nx, ny, nz, d] in the half-space
+    # convention n·x + d ≤ 0 = kept interior.
+    # NOTE: keep keys in ROW order — pruning zips keys with their rows, and a
+    # plain set's iteration order is arbitrary, which would mispair them.
+    rows = []
+    seen = set()
+    order = []
+    trio_by_key = {}          # first side trio per key, for the clip fallback
+    for side in sides or ():
+        key_pts = _side_points(side)
+        if key_pts is None:
+            continue
+        (ax, ay, az), (bx, by, bz), (cx, cy, cz) = key_pts
+        ux, uy, uz = bx - ax, by - ay, bz - az
+        vx, vy, vz = cx - ax, cy - ay, cz - az
+        nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+        length = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if length < 1e-9:
+            continue
+        nx, ny, nz = nx / length, ny / length, nz / length
+        d = nx * ax + ny * ay + nz * az
+        if nx * interior[0] + ny * interior[1] + nz * interior[2] > d:
+            nx, ny, nz, d = -nx, -ny, -nz, -d
+        key = (round(nx / _PLANE_NORMAL_QUANTUM), round(ny / _PLANE_NORMAL_QUANTUM),
+               round(nz / _PLANE_NORMAL_QUANTUM), round(d / _PLANE_OFFSET_QUANTUM))
+        if key in seen:
+            continue
+        seen.add(key)
+        order.append(key)
+        trio_by_key[key] = ((ax, ay, az), (bx, by, bz), (cx, cy, cz))
+        # After the flip, `n` points outward and the interior is n·x ≤ d —
+        # the corresponding half-space row (A·x + b ≤ 0) is (n, −d).
+        rows.append((nx, ny, nz, -d))
+    if len(rows) < 4:
+        return None
+
+    import numpy as _np
+    from scipy.spatial import HalfspaceIntersection
+
+    arr = _np.array(rows)
+    cen = _np.array(interior)
+    margin = _np.all(arr[:, :3] @ cen + arr[:, 3] < -1e-9)
+    if not margin:
+        from scipy.optimize import linprog
+        c = _np.zeros(3)
+        res = linprog(c, A_ub=arr[:, :3], b_ub=-arr[:, 3] - 1e-6,
+                      bounds=[(None, None)] * 3)
+        if not res.success:
+            return None
+        cen = res.x
+    try:
+        hs = HalfspaceIntersection(arr, cen)
+        verts = hs.intersections
+    except Exception:
+        return None
+
+    pruned = set(order)
+    i = 0
+    for key, (nx, ny, nz, d) in zip(order, rows):
+        # `d` here is the row's constant term; the outward plane form is
+        # n·x = −d, used for the on-plane vertex queries below.
+        onx, ony, onz, od = nx, ny, nz, -d
+        dist = verts[:, 0] * onx + verts[:, 1] * ony + verts[:, 2] * onz - od
+        on_plane = verts[_np.abs(dist) < 1e-5]
+        if len(on_plane) > 2:
+            clip_pts = on_plane
+        else:
+            # A sliver face can be SO thin that its plane does not survive
+            # the polytope's vertex list (fewer than 3 hull intersections
+            # land on it).  Fall back to clipping the face's OWN triangle
+            # against every other half-space: a face that clips away to
+            # nothing carries no volume either way.
+            clip_pts = _np.array(trio_by_key[key], float)
+        try:
+            from scipy.spatial import ConvexHull
+            from scipy.spatial.distance import pdist
+            if abs(onz) < 0.9:
+                u = _np.cross([onx, ony, onz], [0, 0, 1])
+            else:
+                u = _np.cross([onx, ony, onz], [0, 1, 0])
+            u = u / _np.linalg.norm(u)
+            v = _np.cross([onx, ony, onz], u)
+            if len(on_plane) > 2:
+                pts2 = _np.stack([clip_pts @ u, clip_pts @ v], axis=1)
+                fhull = ConvexHull(pts2)
+                area = fhull.volume          # area for a 2D hull
+                hv = clip_pts[fhull.vertices]
+                dia = float(pdist(hv).max()) if len(hv) > 1 else 0.0
+            else:
+                # Clip the trio's triangle (2D, in-plane) against every
+                # other half-space row (keep c·x + c_d ≤ 0).
+                p0 = clip_pts[0]
+                pts2 = _np.stack([(clip_pts - p0) @ u, (clip_pts - p0) @ v],
+                                  axis=1)
+                poly = [ _np.asarray(p, float) for p in pts2 ]
+                for j, (c_nx, c_ny, c_nz, c_d) in enumerate(rows):
+                    if j == i:
+                        continue
+                    base = c_nx * p0[0] + c_ny * p0[1] + c_nz * p0[2] + c_d
+                    au = c_nx * u[0] + c_ny * u[1] + c_nz * u[2]
+                    av = c_nx * v[0] + c_ny * v[1] + c_nz * v[2]
+                    poly = _hs2_clip_poly(poly, au, av, base)
+                    if not poly:
+                        break
+                if not poly:
+                    area, dia = 0.0, float('inf')
+                else:
+                    P2 = _np.array(poly)
+                    xs, ys = P2[:, 0], P2[:, 1]
+                    area = 0.5 * abs(float(_np.sum(
+                        xs * _np.roll(ys, -1) - _np.roll(xs, -1) * ys)))
+                    dia = (float(pdist(P2).max())
+                           if len(P2) > 1 else 0.0)
+            if dia > 1e-6 and (2.0 * area / dia) < 0.05:
+                pruned.discard(key)
+            elif area < _HALFSPACE_AREA_EPS:
+                pruned.discard(key)
+        except Exception:
+            continue
+        i += 1
+    return frozenset(pruned)
 
 
 class MapDSLEmitter:
@@ -2876,10 +3088,33 @@ class MapDSLEmitter:
                 # arrives triangulated (12 coplanar sides on a 6-face prism)
                 # and re-emits as 6 merged faces is the same shape; counting
                 # planes rejected it and forced a raw fallback.
-                ok = (len(brushes) == 1
-                      and _halfspace_set(brushes[0].sides) == halfspaces
-                      and _aabb_matches(solid.sides, brushes[0].sides)
-                      and _volumes_match(solid.sides, brushes[0].sides))
+                if len(brushes) == 1:
+                    hs_new = _halfspace_set(brushes[0].sides)
+                    if hs_new == halfspaces:
+                        ok = (_aabb_matches(solid.sides, brushes[0].sides)
+                              and _volumes_match(solid.sides, brushes[0].sides))
+                    elif _halfspace_sets_match_within(halfspaces, hs_new):
+                        # Exact key sets differ only by the forward compiler's
+                        # grid-snapping of regenerated plane trios: accept the
+                        # ±1-normal-quantum / ±2-offset-bucket agreement (see
+                        # _halfspace_sets_match_within) and let the same AABB
+                        # + volume gates decide.
+                        ok = (_aabb_matches(solid.sides, brushes[0].sides)
+                              and _volumes_match(solid.sides, brushes[0].sides))
+                    else:
+                        # Exact sets differ: accept only if the difference is
+                        # decoration — faces that carry no volume (tangent
+                        # walls a decompiler drops, sub-quantum slivers) — on
+                        # BOTH sides.  A real difference never survives the
+                        # shape-level pruning, so this cannot mask corruption.
+                        hs_orig_shape = _halfspace_keys_shapewise(solid.sides)
+                        hs_new_shape = _halfspace_keys_shapewise(brushes[0].sides)
+                        if (hs_orig_shape is not None and hs_new_shape is not None
+                                and hs_orig_shape == hs_new_shape):
+                            ok = (_aabb_matches(solid.sides, brushes[0].sides)
+                                  and _volumes_match(solid.sides, brushes[0].sides))
+                else:
+                    ok = False
         except Exception:
             # Something we cannot even re-compile is not something to trust.
             ok = False
@@ -3335,25 +3570,31 @@ class MapDSLEmitter:
             lines.append(f"{indent}}}")
             return "\n".join(lines)
         else:
-            # Point+normal form: create box + clip in a transform
-            src_name = f"{name}_src" if name else "chamfer_src"
-            box_lines = [f"{indent}brush \"{src_name}\"{'func = detail ' if is_detail else ''}{{"]
-            box_lines.append(f"{indent}    box(({self._fmt_pt(ch.min)}) ({self._fmt_pt(ch.max)}))")
-            if ch.material:
-                box_lines.append(f'{indent}    mat = "{ch.material}"')
-            box_lines.append(f"{indent}}}")
-            chamfer_parts = [
-                f"{indent}chamfer(ref(\"{src_name}\"),",
-                f" ({self._fmt_pt(ch.point)}),",
-                f" ({self._fmt_pt(ch.normal)}),",
-                f' "{ch.keep}"',
+            # Point+normal form: DIRECT form — one brush whose sides come
+            # from `chamfer((min) (max), (point), (normal), keep=...)`.
+            # The historical ref-form transform emitted TWO solids (the src
+            # box plus the sliced ref result), which the recognition guard
+            # can never accept (len(brushes) == 1) and which leaves a stray
+            # placeholder brush in any real conversion.
+            lines = [f"{indent}brush {self._fmt_name(name)}{'func = detail ' if is_detail else ''}{{"]
+            # ch.keep records which side of the PRE-CLIP box centre was kept
+            # (recognizer chirality).  The helper takes keep= relative to the
+            # outward normal, which ch.normal points at the discarded side —
+            # so the kept side is ALWAYS the negative one here, whatever the
+            # centre was doing.  This also avoids mis-adjudicating cuts that
+            # pass exactly through the box centre (the recognizer's keep test
+            # flips at numerical zero there).
+            parts = [
+                f"chamfer(({self._fmt_pt(ch.min)}) ({self._fmt_pt(ch.max)})",
+                f" ({self._fmt_pt(ch.point)})",
+                f" ({self._fmt_pt(ch.normal)})",
+                ' keep="negative"',
             ]
-            if name:
-                chamfer_parts.append(f') as {name}')
-            else:
-                chamfer_parts.append(")")
-            box_lines.append("".join(chamfer_parts))
-            return "\n".join(box_lines)
+            if ch.material:
+                parts.append(f' material="{ch.material}"')
+            lines.append(f"{indent}    {''.join(parts)})")
+            lines.append(f"{indent}}}")
+            return "\n".join(lines)
 
     def _emit_stairs(self, rec: StairsRec, name: Optional[str],
                      indent: str = "") -> str:

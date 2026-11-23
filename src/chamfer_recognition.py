@@ -266,9 +266,12 @@ def recognize_bevel(solid) -> Optional[BevelRec]:
     m_axis, m_sign = matching_face
     m_face_sign = 1 if m_sign > 0 else -1
     m_name = FACE_NAMES.get((m_axis, m_face_sign))
-    # Opposite face: outward sign = -(chamfer normal sign).
+    # Opposite face: directly decoded too.  The forward helper builds the
+    # cut plane from the two face signs verbatim, so BOTH face names take
+    # their sign from the chamfer normal's components (verified against all
+    # 12 edge specs with the edge-table probe).
     o_axis, o_sign = opposite_face
-    o_face_sign = -1 if o_sign > 0 else 1
+    o_face_sign = 1 if o_sign > 0 else -1
     o_name = FACE_NAMES.get((o_axis, o_face_sign))
     if m_name is None or o_name is None:
         return None
@@ -284,11 +287,11 @@ def recognize_bevel(solid) -> Optional[BevelRec]:
     # Solve for `amount` from the chamfer's plane_d:
     # For face_axes = [(i, s_i), (j, s_j)], with chamfer normal n:
     #   n[i] = s_i * 0.707, n[j] = s_j * 0.707, n[k] = 0 (k=edge_axis)
-    #   plane_d = n[i]*(coord_i - s_i*amount) + n[j]*(coord_j - s_j*amount)
-    #          = n[i]*coord_i + n[j]*coord_j - (n[i]*s_i + n[j]*s_j)*amount
-    #          = n[i]*coord_i + n[j]*coord_j - (0.707 + 0.707)*amount
-    #          = n[i]*coord_i + n[j]*coord_j - 1.41421*amount
-    # So: amount = (n[i]*coord_i + n[j]*coord_j - plane_d) / 1.41421
+    # The forward helper places the 45° face through SINGLY-shifted corners:
+    #   plane_d = n[i]*coord_i + n[j]*coord_j - max(|n[i]|,|n[j]|)*amount
+    # (one axis shifted by `amount` per vertex; dividing by both components
+    # recovers exactly half the true amount).
+    # So: amount = (n[i]*coord_i + n[j]*coord_j - plane_d) / max(|n[i]|,|n[j]|)
     # where coord_i = mx[i] if s_i=+1 else mn[i].
     n0_axis, n0_sign = face_axes[0]
     n1_axis, n1_sign = face_axes[1]
@@ -296,7 +299,8 @@ def recognize_bevel(solid) -> Optional[BevelRec]:
     coord_1 = mx[n1_axis] if n1_sign > 0 else mn[n1_axis]
     expected_d_no_chamfer = (n[n0_axis] * coord_0 + n[n1_axis] * coord_1)
     chamfer_d = chamfer.plane_d
-    amount = (expected_d_no_chamfer - chamfer_d) / math.sqrt(2.0)
+    divisor = max(abs(n[n0_axis]), abs(n[n1_axis]))
+    amount = (expected_d_no_chamfer - chamfer_d) / divisor
     if amount < 0.5:
         return None
     # Cap amount to half the smallest box dim (sanity: can't chamfer more
@@ -429,12 +433,19 @@ def recognize_clip(solid) -> Optional[ClipRec]:
 
     # Compute clip point: any point on the clip plane. Use the centroid
     # of the clip face's plane points (these are on the clip plane).
-    clip_pts = [np.array([float(p[0]), float(p[1]), float(p[2])])
-                for p in clip_face.points]
-    if len(clip_pts) < 3:
+    # Cut plane anchor: use ONE actual plane point (the first merged side's
+    # p1) rather than the mean of the merged face's points. The clip plane
+    # key must reproduce a side's own fitted plane exactly — averaging
+    # several 6-significant-digit side planes drifts the cut plane by up to
+    # ~1 HU, and a recompile slice off by that much grazes neighbouring box
+    # edges (e.g. a real but paper-thin strip on a tangent face) that the
+    # original solid never had, so the recognition guard rejects the claim.
+    if len(clip_face.points) < 3:
         return None
-    centroid = sum(clip_pts) / len(clip_pts)
-    clip_point = tuple(float(c) for c in centroid)
+    px = float(clip_face.points[0][0])
+    py = float(clip_face.points[0][1])
+    pz = float(clip_face.points[0][2])
+    clip_point = (px, py, pz)
 
     # The clip normal: clip_brush's `normal` arg points "away from kept
     # side when keep='negative'". The VMF stores the outward normal of
@@ -515,12 +526,12 @@ def recognize_chamfer(solid) -> Optional[ChamferRec]:
     is_bevel = (len(nonzero) == 2 and
                 all(abs(abs(v) - 0.70710678) < 0.02 for v in nonzero))
 
-    # For clip (non-45°): reject wedge-like diagonals.
-    if not is_bevel and len(axis_faces) == 5:
-        if 0.1 < abs(cn[2]) < 0.95:
-            horiz = math.sqrt(cn[0]**2 + cn[1]**2)
-            if horiz > 0.1:
-                return None  # looks like a wedge diagonal
+    # (No wedge-like diagonal gate here.)  The dispatch tries the wedge
+    # recognizers FIRST, so the only way a wedge-shaped solid reaches this
+    # recognizer is that `wedge()` did not reproduce it (5-face triangle
+    # profiles with the tangent wall dropped, non-helper slope positions, …)
+    # — exactly the box+1cut family.  A false clip claim still cannot survive:
+    # the validation guard re-compiles the text and compares half-spaces.
 
     # Extract the box AABB from the axis-aligned faces.
     axis_face_d = {0: [], 1: [], 2: []}
@@ -567,55 +578,61 @@ def recognize_chamfer(solid) -> Optional[ChamferRec]:
 
     mat = _dominant_material(solid.sides)
 
+    # Routing guard: a bevel slices a corner OFF two adjacent faces — after
+    # a bevel, both trimmed faces still exist (trimmed).  If the box face on
+    # one of the chamfer normal's axes is entirely ABSENT, the cut removed
+    # the whole face: a corner/face clip.  The edge+amount form cannot
+    # reproduce that topology (its recompile reacts the removed faces back
+    # with extra slivers/plane sets), so emit point+normal instead, which
+    # reconstructs exactly the face set present in the source.
+    if is_bevel:
+        for i in range(3):
+            if abs(cn[i]) < 0.05:
+                continue
+            s = 1 if cn[i] > 0 else -1
+            if not any(sign == s for (sign, d) in axis_face_d[i]):
+                is_bevel = False  # whole +s face gone: clip form
+                break
+
     if is_bevel:
         # --- Bevel path (45° chamfer) ---
-        # Recover edge spec from chamfer normal.
+        # Recover edge spec from chamfer normal.  The forward helper builds
+        # the cut plane directly from the two face signs
+        # (normal[f1_axis] = f1_sign, normal[f2_axis] = f2_sign), so the
+        # plane normal's signs ARE the two face names' signs — decode them
+        # directly.  The historical matching/opposite-cyclic negation picked
+        # a mismatched edge for all 12 spec combinations (edge-table probe),
+        # costing a guard reject for the entire 45°-chamfer family.
         n = chamfer_face.normal
-        edge_axis_idx = None
-        face_axes = []
-        for i in range(3):
-            if abs(n[i]) < 0.05:
-                edge_axis_idx = i
-            elif abs(n[i]) > 0.05:
-                face_axes.append((i, n[i]))
-        if edge_axis_idx is None or len(face_axes) != 2:
-            return None
-
-        # Determine matching/opposite axes per the cyclic-order rule.
-        CYCLIC_NEXT = {0: 1, 1: 2, 2: 0}
-        matching_axis = CYCLIC_NEXT[edge_axis_idx]
-        matching_face = None
-        opposite_face = None
-        for axis_i, sign in face_axes:
-            if axis_i == matching_axis:
-                matching_face = (axis_i, sign)
-            else:
-                opposite_face = (axis_i, sign)
-        if matching_face is None or opposite_face is None:
-            return None
-
         FACE_NAMES = {(0, 1): "east", (0, -1): "west",
                       (1, 1): "north", (1, -1): "south",
                       (2, 1): "top", (2, -1): "bottom"}
-        m_axis, m_sign = matching_face
-        m_face_sign = 1 if m_sign > 0 else -1
-        m_name = FACE_NAMES.get((m_axis, m_face_sign))
-        o_axis, o_sign = opposite_face
-        o_face_sign = -1 if o_sign > 0 else 1
-        o_name = FACE_NAMES.get((o_axis, o_face_sign))
-        if m_name is None or o_name is None:
+        edge_parts = []
+        for i in range(3):
+            if abs(n[i]) > 0.05:
+                name = FACE_NAMES.get((i, 1 if n[i] > 0 else -1))
+                if name is None:
+                    return None
+                edge_parts.append(name)
+        if len(edge_parts) != 2 or any(p is None for p in edge_parts):
             return None
-        edge = f"{m_name}+{o_name}"
+        edge = '+'.join(edge_parts)
+
+        face_axes = [(i, n[i]) for i in range(3) if abs(n[i]) > 0.05]
 
         # Finding #2 fix: recover amount via plane equation.
-        # amount = (d_corner_pos - chamfer_face.plane_d) / (|n[i]| + |n[j]|)
-        # where d_corner_pos = n · corner (the un-chamfered corner coord)
+        # d = n·corner − n_j·amount (singly-shifted corners; see below).
         n0_axis, n0_sign = face_axes[0]
         n1_axis, n1_sign = face_axes[1]
         coord_0 = mx[n0_axis] if n0_sign > 0 else mn[n0_axis]
         coord_1 = mx[n1_axis] if n1_sign > 0 else mn[n1_axis]
         d_corner = n[n0_axis] * coord_0 + n[n1_axis] * coord_1
-        divisor = abs(n[n0_axis]) + abs(n[n1_axis])
+        # The forward helper places the 45° face through SINGLY-shifted
+        # corners (one axis shifted by `amount` per vertex), so the plane is:
+        #   d = n·corner − n_j·amount   (the chamfered component only)
+        # Dividing by BOTH components (the old doubly-shifted convention)
+        # recovers exactly half the true amount.
+        divisor = max(abs(n[n0_axis]), abs(n[n1_axis]))
         if divisor < 1e-9:
             return None
         amount = (d_corner - chamfer_face.plane_d) / divisor
@@ -643,13 +660,15 @@ def recognize_chamfer(solid) -> Optional[ChamferRec]:
         # of (mn, mx) — this is the center BEFORE the clip was applied.
         # If the clip removed an axis face, mn[i] or mx[i] was recovered
         # from the chamfer face points, which gives the correct original bounds.
-        clip_pts = chamfer_face.points
-        if len(clip_pts) < 3:
+        # Cut plane anchor: see recognize_clip — one real plane point from
+        # the clip face, not the mean over several side planes (averaging
+        # drifts the cut by up to ~1 HU and slices strips the original
+        # solid never had).
+        if len(chamfer_face.points) < 3:
             return None
-        # Compute clip point as centroid of clip face points
-        cx = sum(float(p[0]) for p in clip_pts) / len(clip_pts)
-        cy = sum(float(p[1]) for p in clip_pts) / len(clip_pts)
-        cz = sum(float(p[2]) for p in clip_pts) / len(clip_pts)
+        cx = float(chamfer_face.points[0][0])
+        cy = float(chamfer_face.points[0][1])
+        cz = float(chamfer_face.points[0][2])
         clip_point = (cx, cy, cz)
 
         clip_normal = tuple(float(c) for c in cn)

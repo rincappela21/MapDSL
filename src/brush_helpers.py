@@ -1790,12 +1790,51 @@ def _halfspaces_to_brush(halfspaces: np.ndarray, fallback_centroid: np.ndarray,
                     unique_mask[j] = False
     unique_eqs = eqs[unique_mask]
 
+    hull_verts = verts  # vertices from HalfspaceIntersection (used below)
+
+    # Drop numerically-generated sliver facets.  A clip plane tangent to an
+    # axis face (within the emitted plane's rounding) reproduces that axis
+    # face as a ~0.03 HU-wide strip: no VMF plane quantum (0.25 HU) can
+    # express it, so keeping it breaks the recognition guard's exact
+    # half-space comparison.  Width = 2*area/diameter of the facet polygon.
+    kept_eqs = []
+    for eq in unique_eqs:
+        nx, ny, nz, d = eq
+        ln = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if ln < 1e-9:
+            kept_eqs.append(eq)
+            continue
+        n_unit = np.array([nx, ny, nz]) / ln
+        dist = hull_verts[:, 0] * nx + hull_verts[:, 1] * ny + hull_verts[:, 2] * nz + d
+        on_plane = hull_verts[np.abs(dist) < 1e-5]
+        drop = False
+        if len(on_plane) >= 3:
+            try:
+                if abs(n_unit[2]) < 0.9:
+                    u = np.cross(n_unit, [0, 0, 1])
+                else:
+                    u = np.cross(n_unit, [0, 1, 0])
+                u = u / np.linalg.norm(u)
+                v = np.cross(n_unit, u)
+                pts2 = np.stack([on_plane @ u, on_plane @ v], axis=1)
+                fhull = ConvexHull(pts2)
+                area = fhull.volume  # area for a 2D hull
+                hv = on_plane[fhull.vertices]
+                from scipy.spatial.distance import pdist
+                dia = float(pdist(hv).max()) if len(hv) > 1 else 0.0
+                if dia > 1e-6 and (2.0 * area / dia) < 0.05:
+                    drop = True
+            except Exception:
+                drop = False  # cannot measure - keep the facet
+        if not drop:
+            kept_eqs.append(eq)
+    unique_eqs = kept_eqs
+
     # Convert unique plane equations to Side objects.
     # Instead of using _plane_to_points (which generates tiny unit-length
     # offset vectors that get snapped to 0 by the grid snapper), we find
     # actual vertices from the hull that lie on each face.
     mat = template_brush.sides[0].material if template_brush.sides else "concrete/concretefloor023a"
-    hull_verts = verts  # vertices from HalfspaceIntersection
     sides = []
     for eq in unique_eqs:
         nx, ny, nz, d = eq
@@ -2473,23 +2512,151 @@ def _slice_brush(brush: Brush, nx: float, ny: float, nz: float, d: float,
     except Exception:
         return brush
 
+    # HalfspaceIntersection emits a row for every plane triple, including
+    # degenerate ones (parallel pairs) that solve to NaN — filter them out
+    # before the vertex-based face reconstruction.
     verts = hs_int.intersections
-    hull = ConvexHull(verts)
+    finite = np.isfinite(verts).all(axis=1)
+    verts = verts[finite]
 
     # Preserve material from the original brush
     materials = [s.material for s in brush.sides if s.material]
     material = materials[0] if materials else "concrete/concretewall001a"
 
+    # One face per unique plane equation, with sliver facets dropped, instead
+    # of one small face per ConvexHull simplex.  When the clip plane grazes a
+    # box edge (within decompiler/compiler rounding), the hull triangulation
+    # emits a ~1e-2 HU sliver facet that no VMF plane quantum (0.25 HU) can
+    # express; it survives as an extra plane and makes the recognition guard
+    # reject an otherwise exact shape.
+    eqs = []
+    seen = set()
+    for row in all_halfspaces:
+        nx, ny, nz, d = (float(v) for v in row)
+        ln = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if ln < 1e-12:
+            continue
+        ux, uy, uz, du = nx / ln, ny / ln, nz / ln, d / ln
+        key = (round(ux, 6), round(uy, 6), round(uz, 6), round(du, 4))
+        neg_key = (round(-ux, 6), round(-uy, 6), round(-uz, 6), round(-du, 4))
+        if key in seen or neg_key in seen:
+            continue
+        seen.add(key)
+        eqs.append(row)
+
+    # Width = 2*area/diameter of the facet polygon on that plane.
+    kept_eqs = []
+    for eq in eqs:
+        nx, ny, nz, d = eq
+        ln = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if ln < 1e-9:
+            kept_eqs.append(eq)
+            continue
+        n_unit = np.array([nx, ny, nz]) / ln
+        dist = verts[:, 0] * nx + verts[:, 1] * ny + verts[:, 2] * nz + d
+        on_plane = verts[np.abs(dist) < 1e-5]
+        drop = False
+        if len(on_plane) >= 3:
+            try:
+                if abs(n_unit[2]) < 0.9:
+                    u = np.cross(n_unit, [0, 0, 1])
+                else:
+                    u = np.cross(n_unit, [0, 1, 0])
+                u = u / np.linalg.norm(u)
+                v = np.cross(n_unit, u)
+                pts2 = np.stack([on_plane @ u, on_plane @ v], axis=1)
+                fhull = ConvexHull(pts2)
+                area = fhull.volume  # area for a 2D hull
+                hv = on_plane[fhull.vertices]
+                from scipy.spatial.distance import pdist
+                dia = float(pdist(hv).max()) if len(hv) > 1 else 0.0
+                if dia > 1e-6 and (2.0 * area / dia) < 0.05:
+                    drop = True
+            except Exception:
+                drop = False  # cannot measure - keep the facet
+        if not drop:
+            kept_eqs.append(eq)
+
     sides = []
-    for simplex in hull.simplices:
-        v0 = verts[simplex[0]]
-        v1 = verts[simplex[1]]
-        v2 = verts[simplex[2]]
+    for eq in kept_eqs:
+        nx, ny, nz, d = eq
+        # Find 3 vertices lying on (or very close to) this plane whose triple
+        # is non-degenerate AT THE VMF'S WRITTEN PRECISION: the VMF rounds
+        # plane coordinates to 6 significant digits, so two hull vertices that
+        # differ below that (a ~1e-4 HU doublet near a noisy decompiled corner
+        # is enough) collapse into identical plane points and the re-parsed
+        # plane normal becomes NaN.  Accept a vertex only if it keeps the
+        # triangle's area above the plane-quantum floor after that rounding.
+        distances = np.abs(verts[:, 0] * nx + verts[:, 1] * ny +
+                           verts[:, 2] * nz + d)
+        sorted_idx = np.argsort(distances)
+        cand = []
+        for idx in sorted_idx:
+            v = verts[idx]
+            if not np.isfinite(v).all() or distances[idx] > 1e-4:
+                break
+            cand.append(v)
+        # Greedy max-area plane triple. When the clip plane grazes a box
+        # corner, the hull yields two vertices ~1e-4 HU apart at that
+        # corner; taking the two closest vertices as p0/p1 made every later
+        # candidate's cross product fall below the area floor, silently
+        # dropping a LIVE face (the slicer then wrote an unbounded solid and
+        # the recognition guard rejected an otherwise faithful claim).
+        # Pick a well-separated base pair, then the third point maximizing
+        # the triangle area.
+        plane_pts = []
+        if len(cand) >= 3:
+            p0 = cand[0]
+            p1 = max(cand[1:], key=lambda q: float(np.linalg.norm(q - p0)))
+            best_a = -1.0
+            best_v = None
+            for q in cand:
+                if q is p0 or q is p1:
+                    continue
+                area = float(np.linalg.norm(np.cross(p1 - p0, q - p0)))
+                if area > best_a:
+                    best_a, best_v = area, q
+            # 2*triangle area; require >= the plane quantum squared
+            if best_v is not None and best_a >= 0.125:
+                plane_pts = [p0, p1, best_v]
+        if len(plane_pts) < 3:
+            # The plane has no real face on the hull (fewer than 3 finite
+            # near-plane vertices, e.g. a redundant post-slice decoration):
+            # skip it rather than inventing a face from synthetic points.
+            continue
+        # Re-check at the written precision (6 significant digits): if the
+        # rounded triple is degenerate, swap in a farther vertex if one keeps
+        # the area floor; otherwise skip the face.
+        def _r6(c):
+            return float(f"{c:.6g}")
+        spread_found = False
+        for idx2 in sorted_idx:
+            if distances[idx2] > 1e-4 or not np.isfinite(verts[idx2]).all():
+                continue
+            if any(np.array_equal(verts[idx2], pp) for pp in plane_pts):
+                continue
+            v2 = np.array([_r6(c) for c in verts[idx2]])
+            rp = [np.array([_r6(c) for c in pp]) for pp in plane_pts]
+            a2 = rp[1] - rp[0]
+            b2 = v2 - rp[1]
+            if np.linalg.norm(np.cross(a2, b2)) >= 0.125:
+                if not spread_found:
+                    plane_pts[2] = v2
+                spread_found = True
+                break
+        if not spread_found:
+            a2 = np.array([_r6(c) for c in plane_pts[1]]) - \
+                np.array([_r6(c) for c in plane_pts[0]])
+            b2 = np.array([_r6(c) for c in plane_pts[2]]) - \
+                np.array([_r6(c) for c in plane_pts[1]])
+            if np.linalg.norm(np.cross(a2, b2)) < 0.125:
+                continue
+        p1, p2, p3 = plane_pts
         sides.append(Side(
             plane=Plane(
-                Coord(float(v0[0]), float(v0[1]), float(v0[2])),
-                Coord(float(v2[0]), float(v2[1]), float(v2[2])),
-                Coord(float(v1[0]), float(v1[1]), float(v1[2])),
+                Coord(float(p1[0]), float(p1[1]), float(p1[2])),
+                Coord(float(p2[0]), float(p2[1]), float(p2[2])),
+                Coord(float(p3[0]), float(p3[1]), float(p3[2])),
             ),
             material=material,
         ))

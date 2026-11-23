@@ -51,6 +51,7 @@ def _get_deps():
             '_brush_bounds': v2m._brush_bounds,
             '_dominant_material': v2m._dominant_material,
             'AXIS_EPSILON': v2m.AXIS_EPSILON,
+            '_group_sides_into_faces': v2m._group_sides_into_faces,
         }
     return _deps
 
@@ -60,7 +61,7 @@ def _get_deps():
 # ============================================================================
 
 def recognize_wedge(solid) -> Optional[WedgeRec]:
-    """Recognize a 6-sided wedge (ramp) — 5 axis-aligned sides + 1 diagonal slope.
+    """Recognize a wedge (ramp) — 4–5 axis-aligned faces + 1 diagonal slope.
 
     The MapDSL `wedge(min, max, dir)` helper produces 6 sides: 5 axis-aligned
     (bottom, back-tall-wall, front-short-wall, left, right) + 1 diagonal slope
@@ -71,35 +72,40 @@ def recognize_wedge(solid) -> Optional[WedgeRec]:
       +X horizontal → direction "e"
       -X horizontal → direction "w"
 
+    Grouped faces, not raw sides: a decompiled VMF can drop the tangent wall
+    where the slope meets the bottom (5 faces), or split coplanar sides
+    (7+ raw sides for the same 6 faces).  Both are the same wedge shape; the
+    validation guard re-compiles the candidate and compares half-spaces.
+
     Returns WedgeRec on success, None on miss.
     """
     deps = _get_deps()
-    _side_normal_robust = deps['_side_normal_robust']
     _axis_of_normal = deps['_axis_of_normal']
     _brush_bounds = deps['_brush_bounds']
     _dominant_material = deps['_dominant_material']
     AXIS_EPSILON = deps['AXIS_EPSILON']
+    _group_sides_into_faces = deps['_group_sides_into_faces']
 
-    if len(solid.sides) != 6:
+    faces = _group_sides_into_faces(solid.sides)
+    if not (5 <= len(faces) <= 7):
         return None
 
-    axis_sides = []
-    diag_side = None
+    axis_faces = []
+    diag_face = None
     diag_normal = None
-    for side in solid.sides:
-        n = _side_normal_robust(side)
-        if n is None:
-            return None
-        ax = _axis_of_normal(n)
+    for f in faces:
+        ax = _axis_of_normal(f.normal)
         if ax is not None:
-            axis_sides.append((side, ax))
+            axis_faces.append((f, ax))
         else:
-            if diag_side is not None:
-                return None  # multiple diagonal sides — not a wedge
-            diag_side = side
-            diag_normal = n
+            if diag_face is not None:
+                return None  # multiple diagonal faces — not a wedge
+            diag_face = f
+            diag_normal = f.normal
 
-    if len(axis_sides) != 5 or diag_side is None:
+    # A wedge is a triangle profile: at most 5 axis faces, at least 4 (« the
+    # tangent wall may be missing where the slope meets the bottom).
+    if not (4 <= len(axis_faces) <= 5) or diag_face is None:
         return None
 
     # Diagonal normal must have +Z component (slope faces up).
@@ -118,13 +124,63 @@ def recognize_wedge(solid) -> Optional[WedgeRec]:
     else:
         direction = "e" if h_x > 0 else "w"
 
-    # Bounding box.
-    bounds = _brush_bounds(solid)
-    if bounds is None:
+    # Reconstruct the wedge bounds from the PLANES, not from vertex extremes:
+    # decompiled solids carry ±1e-2 HU (and worse) vertex noise between the
+    # slope face and the axis faces, and a wedge() emission built on vertex
+    # extremes re-emits a slope plane up to whole HUs away from the original.
+    # A ramp is a box sliced by the slope plane, so every bound is either
+    #    an axis-face plane (exact, from plane_d)          or
+    #    the slope plane's intersection with another plane (exact, linear).
+    import numpy as _np
+
+    n_sl = _np.asarray(diag_face.normal, float)
+    ln = _np.linalg.norm(n_sl)
+    if ln < 1e-9:
         return None
-    mn, mx = bounds
-    # Sanity: the bounding box must have a non-degenerate height (z span > 0).
+    n_sl = n_sl / ln                       # outward, unit
+    z_slope = float(diag_face.plane_d)     # n_sl · x = z_slope on the plane
+    # a face with outward sign s on axis a sits at coord = s * plane_d
+    axis_faces_d = {}
+    for f, signed in axis_faces:
+        ax = signed.index(1) if 1 in signed else signed.index(-1)
+        axis_faces_d.setdefault(ax, []).append((1.0 * signed[ax], float(f.plane_d)))
+
+    # the bottom face must exist
+    if len(axis_faces_d.get(2, ())) != 1 or axis_faces_d[2][0][0] != -1.0:
+        return None
+    z1 = -axis_faces_d[2][0][1]            # outward (0,0,-1): coord = -plane_d
+
+    # the ramp's direction axis is the horizontal axis with the missing wall
+    h_axis = 0 if abs(n_sl[0]) > abs(n_sl[1]) else 1
+    if len(axis_faces_d.get(h_axis, ())) != 1:
+        # both walls present: trapezoid profile (the slope cannot reach the
+        # bottom edge) — not a wedge() shape, leave it to the clip path.
+        return None
+    if len(axis_faces_d.get(1 - h_axis, ())) != 2:
+        return None                        # caps must bound the profile fully
+
+    sgn, d_val = axis_faces_d[h_axis][0]
+    coord_present = d_val if sgn > 0 else -d_val
+    if abs(n_sl[h_axis]) < 1e-9:
+        return None
+    # missing wall = slope plane ∩ bottom plane
+    coord_missing = (z_slope - n_sl[2] * z1) / n_sl[h_axis]
+    # ramp top = slope plane ∩ the present wall
+    z2 = (z_slope - n_sl[h_axis] * coord_present) / n_sl[2]
+
+    mn = [0.0, 0.0, z1]
+    mx = [0.0, 0.0, z2]
+    lo, hi = sorted((coord_present, coord_missing))
+    mn[h_axis], mx[h_axis] = lo, hi
+    cap_first = axis_faces_d[1 - h_axis][0]
+    cap_second = axis_faces_d[1 - h_axis][1]
+    cap_hi = cap_first[1] if cap_first[0] > 0 else -cap_first[1]
+    cap_lo = cap_second[1] if cap_second[0] > 0 else -cap_second[1]
+    mn[1 - h_axis], mx[1 - h_axis] = sorted((cap_lo, cap_hi))
+
     if mx[2] - mn[2] < 1.0:
+        return None
+    if mx[h_axis] - mn[h_axis] < 1.0:
         return None
 
     mat = _dominant_material(solid.sides)

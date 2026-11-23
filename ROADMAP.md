@@ -764,6 +764,88 @@ proper-box dust2 tail.
 
 ---
 
+## Landed — Phase 5.2c: the box+1-cut clip branch writes for real
+
+The next red item above is done. Six fixes, each of which only a real
+map exposed:
+
+1. **Clip-form emission is direct.** The historical ref-form emitted a
+   `box(...)` source brush plus a `chamfer(ref("..."), ...)` transform —
+   two solids for detail brushes, which the recognition guard can never
+   accept (`len(brushes) == 1`) and which left a stray placeholder brush
+   in every real conversion. The emitter now writes the single-brush
+   form directly: `chamfer((min) (max), (point), (normal), keep=... )`.
+2. **`keep=` semantics pinned at emission.** The recognizer's `keep`
+   records which side of the *pre-clip box centre* was kept
+   (recognizer chirality), while the helper's `keep=` describes the kept
+   side relative to the outward normal — which `ChamferRec.normal`
+   points at the discarded side. So the kept side is *always* the
+   negative one, whatever the centre was doing. Cuts that pass exactly
+   through the box centre (where that test flips at numerical zero)
+   were the specific mis-adjudication. The emitter writes
+   `keep="negative"` for the computed clip geometry on both text paths.
+3. **Wedge `z1` sign fix.** `recognize_wedge`'s tail read
+   `z1 = axis_faces_d[2][0][1]` but a coord equals −plane_d; the
+   missing minus made top-capped wedges emit wrong heights. (Comment
+   already said it; code disagreed.)
+4. **Shapewise guard rebuilt.** `_halfspace_keys_shapewise` had three
+   bugs: `zip(seen, rows)` paired keys with rows in set-iteration order
+   (now an ordered list), the post-interior-flip row convention was
+   `(-n, -d)` instead of `(n, -d)` (empty polytope → the function
+   always returned None → prune never ran), and its `<3`-hull-vertices
+   fallback clipped the face's own trio against the other rows via
+   `_hs2_clip_poly` (Sutherland–Hodgman) instead of keeping slivers.
+5. **Guard accepts reconstruction quantum-wobble.** The forward compiler
+   regenerates every plane from regenerated trio points and grid
+   snapping can nudge a non-axis plane across one normal-quantum
+   boundary (0.005 per component) with the offset drifting a bucket or two
+   (d = n·p far from origin). `_halfspace_sets_match_within` allows a
+   one-to-one ±1-normal-quantum / ±2-offset-bucket pairing with equal
+   row counts (AABB + volume gates still decide), and the recompile
+   slicer picks its plane trios greedy-max-area so a cut grazing a box
+   corner cannot drop a live face via a ~1e-4 doublet pair.
+6. **Cut planes anchor on one real side plane.** The recognizer used to
+   emit the cut plane through the *mean* of the clip face's merged
+   (6-significant-digit rounded) side points — a plane up to ~1 HU off
+   the actual cut, which scraped real sliver strips off tangent faces
+   the original solid never had. `recognize_chamfer`/`recognize_clip`
+   now anchor `point` on the clip face's first side plane point and
+   keep `normal` as that side's own trio cross, so the recompile
+   rebuilds the exact written plane.
+
+`verify_fixes` **135/135**; fuzz 200/200, 0 violations, helper coverage
+**89.3%** (was 85.9% at the Phase 5.2b baseline, dipped to 82.7% mid-
+investigation — the anchor fix recovered the lost clip claims *and*
+more). Byre class-B probe: chamfer-claimed-then-rejected solids 0
+(was 5). Recompile slicer doublet: solid 1198's west face no longer
+dropped (unbounded 5-plane recomp); solid 963/1131/939/1137/1178 offset
+buckets pass within the ±quantum wobble.
+
+**Measured on the six-map TF2 decompiled set**
+(`tests/run_map_coverage.py`, vs `tf2_phase5.csv`):
+
+| Map | before | after | raw before → after |
+|---|---:|---:|---:|
+| `arena_byre_d` | 54.7% | **65.1%** | 1015 → 783 |
+| `arena_nucleus_d` | 45.1% | **61.1%** | 1059 → 751 |
+| `arena_ravine_d` | 58.4% | **75.1%** | 1086 → 650 |
+| `arena_watchtower_d` | 73.1% | **75.5%** | 214 → 195 |
+| `arena_well_d` | 67.8% | **83.0%** | 643 → 339 |
+| `koth_winter_ridge_d` | 62.8% | **81.7%** | 551 → 271 |
+
+Six-map total **58.7% → 73.0%**, raw 4,568 → 2,989 (−1,579 solids now
+recovered into helper forms). Displacements preserved on every map;
+CSVs at `tests/out/coverage/tf2_5_2c_a.csv` / `tf2_5_2c_b.csv`.
+
+**Still red:** the parallelogram slabs, the 37 proper-box dust2 tail,
+ref-form removal debt (the emitter's ref-form branch is now dead
+code kept for bisection), and the residual fuzz churn on tangential
+procedural cuts (82.7% ↔ 85.7% across estimator variants — worth a
+revisit, needs a linprog max-slack re-orientation of ambiguous
+half-space rows).
+
+---
+
 ## Suggested first week
 
 | Day | Work |
