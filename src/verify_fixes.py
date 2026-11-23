@@ -1135,5 +1135,90 @@ if _convert is not None:
          'toolsplayerclip' in _clip_line,
          _clip_line[:120])
 
+print("\n=== Phase 5.3: parallelogram slabs, shallow shear, near-90 boxes ===")
+
+# The 5.3 recognition work had no fixtures: the shapes below are the three
+# classes it was written for, all taken from real TF2/CS maps.
+if _convert is not None:
+    # A rhombic (parallelogram-profile) beam: a unit box sheared along the cap
+    # plane.  Eight HU thick, so the 5.3 prism height floor of 1.0 HU (was 16)
+    # is what lets it be a prism at all.  Real case: byre 903.
+    _rhombic_vmf = emit_vmf(parse(
+        'mapversion = "1"\ngrid = "1"\n'
+        'brush "rhombic" {\n'
+        '    prism([(12 112) (76 48) (76 72) (36 112)] 8 "x" '
+        '"wood/wood_beam03" origin=(-1492 0 0))\n}\n'))
+    _rhombic_back = _convert(_rhombic_vmf)
+    _rhombic_line = " ".join(ln.strip() for ln in _rhombic_back.splitlines()
+                             if 'prism([' in ln)
+    test("8-HU rhombic beam round-trips as prism()",
+         'prism([' in _rhombic_line and ' 8 "x"' in _rhombic_line,
+         _rhombic_line[:160] or _rhombic_back[:200])
+    test("rhombic beam keeps its four profile corners",
+         '(12 112)' in _rhombic_line and '(76 48)' in _rhombic_line
+         and '(36 112)' in _rhombic_line,
+         _rhombic_line[:160])
+
+    # The same shape along a different axis: an 8-HU slab.  Its profile is a
+    # RECTANGLE, which the 5.3 rectangle test hands to box() rather than to
+    # prism() — the prism recognizer must not claim a solid a box describes
+    # exactly (that claim re-emits with different plane winding and the guard
+    # rejects it, losing the solid to raw).
+    _slab_vmf = emit_vmf(parse(
+        'mapversion = "1"\ngrid = "1"\n'
+        'brush "slab8" { prism([(0 0) (256 0) (256 64) (0 64)] 8 "y") }\n'))
+    _slab_back = _convert(_slab_vmf)
+    test("rectangular 8-HU slab re-emits as box(), not prism()",
+         'box((' in _slab_back and 'prism([' not in _slab_back,
+         [ln.strip() for ln in _slab_back.splitlines() if 'box((' in ln][:1])
+
+    # A shallow shear: 0.009 across a 256-HU wall is a real 2.3-HU tilt
+    # (dust2 1135).  The emitter used to treat anything below 0.01 as no shear
+    # at all, so the box came out axis-aligned and the guard rejected it.
+    _shallow_vmf = emit_vmf(parse(
+        'mapversion = "1"\ngrid = "1"\n'
+        'brush "shallow" {\n'
+        '    box((0 0 0) (512 512 256) "dev/dev_measurewall01a" '
+        'shear=(0 0 0 0 0.009 0))\n}\n'))
+    _shallow_back = _convert(_shallow_vmf)
+    _shallow_line = " ".join(ln.strip() for ln in _shallow_back.splitlines()
+                             if 'box((' in ln)
+    test("0.009 shallow shear survives the round-trip",
+         'shear=(0 0 0 0 0.009 0)' in _shallow_line,
+         _shallow_line[:160] or _shallow_back[:200])
+
+print("\n=== Phase 5.4: frustum() (tapered box) ===")
+
+# A frustum has six faces, so every older recognizer saw a candidate: box
+# rejects it (four sloped walls), prism rejects it (caps not congruent), and
+# the antiparallel-pair pairing that identifies a sheared box rejects it too
+# (a frustum's opposite walls slope the SAME way, so their normals are mirror
+# images, not opposites).  Real case: byre 222, a 24x24 -> 16x16 clip volume.
+if _convert is not None:
+    _frustum_dsl = ('mapversion = "1"\ngrid = "1"\n'
+                    'brush "taper" {\n'
+                    '    frustum((-24 -24 -128) (24 24 0), 0.66667, "z", '
+                    '"tools/toolsplayerclip")\n}\n')
+    _frustum_vmf = emit_vmf(parse(_frustum_dsl))
+    _frustum_back = _convert(_frustum_vmf)
+    _frustum_line = " ".join(ln.strip() for ln in _frustum_back.splitlines()
+                             if 'frustum(' in ln)
+    test("tapered box round-trips as frustum()",
+         'frustum(' in _frustum_line, _frustum_back[:300])
+    test("frustum keeps its bounds and top_scale",
+         '(-24 -24 -128)' in _frustum_line and '(24 24 0)' in _frustum_line
+         and '0.66667' in _frustum_line,
+         _frustum_line[:200])
+
+    # The compiler must reproduce the shape, not just the syntax.  A 48x48
+    # base, a 32x32 top and a 128 HU height enclose 207,530 HU^3; treating the
+    # taper as an untapered box would give 294,912 HU^3.
+    _frustum_solids = _rt.collect_solids(emit_vmf(parse(_frustum_back)),
+                                         is_path=False)
+    _vol = _frustum_solids[0][3] if _frustum_solids else 0.0
+    test("frustum compiles to the tapered volume (2/3-size top cap)",
+         abs(_vol - 207530) < 0.02 * 207530,
+         f"volume={_vol:.0f} (untapered box would be 294,912)")
+
 print(f"\n\n=== SUMMARY: {passed} passed, {failed} failed ===")
 sys.exit(0 if failed == 0 else 1)

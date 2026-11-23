@@ -84,7 +84,7 @@ from angled_wall_recognition import (
 )
 # Box recognition (extracted to separate module)
 from box_recognition import (
-    BoxRec, BoxCutter, recognize_box,
+    BoxRec, BoxCutter, FrustumRec, recognize_box, recognize_frustum,
     recognize_rotated_box, _boxes_face_touch,
 )
 # Displacement recognition (extracted to separate module)
@@ -2503,8 +2503,16 @@ def _plane_set(sides):
     return frozenset(keys)
 
 
-def _halfspace_key(side, interior):
+def _halfspace_key(side, interior, ref=None):
     """Oriented (n, d) key for a side, with n pointing AWAY from `interior`.
+
+    `ref` shifts the offset's origin.  The default (world origin) is what the
+    exact comparison uses.  The near comparison passes the solid's own centroid
+    because a plane offset measured from the world origin mixes the face's
+    position with the length of the normal: a 0.005 error in a normal (one
+    quantum) at 2000 HU from the origin moves `d` by 10 HU, which reads as a
+    40-bucket difference — a wider gate cannot express that, while the same
+    plane measured from the solid's own centre moves by a fraction of a HU.
 
     Returns None when the side is degenerate.
     """
@@ -2517,6 +2525,12 @@ def _halfspace_key(side, interior):
     (cx, cy, cz) = pts[2]
     ux, uy, uz = bx - ax, by - ay, bz - az
     vx, vy, vz = cx - ax, cy - ay, cz - az
+    if ref is not None:
+        # Only the offset's origin moves: the plane's direction is a
+        # difference of two points and must not see the shift.
+        ax, ay, az = ax - ref[0], ay - ref[1], az - ref[2]
+        interior = (interior[0] - ref[0], interior[1] - ref[1],
+                    interior[2] - ref[2])
     nx = uy * vz - uz * vy
     ny = uz * vx - ux * vz
     nz = ux * vy - uy * vx
@@ -2529,7 +2543,6 @@ def _halfspace_key(side, interior):
     # Orient outward: the interior satisfies n.x < d for an outward normal.
     if nx * interior[0] + ny * interior[1] + nz * interior[2] > d:
         nx, ny, nz, d = -nx, -ny, -nz, -d
-
     qn, qo = _PLANE_NORMAL_QUANTUM, _PLANE_OFFSET_QUANTUM
     return (round(nx / qn), round(ny / qn), round(nz / qn), round(d / qo))
 
@@ -2702,6 +2715,53 @@ def _halfspace_sets_match_within(hs_a, hs_b, max_dn: int = 1,
             return False
         remaining.pop(picked)
     return not remaining
+
+
+def _sides_centroid(sides):
+    """Centroid of a brush's side points (the origin for the near comparison)."""
+    pts_all = []
+    for side in sides or ():
+        trio = _side_points(side)
+        if trio is not None:
+            pts_all.extend(trio)
+    if not pts_all:
+        return None
+    n = len(pts_all)
+    return (sum(p[0] for p in pts_all) / n,
+            sum(p[1] for p in pts_all) / n,
+            sum(p[2] for p in pts_all) / n)
+
+
+def _halfspace_set_about(sides, ref):
+    """`_halfspace_set` with plane offsets measured from `ref`."""
+    if ref is None:
+        return _halfspace_set(sides)
+    interior = _sides_centroid(sides) or ref
+    keys = set()
+    for side in sides or ():
+        key = _halfspace_key(side, interior, ref=ref)
+        if key is not None:
+            keys.add(key)
+    return frozenset(keys)
+
+
+def _halfspaces_match_about(sides_a, sides_b):
+    """The near comparison, with plane offsets measured from a shared centre.
+
+    A decompiled brush two thousand units from the origin has its slanted
+    faces' offsets quantised on a 0.25 HU grid whose error is dominated by the
+    normal's own error times the distance from the origin, so the world-origin
+    keys disagree by many buckets after a 1 HU grid round-trip even though the
+    shape is the same to a tenth of a unit (dust2 1139/1140/1164: the two
+    slanted faces read 9-10 buckets out, all of it normal error).  Measuring
+    every offset from the source solid's centroid removes that term and leaves
+    the positional error the grid actually introduces.
+    """
+    ref = _sides_centroid(sides_a)
+    if ref is None:
+        return False
+    return _halfspace_sets_match_within(_halfspace_set_about(sides_a, ref),
+                                        _halfspace_set_about(sides_b, ref))
 
 
 def _halfspace_set(sides):
@@ -2992,7 +3052,7 @@ class MapDSLEmitter:
             'box': 0, 'displacement': 0, 'cylinder': 0, 'wedge': 0,
             'stairs': 0, 'hollow': 0, 'raw': 0,
             # Phase 6 new helper stats:
-            'angled_wall': 0, 'prism': 0,
+            'angled_wall': 0, 'prism': 0, 'frustum': 0,
             # Phase D: unified chamfer stat (bevel+clip merged)
             'chamfer': 0, 'bevel': 0, 'clip': 0,  # bevel/clip kept as aliases
             # Phase 7b:
@@ -3093,12 +3153,16 @@ class MapDSLEmitter:
                     if hs_new == halfspaces:
                         ok = (_aabb_matches(solid.sides, brushes[0].sides)
                               and _volumes_match(solid.sides, brushes[0].sides))
-                    elif _halfspace_sets_match_within(halfspaces, hs_new):
+                    elif (_halfspace_sets_match_within(halfspaces, hs_new)
+                          or _halfspaces_match_about(solid.sides, brushes[0].sides)):
                         # Exact key sets differ only by the forward compiler's
                         # grid-snapping of regenerated plane trios: accept the
                         # ±1-normal-quantum / ±2-offset-bucket agreement (see
                         # _halfspace_sets_match_within) and let the same AABB
-                        # + volume gates decide.
+                        # + volume gates decide.  The second test measures the
+                        # same offsets from the solid's own centroid, which is
+                        # what a long slab far from the origin needs (see
+                        # `_halfspace_key`).
                         ok = (_aabb_matches(solid.sides, brushes[0].sides)
                               and _volumes_match(solid.sides, brushes[0].sides))
                     else:
@@ -3204,19 +3268,18 @@ class MapDSLEmitter:
                 return (self._emit_wedge(solid, wg_rot, name, indent,
                                          is_detail=is_detail),
                         True, 'wedge_rot')
-        if self.use_phase5 and 'wedge_shear' not in self._suppress:
-            # Try sheared wedge (edge-vector approach)
-            wg_shear = recognize_wedge_sheared(solid)
-            if wg_shear is not None:
-                self.stats['wedge'] = self.stats.get('wedge', 0) + 1
-                return (self._emit_wedge(solid, wg_shear, name, indent,
-                                         is_detail=is_detail),
-                        True, 'wedge_shear')
-
         # Phase 6: rotated box (unified box with angle). Tries
         # recognize_rotated_box which handles both single-axis rotation
         # (angled_wall output) and multi-axis rotation. If recognized,
         # emits as box() with angle parameter.
+        #
+        # BEFORE the sheared wedge/prism attempts: a sheared box has six faces
+        # whose normals pair up antiparallel, which is exactly the input those
+        # recognizers also accept, and their fits are wildly off (~20% of the
+        # volume on byre 780).  The guard rejected them and the retry loop then
+        # recovered the box anyway, so this only saves two recompiles per solid
+        # — but it also keeps the reported claim counts honest, since a rejected
+        # candidate is decremented before the next strategy runs.
         if self.use_phase6 and 'angled_wall' not in self._suppress:
             rb = recognize_rotated_box(solid)
             if rb is not None and (rb.angle is not None or
@@ -3225,6 +3288,14 @@ class MapDSLEmitter:
                 return (self._emit_box(solid, rb, name, indent,
                                                 is_detail=is_detail),
                         True, 'angled_wall')
+        if self.use_phase5 and 'wedge_shear' not in self._suppress:
+            # Try sheared wedge (edge-vector approach)
+            wg_shear = recognize_wedge_sheared(solid)
+            if wg_shear is not None:
+                self.stats['wedge'] = self.stats.get('wedge', 0) + 1
+                return (self._emit_wedge(solid, wg_shear, name, indent,
+                                         is_detail=is_detail),
+                        True, 'wedge_shear')
 
         if self.use_phase6 and 'aw_simple' not in self._suppress:
             # Phase 6: angled_wall (single-axis rotated box). Kept for
@@ -3296,6 +3367,19 @@ class MapDSLEmitter:
                                                is_detail=is_detail),
                             True, 'chamfer')
 
+        # Phase 5.4: tapered box (`frustum()`).  Six faces, one axis-aligned
+        # cap pair of a different size from the other: not a box (four sloped
+        # walls), not a prism (caps not congruent), not a wedge (five faces,
+        # one slope).  Tried before box, which needs all six normals axis
+        # aligned and so cannot claim it anyway.
+        if self.use_phase6 and 'frustum' not in self._suppress:
+            fr = recognize_frustum(solid)
+            if fr is not None:
+                self.stats['frustum'] = self.stats.get('frustum', 0) + 1
+                return (self._emit_frustum(solid, fr, name, indent,
+                                           is_detail=is_detail),
+                        True, 'frustum')
+
         # Phase 2: try box
         if self.use_box and 'box' not in self._suppress:
             box = recognize_box(solid)
@@ -3360,6 +3444,22 @@ class MapDSLEmitter:
         per_face_comments = self._collect_face_overrides(solid, box)
         for c in per_face_comments:
             lines.append(f"{indent}    {c}")
+        lines.append(f"{indent}}}")
+        return "\n".join(lines)
+
+    def _emit_frustum(self, solid, fr: FrustumRec, name: Optional[str],
+                      indent: str, is_detail: bool = False) -> str:
+        """Emit `frustum((min) (max), top_scale, "axis", "mat")`."""
+        lines = [f"{indent}brush {self._fmt_name(name)}{'func = detail ' if is_detail else ''}{{"]
+        parts = [
+            f"frustum(({self._fmt_pt(fr.min)}) ({self._fmt_pt(fr.max)})",
+            f" {_fmt_float(fr.top_scale)}",
+            f' "{fr.axis}"',
+        ]
+        mat = fr.material or _dominant_material(solid.sides)
+        if mat:
+            parts.append(f' "{mat}"')
+        lines.append(f"{indent}    {''.join(parts)})")
         lines.append(f"{indent}}}")
         return "\n".join(lines)
 

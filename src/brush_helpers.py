@@ -127,6 +127,65 @@ def box(min_coord: Coord, max_coord: Coord, material="concrete/concretefloor023a
     return sides
 
 
+# ─── Frustum (tapered box) ────────────────────────────────────────────────────
+
+# The six sides of a box, as corner keys, in the winding `make_box_sides` uses
+# (all normals point inward).  A frustum reuses the winding verbatim: only the
+# positions of the tapered cap's four corners move, so every face keeps the
+# orientation the box convention gives it.
+_BOX_FACE_KEYS = (
+    (("x1", "y2", "z2"), ("x2", "y2", "z2"), ("x2", "y1", "z2")),   # TOP
+    (("x1", "y1", "z1"), ("x2", "y1", "z1"), ("x2", "y2", "z1")),   # BOTTOM
+    (("x1", "y2", "z2"), ("x1", "y1", "z2"), ("x1", "y1", "z1")),   # WEST
+    (("x2", "y2", "z1"), ("x2", "y1", "z1"), ("x2", "y1", "z2")),   # EAST
+    (("x2", "y2", "z2"), ("x1", "y2", "z2"), ("x1", "y2", "z1")),   # NORTH
+    (("x2", "y1", "z1"), ("x1", "y1", "z1"), ("x1", "y1", "z2")),   # SOUTH
+)
+
+
+def frustum(min_coord: Coord, max_coord: Coord, top_scale=0.5, axis="z",
+            material="concrete/concretefloor023a") -> list[Side]:
+    """A box whose `max`-end cap is scaled about the solid's centre.
+
+    Usage:
+        frustum((-24 -24 0), (24 24 128), 0.5)          # 48x48 base, 24x24 top
+        frustum((0 0 0), (24 24 128), 0.667, "z", "dev/wall")
+
+    Unlike `prism()` the two caps are not congruent, and unlike `wedge()` all
+    four side faces slope (a wedge has one slope and one full-height wall): the
+    four sides become trapezoids.  `top_scale` scales BOTH in-plane axes of the
+    max-end cap, so 0 < top_scale <= 1 (a shape wanting a wider top is the same
+    solid with the caps swapped, which the reverse converter emits the other
+    way round).  `axis` names the axis the taper runs along.
+
+    Real map case: byre 222, a 24x24 -> 16x16 playerclip volume.
+    """
+    lo = [float(min_coord.x), float(min_coord.y), float(min_coord.z)]
+    hi = [float(max_coord.x), float(max_coord.y), float(max_coord.z)]
+    s = float(top_scale)
+    ai = {"x": 0, "y": 1, "z": 2}.get(str(axis).lower())
+    if ai is None:
+        raise ValueError(f"frustum(): axis must be 'x', 'y' or 'z', got {axis!r}")
+    if not (0.0 < s <= 1.0):
+        raise ValueError(
+            f"frustum(): top_scale must be in (0, 1], got {top_scale!r}"
+            " — for a wider top, swap min and max")
+    centre = [(lo[i] + hi[i]) / 2.0 for i in range(3)]
+    side_axes = [i for i in range(3) if i != ai]
+
+    def corner(key):
+        pt = [lo[i] if key[i] == f"{'xyz'[i]}1" else hi[i] for i in range(3)]
+        if pt[ai] == hi[ai]:                       # the tapered cap
+            for i in side_axes:
+                pt[i] = centre[i] + (pt[i] - centre[i]) * s
+        return pt
+
+    return [
+        make_side(*corner(k[0]), *corner(k[1]), *corner(k[2]), material)
+        for k in _BOX_FACE_KEYS
+    ]
+
+
 # ─── Skybox helper ────────────────────────────────────────────────────────────
 
 SKYBOX_MATERIAL = "tools/toolsskybox"
@@ -3175,6 +3234,7 @@ HELPERS = {
     "arch": arch,
     "angled_wall": angled_wall,
     "prism": prism,
+    "frustum": frustum,
     "bevel": bevel,
     "chamfer": chamfer,  # Phase B: unified chamfer/clip/bevel_brush
     # Brush transforms (take Brush, return Brush or list[Brush])

@@ -656,7 +656,9 @@ create a dead zone in `recognize_prism` / `recognize_chamfer`:
    `clip()` shapes the clip branch refuses (e.g. 26.57° roof slopes).
 4. Small tails: 37 proper boxes (dust2, incl. ten 5×13×32 slats and two
    224×256×257 walls) and ~150/map parallelogram slabs (z-shear the shear
-   solvers don't attempt).
+   solvers don't attempt). *Both are gone as of the 5.3/5.4 work: the
+   census re-run under 5.3 found 8 proper boxes left on dust2, and the
+   parallelogram slabs are the rhombic beams 5.3 learned to recognise.*
 
 **Note:** `trigger` never appears — the "trigger boxes" seen in Hammer are
 playerclip/nodraw *tool-textured* world brushes (303–916 per map touch nodraw).
@@ -913,6 +915,86 @@ parallelepiped and has no helper — byre 222), the ~0.0005 imprecision of
 the vertex-derived shear on noisy decompiled corners (byre 780 misses the
 offset tolerance by ~10 buckets; a plane-based exact fit would close it),
 and the 3–6-cut convex shapes that are neither prisms nor chamfers.
+(Phase 5.4 below fixes the first two; the census in
+`tests/out/census_*_3.log` is the "before" for it.)
+
+---
+
+## Landed — Phase 5.4: exact shear fit, centroid-relative offsets, frustum()
+
+The three items Phase 5.3 left red, in the order they were diagnosed.
+
+1. **The shear fit is now solved from the planes, not from the corners.**
+   `_try_parallelepiped` took its centre from the mean of the eight corners
+   of a `HalfspaceIntersection` and brute-forced the edge vectors from them.
+   The corners of a decompiled brush are only as exact as the six planes are
+   consistent, and they are not: byre 780's recovered shear was off by
+   ~0.0005, which moves a 200-HU face by 0.1 HU. The planes themselves are
+   exact, so `_plane_parallelepiped` solves the shape in closed form — N is
+   the matrix of one unit normal per antiparallel pair, t_i the pair's plane
+   separation, and then
+
+       centre = N^-1 @ mid,   E = N^-1 @ diag(t)
+
+   because `E^-1 = diag(1/t) N` has row i = n_i/t_i, whose face plane is
+   `n_i . x = n_i . centre + t_i/2 = d_hi`. No search, no averaging. A
+   residual check (the implied eight corners must lie on all six planes)
+   rejects anything that is not a parallelepiped, and the corner route stays
+   as the fallback for what it rejects.
+2. **The recognition guard measured plane offsets from the world origin.**
+   `_halfspace_key` used `d = n.p`, so the *normal's* own error times the
+   distance from the origin lands in the offset bucket: a plane 2,000 HU out
+   with a 0.005 normal error (one normal quantum) reads 10 HU — forty offset
+   buckets — away. That is why the dust2 slope walls (1139/1140/1164) were
+   rejected even though the emitted geometry reproduced them to ~0.1 HU: the
+   difference was entirely `|p| * dn`. The near comparison now measures every
+   offset from the source solid's centroid (`_halfspaces_match_about`), which
+   removes that term and leaves the positional error the 1-HU grid write
+   actually introduces. The exact-key comparison, and the AABB + volume gates
+   that still run behind it, are untouched.
+3. **`frustum()` — a tapered box** (byre 222: a 24x24 -> 16x16 playerclip
+   volume). A frustum is not a box (four sloped walls, not two), not a prism
+   (its caps are not congruent) and not a wedge (six faces, four slopes).
+   `brush_helpers.frustum()` reuses the box's side winding verbatim and only
+   moves the four corners of the max-end cap, so every face keeps the
+   orientation the box convention gives it; `recognize_frustum` identifies
+   the shape by its cap pair — exactly two flat faces, opposite each other —
+   and takes the eight corners from the plane intersection. Note that the
+   antiparallel-pair pairing a sheared box uses cannot identify a frustum: a
+   frustum's opposite walls slope the SAME way, so their normals are mirror
+   images, not opposites (0.998, 0, 0.062) vs (-0.998, 0, 0.062).
+4. **Dispatch order: the unified box recognizer runs before the sheared
+   wedge/prism attempts.** A sheared box has six antiparallel faces, which is
+   also what `recognize_wedge_sheared`/`recognize_prism_sheared` accept, and
+   their fits lose ~20% of the volume. The guard rejected them and the retry
+   loop recovered the box anyway, so this is a per-solid saving of two
+   recompiles plus honest claim counts, not new coverage.
+5. **Fixtures.** `verify_fixes` gains five: an 8-HU rhombic beam (`prism()`),
+   a rectangular 8-HU slab that must re-emit as `box()` rather than `prism()`,
+   a 0.009 shallow shear that must survive the round-trip, and the frustum
+   (syntax, bounds, and a volume check that fails if the taper is dropped).
+
+`verify_fixes` **142/142**; fuzz 200/200, 0 violations, helper coverage
+**89.9%** (89.2% after 5.3).
+
+| Map | 5.3 | now | raw 5.3 → now |
+|---|---:|---:|---:|
+| `arena_byre_d` | 76.7% | **80.7%** | 524 → 433 |
+| `de_dust2_d` | 81.9% | **84.3%** | 355 → 309 |
+
+CSVs: `tf2_5_4_b.csv`, `css_5_4b.csv`. The byre gain is the frustum plus the
+centroid-relative guard; the dust2 gain (46 solids) is entirely the guard.
+
+**Still red — sub-HU tilt is not representable on a 1-HU grid.** byre 780
+(a 2-HU-thick wood beam sheared 1.15 degrees) and 793 are *correctly*
+refused now: the tilt gains only 0.14 HU across the beam's 8-HU face, so
+the emitted VMF's plane points snap flat in that axis and the guard sees a
+box whose faces are genuinely not the source's (normal bucket 0 vs 4, not
+an offset drift). Closing it needs either a finer write grid for sheared
+boxes or a guard that compares the *achievable* geometry — both are a
+different trade-off than the one this phase made, so they are left alone.
+The other remaining tails: 3–6-cut convex shapes that are neither prisms
+nor chamfers, and the blunt-wedge edge-spec mis-recovery noted under 5.2.
 
 ---
 

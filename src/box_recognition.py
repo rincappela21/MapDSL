@@ -47,6 +47,16 @@ class BoxRec:
 
 
 @dataclass
+class FrustumRec:
+    """Result of successful frustum (tapered box) recognition."""
+    min: tuple       # base-widest end rect, in world axes
+    max: tuple
+    top_scale: float  # scale of the max-end cap about the solid's centre
+    axis: str         # "x" | "y" | "z" — the axis the taper runs along
+    material: str = None
+
+
+@dataclass
 class BoxCutter:
     """Axis-aligned box cutter (Phase 7b)."""
     min: tuple
@@ -736,6 +746,102 @@ def _solid_corners(faces, tol: float = 0.05):
     return np.array(uniq)
 
 
+def _plane_parallelepiped(faces):
+    """Exact (centre, edge matrix) of a parallelepiped, from its six planes.
+
+    `_try_parallelepiped` used to take the eight corners from
+    `_solid_corners` (a half-space intersection), average them for the centre
+    and brute-force the three edge vectors.  That fit is only as good as the
+    sharpest corner of the intersection, and on decompiled brushes the six
+    planes are not exactly consistent: on byre solid 780 the recovered shear
+    was off by ~0.0005, which moves a 200 HU-long face by 0.1 HU — ten offset
+    buckets in the recognition guard, which then rejected an otherwise exact
+    box (so the solid fell back to `raw`).
+
+    The planes themselves are exact, so solve for the shape from them.  For
+    face i of the emitted box (local coordinate u_i = +1/2, E = the matrix
+    whose columns are the three full edge vectors)::
+
+        x = centre + E @ u          E^{-1} (x - centre) = u
+
+    the +u_i face has world normal parallel to row i of E^{-1}.  Pair the six
+    planes into three antiparallel pairs, take one unit normal n_i from each
+    pair, and put t_i = d_hi - d_lo for the pair's separation along n_i.  Then
+    the *unique* E whose faces are exactly those planes is
+
+        N = rows n_i,  mid_i = (d_hi + d_lo) / 2,  centre = N^{-1} mid
+        E = N^{-1} diag(t)
+
+    because E^{-1} = diag(1/t) N gives row i = n_i / t_i, whose face plane is
+    n_i . x = n_i . centre + t_i / 2 = d_hi.  No search, no averaging, and the
+    result reproduces the source faces exactly (residual check below rejects
+    shapes that are not parallelepipeds, e.g. frustums).
+
+    Returns (centre, E) or (None, None).
+    """
+    import numpy as np
+
+    if len(faces) != 6:
+        return None, None
+    entries = []
+    for f in faces:
+        n = np.asarray(f.normal, dtype=float)
+        ln = float(np.linalg.norm(n))
+        if ln < 1e-9:
+            return None, None
+        pts = getattr(f, 'points', None) or []
+        if not pts:
+            return None, None
+        entries.append((n / ln, np.asarray(pts, dtype=float)))
+
+    rows, mids, thick, offsets = [], [], [], []
+    used = [False] * 6
+    for i in range(6):
+        if used[i]:
+            continue
+        ni, pi = entries[i]
+        for j in range(i + 1, 6):
+            if used[j]:
+                continue
+            nj, pj = entries[j]
+            if float(ni @ nj) > -0.999:
+                continue
+            d_hi = float(np.max(pi @ ni))
+            d_lo = float(np.min(pj @ ni))
+            if d_hi - d_lo <= 1e-4:
+                return None, None          # degenerate slab
+            rows.append(ni)
+            mids.append(0.5 * (d_hi + d_lo))
+            thick.append(d_hi - d_lo)
+            offsets.append((d_hi, d_lo))
+            used[i] = used[j] = True
+            break
+    if len(rows) != 3 or not all(used):
+        return None, None
+
+    N = np.asarray(rows)
+    if abs(float(np.linalg.det(N))) < 1e-6:
+        return None, None
+    Ninv = np.linalg.inv(N)
+    centre = Ninv @ np.asarray(mids)
+    E = Ninv @ np.diag(np.asarray(thick))
+
+    # Residual: the eight corners this E implies must lie on all six source
+    # planes.  A frustum (or any 8-vertex non-parallelepiped) fails here.  The
+    # tolerance is generous compared with the 1e-3 plane fit error but far below
+    # the several-HU error a wrong shape would produce on a real brush.
+    corners = np.array([
+        centre + E @ np.array([sx, sy, sz], dtype=float) / 2.0
+        for sx in (-1.0, 1.0) for sy in (-1.0, 1.0) for sz in (-1.0, 1.0)
+    ])
+    for n, (d_hi, d_lo) in zip(rows, offsets):
+        proj = corners @ n
+        if (float(np.min(np.abs(proj - d_hi))) > 0.25 or
+                float(np.min(np.abs(proj - d_lo))) > 0.25):
+            return None, None
+    return centre, E
+
+
 def _plane_point_aabb(sides):
     """AABB of the brush's plane points, the way the round-trip harness reads it.
 
@@ -814,14 +920,18 @@ def _try_parallelepiped(faces, normals, solid) -> Optional[BoxRec]:
     """
     import numpy as np
 
-    P8 = _solid_corners(faces)
-    if P8 is None:
-        return None
-    center = P8.mean(axis=0)
-    edges, _verts = _parallelepiped_edges(P8 - center)
-    if edges is None:
-        return None
-    M = np.column_stack(edges)
+    # Exact fit first (the source planes are exact; the corners are not).  The
+    # corner route stays as the fallback for anything the plane solve rejects.
+    center, M = _plane_parallelepiped(faces)
+    if M is None:
+        P8 = _solid_corners(faces)
+        if P8 is None:
+            return None
+        center = P8.mean(axis=0)
+        edges, _verts = _parallelepiped_edges(P8 - center)
+        if edges is None:
+            return None
+        M = np.column_stack(edges)
 
     # Make M right-handed first, so the orthogonal factor of the polar
     # decomposition is a proper rotation.  The vertex set is {+/-e0 +/-e1
@@ -977,6 +1087,118 @@ def _try_parallelepiped(faces, normals, solid) -> Optional[BoxRec]:
         # Degenerate: this is a plain axis-aligned box after all.
         return BoxRec(min=mn, max=mx)
     return BoxRec(min=mn, max=mx, angle=angle_tuple, shear=shear_tuple)
+
+
+# ============================================================================
+# Frustum (tapered box) recognizer
+# ============================================================================
+
+def recognize_frustum(solid) -> Optional[FrustumRec]:
+    """Recognize a box whose max-end cap is scaled about the solid's centre.
+
+    Shape test: exactly six faces, of which exactly one antiparallel pair is
+    axis-aligned (the two caps) and the other two pairs slope — four
+    trapezoid walls.  A box fails it (three axis-aligned pairs), a prism fails
+    it (its caps are congruent, so its walls are axis-aligned), and a wedge
+    fails it (five faces, one slope).
+
+    The eight corners come from the plane intersection, not from the side
+    points, for the same reason `_try_parallelepiped` does: a decompiled VMF
+    carries three arbitrary plane points per face, and only the planes
+    themselves define the shape.
+
+    Real map case: byre 222, a 24x24 -> 16x16 playerclip volume.
+    """
+    import numpy as np
+
+    deps = _get_deps()
+    _group_sides_into_faces = deps['_group_sides_into_faces']
+    _dominant_material = deps['_dominant_material']
+
+    faces = _group_sides_into_faces(solid.sides)
+    if len(faces) != 6:
+        return None
+    normals = []
+    for f in faces:
+        n = np.asarray(f.normal, dtype=float)
+        ln = float(np.linalg.norm(n))
+        if ln < 1e-9:
+            return None
+        normals.append(n / ln)
+
+    # A frustum's opposite walls slope the SAME way (both normals tilt toward
+    # the narrow end), so they are not antiparallel — the `-0.999` pairing a
+    # box uses does not apply here.  What identifies the shape is the cap
+    # pair: exactly two axis-aligned faces, opposite each other, with the
+    # other four sloped.
+    caps = []
+    for i in range(6):
+        n = normals[i]
+        ax = int(np.argmax(np.abs(n)))
+        # Flat means the OTHER two components vanish.  Testing |n[ax]| ~ 1
+        # instead would count a shallowly sloped wall (byre 222's are 0.9995)
+        # as flat, leaving no cap pair at all.
+        others = [abs(float(n[k])) for k in range(3) if k != ax]
+        if max(others) <= 1e-3:
+            caps.append(i)
+    if len(caps) != 2:
+        return None                  # a box or a prism has more
+    if float(normals[caps[0]] @ normals[caps[1]]) > -0.999:
+        return None                  # the two flat faces are not opposite
+    cap_axis = int(np.argmax(np.abs(normals[caps[0]])))
+
+    corners = _solid_corners(faces)
+    if corners is None:
+        return None
+    coord = corners[:, cap_axis]
+    lo_c = float(coord.min())
+    hi_c = float(coord.max())
+    if hi_c - lo_c < 1.0:
+        return None
+    tol = 0.05
+    lo_pts = corners[np.abs(coord - lo_c) <= tol]
+    hi_pts = corners[np.abs(coord - hi_c) <= tol]
+    if len(lo_pts) != 4 or len(hi_pts) != 4:
+        return None
+
+    side_axes = [i for i in range(3) if i != cap_axis]
+    lo_bounds = [(float(lo_pts[:, i].min()), float(lo_pts[:, i].max()))
+                 for i in side_axes]
+    hi_bounds = [(float(hi_pts[:, i].min()), float(hi_pts[:, i].max()))
+                 for i in side_axes]
+
+    scales = []
+    for (lmin, lmax), (hmin, hmax) in zip(lo_bounds, hi_bounds):
+        lsize = lmax - lmin
+        if lsize < 0.5:
+            return None
+        centre_lo = (lmin + lmax) / 2.0
+        centre_hi = (hmin + hmax) / 2.0
+        if abs(centre_lo - centre_hi) > 1.0:
+            return None
+        scales.append((hmax - hmin) / lsize)
+    s_u, s_v = scales
+    if abs(s_u - s_v) > 0.01 or not (0.02 < s_u <= 1.001):
+        return None
+
+    mn = [0.0, 0.0, 0.0]
+    mx = [0.0, 0.0, 0.0]
+    mn[cap_axis] = lo_c
+    mx[cap_axis] = hi_c
+    for idx, (lmin, lmax) in zip(side_axes, lo_bounds):
+        mn[idx] = lmin
+        mx[idx] = lmax
+
+    def _snap(v):
+        return round(float(v), 4)
+
+    return FrustumRec(
+        min=tuple(_snap(v) for v in mn),
+        max=tuple(_snap(v) for v in mx),
+        top_scale=round(float((s_u + s_v) / 2.0), 5),
+        axis="xyz"[cap_axis],
+        material=_dominant_material(solid.sides),
+    )
 
 
 # ============================================================================

@@ -113,6 +113,7 @@ Supported operators: `+`, `-`, `*`, `/`
 | `box` | `box((min), (max))` | 6 sides |
 | `cube` | `cube((center), size)` | 6 sides |
 | `wedge` | `wedge((min), (max), direction)` | 5 sides |
+| `frustum` | `frustum((min), (max), top_scale, "axis")` | 6 sides (tapered box) |
 | `cylinder` | `cylinder((center), radius, height, segments, "axis")` | N+2 sides |
 | `polyhedron` | `polyhedron([(p1), (p2), ...])` | Convex hull sides |
 | `extrude` | `extrude([(x y), ...], "z", distance)` | Extruded sides |

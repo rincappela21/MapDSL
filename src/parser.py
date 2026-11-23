@@ -809,7 +809,8 @@ class Parser:
                 return []
             return result
 
-        _KWARG_HELPERS = {'box', 'cylinder', 'wedge', 'prism', 'angled_wall'}
+        _KWARG_HELPERS = {'box', 'cylinder', 'wedge', 'prism', 'angled_wall',
+                          'frustum'}
         if helper_name in _KWARG_HELPERS:
             args, kwargs = self._parse_box_args()
             if helper_name == 'prism':
