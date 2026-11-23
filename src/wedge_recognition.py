@@ -18,6 +18,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
+from recog_reasons import enter
+
 
 # ============================================================================
 # Data structures
@@ -85,10 +87,11 @@ def recognize_wedge(solid) -> Optional[WedgeRec]:
     _dominant_material = deps['_dominant_material']
     AXIS_EPSILON = deps['AXIS_EPSILON']
     _group_sides_into_faces = deps['_group_sides_into_faces']
+    miss = enter('wedge')
 
     faces = _group_sides_into_faces(solid.sides)
     if not (5 <= len(faces) <= 7):
-        return None
+        return miss(f"face count {len(faces)} not in 5..7")
 
     axis_faces = []
     diag_face = None
@@ -99,22 +102,24 @@ def recognize_wedge(solid) -> Optional[WedgeRec]:
             axis_faces.append((f, ax))
         else:
             if diag_face is not None:
-                return None  # multiple diagonal faces — not a wedge
+                # Multiple diagonal faces — not a wedge.
+                return miss("more than one diagonal face")
             diag_face = f
             diag_normal = f.normal
 
     # A wedge is a triangle profile: at most 5 axis faces, at least 4 (« the
     # tangent wall may be missing where the slope meets the bottom).
     if not (4 <= len(axis_faces) <= 5) or diag_face is None:
-        return None
+        return miss(f"{len(axis_faces)} axis faces, "
+                    f"{'no' if diag_face is None else 'one'} slope")
 
     # Diagonal normal must have +Z component (slope faces up).
     if diag_normal[2] < AXIS_EPSILON:
-        return None
+        return miss(f"slope normal z={diag_normal[2]:.3f} faces down")
     # The slope normal must have a non-trivial Z component (so it's actually
     # a slope, not a vertical wall that happened to be slightly off-axis).
     if diag_normal[2] < 0.1:
-        return None
+        return miss(f"slope too vertical (nz={diag_normal[2]:.3f} < 0.1)")
 
     # Determine direction from the horizontal component of the diagonal normal.
     h_x = diag_normal[0]
@@ -136,7 +141,7 @@ def recognize_wedge(solid) -> Optional[WedgeRec]:
     n_sl = _np.asarray(diag_face.normal, float)
     ln = _np.linalg.norm(n_sl)
     if ln < 1e-9:
-        return None
+        return miss("degenerate slope normal")
     n_sl = n_sl / ln                       # outward, unit
     z_slope = float(diag_face.plane_d)     # n_sl · x = z_slope on the plane
     # a face with outward sign s on axis a sits at coord = s * plane_d
@@ -147,7 +152,7 @@ def recognize_wedge(solid) -> Optional[WedgeRec]:
 
     # the bottom face must exist
     if len(axis_faces_d.get(2, ())) != 1 or axis_faces_d[2][0][0] != -1.0:
-        return None
+        return miss(f"{len(axis_faces_d.get(2, ()))} bottom faces (need 1)")
     z1 = -axis_faces_d[2][0][1]            # outward (0,0,-1): coord = -plane_d
 
     # the ramp's direction axis is the horizontal axis with the missing wall
@@ -155,14 +160,16 @@ def recognize_wedge(solid) -> Optional[WedgeRec]:
     if len(axis_faces_d.get(h_axis, ())) != 1:
         # both walls present: trapezoid profile (the slope cannot reach the
         # bottom edge) — not a wedge() shape, leave it to the clip path.
-        return None
+        return miss("trapezoid profile: both walls present")
     if len(axis_faces_d.get(1 - h_axis, ())) != 2:
-        return None                        # caps must bound the profile fully
+        # caps must bound the profile fully
+        return miss(f"{len(axis_faces_d.get(1 - h_axis, ())) } cap faces "
+                    "across the profile (need 2)")
 
     sgn, d_val = axis_faces_d[h_axis][0]
     coord_present = d_val if sgn > 0 else -d_val
     if abs(n_sl[h_axis]) < 1e-9:
-        return None
+        return miss("slope normal parallel to its own axis")
     # missing wall = slope plane ∩ bottom plane
     coord_missing = (z_slope - n_sl[2] * z1) / n_sl[h_axis]
     # ramp top = slope plane ∩ the present wall
@@ -179,9 +186,9 @@ def recognize_wedge(solid) -> Optional[WedgeRec]:
     mn[1 - h_axis], mx[1 - h_axis] = sorted((cap_lo, cap_hi))
 
     if mx[2] - mn[2] < 1.0:
-        return None
+        return miss(f"ramp height {mx[2] - mn[2]:.2f} < 1.0")
     if mx[h_axis] - mn[h_axis] < 1.0:
-        return None
+        return miss(f"ramp run {mx[h_axis] - mn[h_axis]:.2f} < 1.0")
 
     mat = _dominant_material(solid.sides)
     return WedgeRec(
@@ -218,16 +225,17 @@ def recognize_wedge_sheared(solid) -> Optional[WedgeRec]:
     _side_normal_robust = deps['_side_normal_robust']
     _dominant_material = deps['_dominant_material']
     _brush_bounds = deps['_brush_bounds']
+    miss = enter('wedge_sheared')
 
     if len(solid.sides) != 6:
-        return None
+        return miss(f"{len(solid.sides)} sides (needs 6)")
 
     # Collect all face normals
     normals = []
     for side in solid.sides:
         n = _side_normal_robust(side)
         if n is None:
-            return None
+            return miss("degenerate side normal")
         nl = math.sqrt(n[0]**2 + n[1]**2 + n[2]**2)
         normals.append((n[0]/nl, n[1]/nl, n[2]/nl))
 
@@ -242,7 +250,7 @@ def recognize_wedge_sheared(solid) -> Optional[WedgeRec]:
             max_z = abs(n[2])
             slope_idx = i
     if slope_idx is None:
-        return None
+        return miss("no slope face: every normal is within 0.99 of vertical")
 
     # Collect all unique vertices
     all_pts = []
@@ -259,7 +267,8 @@ def recognize_wedge_sheared(solid) -> Optional[WedgeRec]:
             unique_pts.append(key)
 
     if len(unique_pts) != 8:
-        return None  # a wedge must have exactly 8 unique vertices
+        # a wedge must have exactly 8 unique vertices
+        return miss(f"{len(unique_pts)} unique vertices (needs 8)")
 
     # Compute center and offsets
     pts_arr = np.array(unique_pts)
@@ -297,7 +306,7 @@ def recognize_wedge_sheared(solid) -> Optional[WedgeRec]:
                 filtered[axis].append(diff)
 
     if not filtered[0] or not filtered[1] or not filtered[2]:
-        return None
+        return miss("no candidate edge on at least one axis")
 
     # Try all combinations and verify
     best_result = None
@@ -352,7 +361,7 @@ def recognize_wedge_sheared(solid) -> Optional[WedgeRec]:
                     best_result = (sxy, sxz, syx, syz, szx, szy, a, b, c)
 
     if best_result is None or best_error > 5.0:
-        return None
+        return miss(f"edge fit error {best_error:.2f} > 5.0")
 
     sxy, sxz, syx, syz, szx, szy, a, b, c = best_result
 
@@ -410,10 +419,11 @@ def recognize_wedge_rotated(solid) -> Optional[WedgeRec]:
     deps = _get_deps()
     _side_normal_robust = deps['_side_normal_robust']
     _dominant_material = deps['_dominant_material']
+    miss = enter('wedge_rot')
 
     n_sides = len(solid.sides)
     if n_sides < 6 or n_sides > 20:
-        return None
+        return miss(f"{n_sides} sides not in 6..20")
 
     # Collect all face normals
     normals = []
@@ -423,13 +433,14 @@ def recognize_wedge_rotated(solid) -> Optional[WedgeRec]:
             normals.append(n)
 
     if len(normals) < 5:
-        return None
+        return miss(f"{len(normals)} face normals < 5")
 
     # Check if any normal is X/Y axis-aligned — if so, let the standard path handle it.
     # Z-axis-aligned faces (top/bottom) are expected after Z-rotation (they don't change).
     for n in normals:
         if abs(n[0]) > 0.99 or abs(n[1]) > 0.99:
-            return None  # X/Y axis-aligned face — not fully rotated in XY plane
+            # X/Y axis-aligned face — not fully rotated in XY plane
+            return miss("X/Y axis-aligned face: not rotated in XY")
 
     # A wedge has a slope face (normal with +Z component) and 5 "box-like" faces.
     # After rotation, ALL faces are non-axis-aligned.
@@ -445,7 +456,8 @@ def recognize_wedge_rotated(solid) -> Optional[WedgeRec]:
             slope_idx = i
 
     if slope_idx is None or max_z < 0.1:
-        return None  # no face with significant Z component
+        # no face with significant Z component
+        return miss("no slope face with a Z component")
 
     # The other faces should form 3 opposite pairs (like a box minus one face + slope)
     # Estimate the rotation from the face normals:
@@ -481,7 +493,8 @@ def recognize_wedge_rotated(solid) -> Optional[WedgeRec]:
                 break
 
     if len(pairs) < 2:
-        return None  # not enough opposite pairs for a wedge
+        # not enough opposite pairs for a wedge
+        return miss(f"{len(pairs)} antiparallel XY pairs (need 2)")
 
     # Identify which pair is +X and which is +Y, and which member of each pair.
     # Try all 4 combinations (2 members × 2 assignments) and pick the one
@@ -514,7 +527,8 @@ def recognize_wedge_rotated(solid) -> Optional[WedgeRec]:
                     best_R = R
     
     if best_R is None:
-        return None  # no valid rotation found
+        # no valid rotation found
+        return miss("no proper rotation from the face pairs")
     R = best_R
 
     # Decompose into Euler angles (ZYX: R = Rz @ Ry @ Rx)
@@ -538,7 +552,7 @@ def recognize_wedge_rotated(solid) -> Optional[WedgeRec]:
                 all_pts.append(np.array([float(p.x), float(p.y), float(p.z)]))
 
     if not all_pts:
-        return None
+        return miss("no vertices")
 
     # Compute center
     center = np.mean(all_pts, axis=0)
@@ -585,7 +599,7 @@ def recognize_wedge_rotated(solid) -> Optional[WedgeRec]:
         inv_sides.append(_RotSide(p1, p2, p3, mat))
 
     if len(inv_sides) < 6:
-        return None
+        return miss(f"{len(inv_sides)} un-rotated sides < 6")
 
     class _TempSolid:
         pass
@@ -604,4 +618,4 @@ def recognize_wedge_rotated(solid) -> Optional[WedgeRec]:
                 angle=angle_tuple,
             )
 
-    return None
+    return miss("inverse-rotation did not yield a wedge")

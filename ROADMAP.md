@@ -996,6 +996,102 @@ different trade-off than the one this phase made, so they are left alone.
 The other remaining tails: 3–6-cut convex shapes that are neither prisms
 nor chamfers, and the blunt-wedge edge-spec mis-recovery noted under 5.2.
 
+## Landed — Phase 5.5: refusal reasons, profile floors, the sheared-cap leak
+
+### 1. Recognizers now say why they refused (`src/recog_reasons.py`)
+
+Every recognizer was a chain of 8–12 bare `return None`s, so triage could only
+count shape classes ("6 faces, 3 sloped") and never the gate that fired.  Each
+recognizer now calls `miss = enter('<name>')` and returns `miss("reason")`;
+the reason is a string with the deciding value in it ("profile too small
+(area=763, min_side=8.0)"), so a census reads like a diagnosis.
+
+`tests/out/probe_why.py <map>` replays the dispatch, keeps the solids that end
+`raw`, then runs every recognizer over just those and histograms why each one
+refused (numbers normalised, up to three example solid ids per reason).
+Instrumented: `prism`, `prism_sheared`, `wedge`, `wedge_rot`, `wedge_sheared`,
+`chamfer` — 56 gates.
+
+What it showed on the 5.4 residue (byre 433 raw, dust2 311):
+
+| | byre | dust2 |
+|---|---:|---:|
+| `prism_sheared` claimed it and the guard rejected the claim | **201** | **78** |
+| `prism`: profile too small | 219 | 211 |
+| `prism`: no axis-aligned cap pair | 189 | 58 |
+| `chamfer`: fewer than 4 axis faces | 232 | 232 |
+
+The first row was the real leak: 279 of 744 raw solids were not unrefused,
+they were **misclaimed**.  Counting refusals alone would never have found
+that — the same instrument did, because it could finally say *which* gate.
+
+### 2. A cap pair has to be a cap pair (`prism_sheared`)
+
+`recognize_prism_sheared` picks the two non-axis faces whose normals are
+closest to antiparallel and calls them the tilted caps.  Near-antiparallel
+faces are common in ordinary solids — dust2 589 is a *y-extruded trapezoid
+prism* (no shear at all) whose two sloped walls sit at dot −0.985 — so it
+invented tilted caps out of walls, recovered a 3-point profile in the wrong
+frame (height 29 on a 64-HU solid) and the guard threw the claim away.  Each
+such claim costs a full recompile before the dispatch moves on.
+
+The recognizer now checks that every other face is parallel to the claimed
+extrusion axis (|n·axis| ≤ 0.05), which is what "wall" means: a z-shear tilts
+the caps and leaves the walls vertical, so a genuine sheared prism passes and
+a wall pair cannot be mistaken for caps.
+
+### 3. Profile floors were rejecting real geometry (`prism`)
+
+The profile gates (area ≥ 256 HU², shortest edge ≥ 16 HU) predate the
+re-compile guard and were the only thing rejecting dust2's site-wall ramps and
+byre's clip slivers, which are 4–8 HU on their shortest edge.  The floors are
+now named constants (`MIN_PROFILE_AREA`, `MIN_PROFILE_SIDE`,
+`MAX_PROFILE_ASPECT`) and were chosen by measurement, not taste:
+`tests/out/probe_prism_gate.py` sweeps the grid over the raw set and reports
+how many claims the *guard* accepts:
+
+| floors (area / side) | byre guard-ok | dust2 guard-ok |
+|---|---:|---:|
+| 256 / 16 (5.4) | 0 | 0 |
+| 256 / 8 | 13 | 15 |
+| 128 / 8 | 25 | 21 |
+| **64 / 4 (chosen)** | **27** | **69** |
+| 64 / 2 | 27 | 75 |
+
+64/4 is where the curve flattens on a ~98% guard-accept rate, and both numbers
+name real geometry (an 8×8 profile, and half an 8-HU beam on a side).  Every
+new claim is a shape the guard proved round-trips exactly, so this is not a
+weakened check — the gate was never the safety property.
+
+### Result
+
+| Map | 5.4 | now | raw 5.4 → now |
+|---|---:|---:|---:|
+| `arena_byre_d` | 80.7% | **81.9%** | 433 → 406 |
+| `de_dust2_d` | 84.3% | **87.8%** | 309 → 240 |
+
+CSVs: `tf2_5_5.csv`, `css_5_5.csv`.  The gains match the probe predictions
+exactly (+27 byre, +69 dust2), which is also the evidence that the sheared-cap
+test lost no legitimate claim — a lost claim would have shown up as a smaller
+gain.  byre's coverage run also drops from 34.6 s to 29.8 s (fewer wasted
+recompiles).
+
+`verify_fixes` **144/144** (two new fixtures: an 80 HU² tent-profile ramp, and
+the y-extruded trapezoid that must not come back as a sheared prism); fuzz
+200/200, 0 violations, helper coverage 92.5%.
+
+### Still red / backlog
+
+- **Rotated-profile prisms along an axis** (byre ~70 in the 6-face, 4-sloped
+  class; byre 909 a rhombus beam along x whose profile is rotated ~27°).
+  `prism` refuses (the profile projection leaves loose points), `wedge_sheared`
+  proposes a 16×1×18.5 box, `frustum` proposes `top_scale=0.99999`.  *Backlog
+  item 3 — same recognizer, same axis logic, deferred as agreed.*
+- **byre 780/793** — correct but unrepresentable at 1 HU (see 5.4).
+- **232 dust2 `chamfer` refusals with 3 axis faces** — solids where two
+  adjacent box faces are gone, so the "box + 1 cut" form cannot describe them;
+  they need a two-cut chamfer or a general 8-face convex form.
+
 ### Deferred: splitting `vmf_to_mapdsl.py`
 
 At 5,340 lines it is the largest file in the project, and the recognizers

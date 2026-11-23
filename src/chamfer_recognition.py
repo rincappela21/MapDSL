@@ -30,6 +30,8 @@ from typing import Optional
 import math
 import numpy as np
 
+from recog_reasons import enter
+
 
 # ============================================================================
 # Data structures
@@ -496,10 +498,11 @@ def recognize_chamfer(solid) -> Optional[ChamferRec]:
     _axis_of_normal = deps['_axis_of_normal']
     _dominant_material = deps['_dominant_material']
     AXIS_EPSILON = deps['AXIS_EPSILON']
+    miss = enter('chamfer')
 
     faces = _group_sides_into_faces(solid.sides)
     if len(faces) < 5:  # 4 axis + 1 non-axis = 5 (corner clip removed 2 axis faces)
-        return None
+        return miss(f"face count {len(faces)} < 5")
 
     # Split faces into axis-aligned vs non-axis-aligned.
     axis_faces = []
@@ -513,10 +516,10 @@ def recognize_chamfer(solid) -> Optional[ChamferRec]:
     # We need at least 4 axis-aligned faces (a box has 6; clip might remove 1-2
     # adjacent faces in a corner clip). Per M7 fix: corner clips are valid.
     if len(axis_faces) < 4:
-        return None
+        return miss(f"{len(axis_faces)} axis faces < 4")
     # Exactly 1 non-axis-aligned face (the chamfer/clip plane).
     if len(non_axis_faces) != 1:
-        return None
+        return miss(f"{len(non_axis_faces)} non-axis faces (need exactly 1)")
 
     chamfer_face = non_axis_faces[0]
     cn = chamfer_face.normal
@@ -570,11 +573,12 @@ def recognize_chamfer(solid) -> Optional[ChamferRec]:
                 mn[i] = min(coords_i)
                 mx[i] = max(coords_i)
             else:
-                return None
+                return miss(f"no chamfer-face coords to recover axis {i}")
 
     for i in range(3):
         if mn[i] is None or mx[i] is None or mx[i] - mn[i] < 1.0:
-            return None
+            span = None if (mn[i] is None or mx[i] is None) else mx[i] - mn[i]
+            return miss(f"axis {i} bounds unusable (span={span})")
 
     mat = _dominant_material(solid.sides)
 
@@ -612,10 +616,10 @@ def recognize_chamfer(solid) -> Optional[ChamferRec]:
             if abs(n[i]) > 0.05:
                 name = FACE_NAMES.get((i, 1 if n[i] > 0 else -1))
                 if name is None:
-                    return None
+                    return miss(f"chamfer normal has no face name on axis {i}")
                 edge_parts.append(name)
         if len(edge_parts) != 2 or any(p is None for p in edge_parts):
-            return None
+            return miss(f"{len(edge_parts)} chamfer axes (need 2)")
         edge = '+'.join(edge_parts)
 
         face_axes = [(i, n[i]) for i in range(3) if abs(n[i]) > 0.05]
@@ -634,10 +638,10 @@ def recognize_chamfer(solid) -> Optional[ChamferRec]:
         # recovers exactly half the true amount.
         divisor = max(abs(n[n0_axis]), abs(n[n1_axis]))
         if divisor < 1e-9:
-            return None
+            return miss("degenerate chamfer normal divisor")
         amount = (d_corner - chamfer_face.plane_d) / divisor
         if amount < 0.5:
-            return None
+            return miss(f"bevel amount {amount:.2f} < 0.5")
         min_dim = min(mx[i] - mn[i] for i in range(3))
         if amount > min_dim / 2 + 1.0:
             # Amount too large for a bevel — this is actually a 45° clip
@@ -665,7 +669,7 @@ def recognize_chamfer(solid) -> Optional[ChamferRec]:
         # drifts the cut by up to ~1 HU and slices strips the original
         # solid never had).
         if len(chamfer_face.points) < 3:
-            return None
+            return miss(f"clip face has {len(chamfer_face.points)} points < 3")
         cx = float(chamfer_face.points[0][0])
         cy = float(chamfer_face.points[0][1])
         cz = float(chamfer_face.points[0][2])

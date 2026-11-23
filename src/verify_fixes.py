@@ -1220,5 +1220,40 @@ if _convert is not None:
          abs(_vol - 207530) < 0.02 * 207530,
          f"volume={_vol:.0f} (untapered box would be 294,912)")
 
+print("\n=== Phase 5.5: small profiles, walls misread as sheared caps ===")
+
+# The prism profile floors were 256 HU^2 / 16 HU, tuned before the re-compile
+# guard existed.  Measured over the 5.4 residue, the guard accepts 69/83
+# claims at 64/4 on dust2 and 27/28 on byre, where the old floors accepted
+# none: real ramps and clip slivers are 4-8 HU on their shortest edge.
+if _convert is not None:
+    # A 3-walled ramp: two sloped walls, so it is not the 1-cut chamfer family
+    # (which the prism recognizer deliberately leaves alone).
+    _small_vmf = emit_vmf(parse(
+        'mapversion = "1"\ngrid = "1"\n'
+        'brush "smallramp" { prism([(0 0) (16 0) (8 10)] 128 "z") }\n'))
+    _small_back = _convert(_small_vmf)
+    _small_line = " ".join(ln.strip() for ln in _small_back.splitlines()
+                           if 'prism([' in ln)
+    test("80 HU^2 tent-profile ramp round-trips as prism()",
+         'prism([' in _small_line and ' 128 "z"' in _small_line,
+         _small_line[:160] or _small_back[:200])
+
+    # dust2 589's shape: a trapezoid profile extruded along y, with a 6-HU
+    # short edge.  Its two sloped walls are nearly antiparallel (dot -0.985),
+    # so the sheared-prism recognizer used to take them for a tilted cap pair,
+    # recover a 3-point profile in the wrong frame, and get rejected by the
+    # guard — the solid then fell to raw.
+    _trap_vmf = emit_vmf(parse(
+        'mapversion = "1"\ngrid = "1"\n'
+        'brush "trapezoid" { prism([(0 0) (64 0) (58 6) (6 6)] 96 "y") }\n'))
+    _trap_back = _convert(_trap_vmf)
+    _trap_line = " ".join(ln.strip() for ln in _trap_back.splitlines()
+                          if 'prism([' in ln)
+    test("trapezoid prism along y is not read as a sheared prism",
+         'prism([' in _trap_line and '"y"' in _trap_line
+         and 'shear=' not in _trap_back,
+         _trap_line[:200] or _trap_back[:240])
+
 print(f"\n\n=== SUMMARY: {passed} passed, {failed} failed ===")
 sys.exit(0 if failed == 0 else 1)

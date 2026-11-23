@@ -30,6 +30,8 @@ from dataclasses import dataclass
 from typing import Optional
 import math
 
+from recog_reasons import enter
+
 
 # ============================================================================
 # Data structures
@@ -127,6 +129,23 @@ def _order_polygon_ccw(points: list) -> list:
     return sorted(pts, key=lambda p: math.atan2(p[1] - cy, p[0] - cx))
 
 
+# Profile false-positive gates.  These were literals inside recognize_prism;
+# they are named here because the re-compile validation guard, not the gate,
+# is what actually decides whether a claim survives (see ROADMAP 5.2b), so the
+# thresholds are a coverage/triage knob rather than a safety property.
+MIN_PROFILE_AREA = 64.0      # HU^2 — an 8x8 profile
+MIN_PROFILE_SIDE = 4.0       # HU — shortest profile edge
+MAX_PROFILE_ASPECT = 8.0     # longest/shortest profile edge
+#
+# These were 256/16 until Phase 5.5.  The old floors were tuned before the
+# re-compile guard existed and rejected real geometry: dust2's site-wall
+# ramps and byre's chamfered clip slivers are 4-8 HU on their shortest edge.
+# Measured on the 5.4 residue (tests/out/probe_prism_gate.py), the guards
+# accept 69/83 claims at 64/4 on dust2 and 27/28 on byre, where the old
+# floors accepted none — i.e. the gate was the only thing rejecting them and
+# every new claim the guard does accept reproduces the solid exactly.
+
+
 # ============================================================================
 # Standalone prism recognizer
 # ============================================================================
@@ -149,6 +168,7 @@ def recognize_prism(solid) -> Optional[PrismRec]:
     deps = _get_deps()
     _group_sides_into_faces = deps['_group_sides_into_faces']
     _axis_of_normal = deps['_axis_of_normal']
+    miss = enter('prism')
     _axis_index_of = deps['_axis_index_of']
     _opposite_pair_separation = deps['_opposite_pair_separation']
     _dominant_material = deps['_dominant_material']
@@ -157,7 +177,7 @@ def recognize_prism(solid) -> Optional[PrismRec]:
     # Need at least 5 logical faces (triangular prism = 3 walls + 2 caps).
     # Reject >32 (avoid pathological inputs).
     if len(faces) < 5 or len(faces) > 32:
-        return None
+        return miss(f"face count {len(faces)} (need 5..32)")
 
     # Find the cap axis by trying each candidate (x, y, z). For a prism,
     # exactly 2 faces have normals along ±cap_axis. Other faces are walls.
@@ -209,7 +229,7 @@ def recognize_prism(solid) -> Optional[PrismRec]:
             cap_axis_idx = trial_axis
             break
     if cap_pair is None or cap_axis_idx is None:
-        return None
+        return miss("no axis-aligned cap pair with >=2 sloped walls")
     cap_axis_name = "xyz"[cap_axis_idx]
 
     # A 4-wall prism is only "just a box" when its profile is a rectangle.
@@ -225,7 +245,7 @@ def recognize_prism(solid) -> Optional[PrismRec]:
     # d1 + d2 to handle boxes offset from the origin correctly).
     height = _opposite_pair_separation(cap_pair)
     if height < 1.0:
-        return None
+        return miss(f"cap separation {height:.2f} < 1.0")
     # Phase 5.2b: where the cap planes sit along the extrusion axis. The
     # plain prism grammar anchors the profile at ax=0 and extrudes
     # 0..height, so a solid whose caps live at, e.g., x=-1440 round-trips
@@ -251,7 +271,7 @@ def recognize_prism(solid) -> Optional[PrismRec]:
         for p in w.points:
             pts_2d.append((float(p[perp_axes[0]]), float(p[perp_axes[1]])))
     if len(pts_2d) < 3:
-        return None
+        return miss(f"only {len(pts_2d)} projected wall points")
     # Round/snap the projected points.  Two purposes:
     # 1) dedupe exact duplicates, and
     # 2) Phase 5.2: decompiled VMFs carry ~1e-2 HU float noise in the wall
@@ -265,16 +285,16 @@ def recognize_prism(solid) -> Optional[PrismRec]:
     pts_2d_unique = list({(round(x * 16) / 16, round(y * 16) / 16)
                           for x, y in pts_2d})
     if len(pts_2d_unique) < 3:
-        return None
+        return miss(f"only {len(pts_2d_unique)} distinct projected points")
 
     # Compute convex hull of the 2D points. For a clean prism the points
     # all lie on the boundary, so the hull = the profile polygon.
     try:
         hull_pts = _convex_hull_2d(pts_2d_unique)
     except Exception:
-        return None
+        return miss("convex hull raised")
     if hull_pts is None or len(hull_pts) < 3:
-        return None
+        return miss("degenerate convex hull")
     # Convexity: _convex_hull_2d returns only the hull, so by construction
     # it's convex. But verify all original points are on/inside the hull
     # (a sanity check that this is actually a convex prism, not a
@@ -282,7 +302,8 @@ def recognize_prism(solid) -> Optional[PrismRec]:
     if len(hull_pts) != len(pts_2d_unique):
         # Some points are interior — the profile is non-convex or the
         # walls don't all live on the hull boundary. Skip.
-        return None
+        return miss(f"{len(pts_2d_unique)} projected points vs {len(hull_pts)} "
+                    "hull corners: profile not convex / loose points")
 
     # The convex hull already returns CCW-ordered points starting from the
     # lexicographically smallest (x, y) point. This is deterministic and
@@ -303,7 +324,7 @@ def recognize_prism(solid) -> Optional[PrismRec]:
                 rect = False
                 break
         if rect:
-            return None
+            return miss("rectangle profile: box's job")
 
     # False-positive rejection: minimum size check.
     # On decompiled maps, tiny triangular clip brushes (e.g., 8×24×200 HU
@@ -333,11 +354,14 @@ def recognize_prism(solid) -> Optional[PrismRec]:
         # already cover: a slab must still be a real polygon extrusion with
         # area >= 256 and min side >= 16, and the re-compile guard proves the
         # emission before it is accepted.
-        if area < 256 or min_side < 16 or height < 1.0:
-            return None
+        if (area < MIN_PROFILE_AREA or min_side < MIN_PROFILE_SIDE
+                or height < 1.0):
+            return miss(f"profile too small (area={area:.0f}, "
+                        f"min_side={min_side:.1f}, height={height:.1f})")
         # Aspect ratio check: reject elongated slivers
-        if min_side > 0 and max_side / min_side > 8:
-            return None
+        if min_side > 0 and max_side / min_side > MAX_PROFILE_ASPECT:
+            return miss(f"sliver profile (aspect {max_side / min_side:.1f} > "
+                        f"{MAX_PROFILE_ASPECT:.0f})")
 
     mat = _dominant_material(solid.sides)
     # Phase 5.2b: tool-textured invisible volumes (player clip, skip,
@@ -376,6 +400,7 @@ def recognize_prism_sheared(solid) -> Optional[PrismRec]:
 
     deps = _get_deps()
     _side_normal_robust = deps['_side_normal_robust']
+    miss = enter('prism_sheared')
     _axis_of_normal = deps['_axis_of_normal']
     _np_pt = deps['_np_pt']
     _dominant_material = deps['_dominant_material']
@@ -396,7 +421,7 @@ def recognize_prism_sheared(solid) -> Optional[PrismRec]:
             faces.append(Face(normal=n, points=(side.p1, side.p2, side.p3)))
 
     if len(faces) < 5:
-        return None
+        return miss(f"face count {len(faces)} < 5")
 
     # Find the cap faces — they should be nearly parallel but NOT axis-aligned
     # (tilted by the shear). In a sheared prism, the caps have normals that
@@ -416,7 +441,7 @@ def recognize_prism_sheared(solid) -> Optional[PrismRec]:
             cap_candidates.append((i, n_unit, f))
 
     if len(cap_candidates) < 2:
-        return None
+        return miss(f"{len(cap_candidates)} tilted cap candidates (need 2)")
 
     # Find two cap faces that are nearly antiparallel (opposite normals)
     best_pair = None
@@ -431,7 +456,8 @@ def recognize_prism_sheared(solid) -> Optional[PrismRec]:
                 best_pair = (cap_candidates[i], cap_candidates[j])
 
     if best_pair is None or best_dot > 0.1:
-        return None  # no antiparallel cap pair
+        # No antiparallel cap pair.
+        return miss("no near-antiparallel tilted cap pair")
 
     cap1 = best_pair[0]
     cap2 = best_pair[1]
@@ -444,11 +470,32 @@ def recognize_prism_sheared(solid) -> Optional[PrismRec]:
     axis_name = "xyz"[axis_idx]
     perp_axes = [i for i in range(3) if i != axis_idx]
 
+    # The pair above is only a CAP pair if everything else is a wall, i.e.
+    # parallel to the extrusion axis.  Near-antiparallel faces are common in
+    # arbitrary solids (dust2 589: two side walls of an ordinary y-extruded
+    # prism that happen to be 0.985 opposed), and without this test the
+    # recognizer invents tilted caps out of walls: it then recovers a
+    # nonsense profile (3 points, height 29 for a 64-HU solid) that the
+    # re-compile guard throws away.  Claiming those costs a full recompile
+    # per solid and hides the real reason the solid is raw — on the 5.4
+    # residue that was 201 of byre's 433 and 78 of dust2's 311.
+    cap_ids = {cap1[0], cap2[0]}
+    for fi, f in enumerate(faces):
+        if fi in cap_ids:
+            continue
+        fn = f.normal
+        fl = math.sqrt(fn[0] ** 2 + fn[1] ** 2 + fn[2] ** 2)
+        if fl < 1e-9:
+            continue
+        if abs(fn[axis_idx] / fl) > 0.05:
+            return miss("candidate caps are walls: another face is not "
+                        "parallel to the extrusion axis")
+
     # The shear parameters are: szx = -n_x/n_z, szy = -n_y/n_z
     # (for axis=z). For other axes, the formula is analogous.
     n_axis = n1[axis_idx]
     if abs(n_axis) < 0.01:
-        return None
+        return miss(f"cap normal has only {abs(n_axis):.3f} on its own axis")
     sz_axis_0 = -n1[perp_axes[0]] / n_axis
     sz_axis_1 = -n1[perp_axes[1]] / n_axis
 
@@ -459,10 +506,10 @@ def recognize_prism_sheared(solid) -> Optional[PrismRec]:
         sz_axis_1 = 0.0
 
     if abs(sz_axis_0) < 0.01 and abs(sz_axis_1) < 0.01:
-        return None  # not sheared
+        return miss("cap tilt below 0.01: not sheared")
 
     if abs(sz_axis_0) > 2.0 or abs(sz_axis_1) > 2.0:
-        return None  # extreme values
+        return miss(f"implausible shear ({sz_axis_0:.2f}, {sz_axis_1:.2f})")
 
     # Recover the bottom profile by inverse-shearing the bottom cap vertices.
     # The bottom cap is the one with the lower axis-coordinate.
@@ -485,7 +532,7 @@ def recognize_prism_sheared(solid) -> Optional[PrismRec]:
     z_vals = [float(p[axis_idx]) for p in cap1_pts + cap2_pts]
     height = max(z_vals) - min(z_vals)
     if height < 1.0:
-        return None
+        return miss(f"height {height:.2f} < 1.0")
 
     # Recover bottom profile (inverse-shear the bottom vertices)
     # For Z-shift shear: z' = z + szx*x + szy*y
@@ -506,7 +553,7 @@ def recognize_prism_sheared(solid) -> Optional[PrismRec]:
             seen.add(key)
             unique_profile.append(pt)
     if len(unique_profile) < 3:
-        return None
+        return miss(f"{len(unique_profile)} distinct profile points < 3")
 
     # Build shear tuple (6-element form)
     shear_world = [0.0] * 6
