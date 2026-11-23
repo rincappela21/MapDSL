@@ -212,10 +212,14 @@ def recognize_prism(solid) -> Optional[PrismRec]:
         return None
     cap_axis_name = "xyz"[cap_axis_idx]
 
-    # If the prism has exactly 4 walls (rectangular profile), it's a box —
-    # skip (recognize_box should catch it).
-    if len(wall_faces) == 4:
-        return None
+    # A 4-wall prism is only "just a box" when its profile is a rectangle.
+    # Real maps also carry rhombic beams: a unit box sheared along the cap
+    # axis has four walls, but two of them sit at 45 degrees and no
+    # box/parallelepiped form reproduces it (a shear keeps face pairs
+    # parallel, and the rhombus's opposite walls are not).  Those are the
+    # "parallelogram slabs" of the Phase 5.2 diagnosis (~150/map).  The
+    # rectangle test runs after the profile is built, see below.
+    four_wall = len(wall_faces) == 4
 
     # The 2 cap planes' separation = height (using opposite-pair formula
     # d1 + d2 to handle boxes offset from the origin correctly).
@@ -288,6 +292,19 @@ def recognize_prism(solid) -> Optional[PrismRec]:
     # ordering bug). Using the hull's output directly fixes this.
     profile = hull_pts  # already CCW from _convex_hull_2d
 
+    # 4 walls + a rectangular profile IS a box: leave it to recognize_box.
+    # A non-rectangular (e.g. rhombic) 4-gon is a real prism, not a box.
+    if four_wall:
+        rect = True
+        for i in range(4):
+            x1, y1 = profile[i]
+            x2, y2 = profile[(i + 1) % 4]
+            if min(abs(x2 - x1), abs(y2 - y1)) > 1e-3:
+                rect = False
+                break
+        if rect:
+            return None
+
     # False-positive rejection: minimum size check.
     # On decompiled maps, tiny triangular clip brushes (e.g., 8×24×200 HU
     # player clips) match the prism pattern but are not real prisms.
@@ -310,7 +327,13 @@ def recognize_prism(solid) -> Optional[PrismRec]:
             if side_len > max_side:
                 max_side = side_len
         area = abs(area) / 2
-        if area < 256 or min_side < 16 or height < 16:
+        # The height floor used to be 16 HU, which rejected the real-map
+        # parallelogram slabs (8 HU thick, e.g. byre solids 6/78/903/906).
+        # Thickness adds no false-positive risk that the profile gates do not
+        # already cover: a slab must still be a real polygon extrusion with
+        # area >= 256 and min side >= 16, and the re-compile guard proves the
+        # emission before it is accepted.
+        if area < 256 or min_side < 16 or height < 1.0:
             return None
         # Aspect ratio check: reject elongated slivers
         if min_side > 0 and max_side / min_side > 8:

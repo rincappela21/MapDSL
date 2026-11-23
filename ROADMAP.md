@@ -837,12 +837,82 @@ Six-map total **58.7% → 73.0%**, raw 4,568 → 2,989 (−1,579 solids now
 recovered into helper forms). Displacements preserved on every map;
 CSVs at `tests/out/coverage/tf2_5_2c_a.csv` / `tf2_5_2c_b.csv`.
 
-**Still red:** the parallelogram slabs, the 37 proper-box dust2 tail,
-ref-form removal debt (the emitter's ref-form branch is now dead
-code kept for bisection), and the residual fuzz churn on tangential
-procedural cuts (82.7% ↔ 85.7% across estimator variants — worth a
-revisit, needs a linprog max-slack re-orientation of ambiguous
-half-space rows).
+**Still red at the time:** the parallelogram slabs and the dust2
+proper-box tail — both landed in Phase 5.3 below — plus ref-form removal
+debt (the emitter's ref-form branch is now dead code kept for bisection)
+and the residual fuzz churn on tangential procedural cuts
+(82.7% ↔ 85.7% across estimator variants — worth a revisit, needs a
+linprog max-slack re-orientation of ambiguous half-space rows).
+
+---
+
+## Landed — Phase 5.3: parallelogram slabs, shallow shear, near-90 boxes
+
+The two tails Phase 5.2c left red, plus the cracks a real-map census found
+under them. `tests/out/probe_5_3_census.py` replays the dispatch on the
+original planes and dissects every `raw` solid; it is the tool to re-run.
+
+1. **4-wall prisms are only "boxes" when the profile is a rectangle.**
+   `recognize_prism` returned None for every 4-wall prism, on the
+   assumption that 4 walls means an axis box. Real maps carry rhombic
+   beams — a box sheared along the extrusion axis has four walls, two at
+   45°, and no box or parallelepiped form reproduces it (a shear keeps
+   face pairs parallel; the rhombus's opposite walls are not). Those are
+   the "parallelogram slabs" of the 5.2 diagnosis. The rectangle test now
+   runs after the profile is built.
+2. **The prism height floor was 16 HU.** The slabs are 8 HU thick, so even
+   a recognised rhombus was discarded. The floor is the same 1 HU the gate
+   above already used; profile area (>=256), min side (>=16), aspect (<=8)
+   and the re-compile guard remain the false-positive set.
+3. **The parallelepiped solver could not run on decompiled brushes.**
+   `_try_parallelepiped` read its 8 corners off the faces' own plane
+   points, which only works for the forward emitter's triangulated hull
+   output: a decompiled 6-face brush stores three arbitrary points per
+   face (18 points), so `len(uniq) != 8` rejected every real sheared box.
+   `_solid_corners` intersects the six planes instead (HalfspaceIntersection
+   after a linprog interior point), so the vertex set is the true one.
+4. **Near-axis shapes fell in a crack.** `recognize_rotated_box` tests
+   "axis aligned" with a 0.02 tolerance and then delegates to the exact
+   `recognize_box`, which rejects anything off-axis — a box rotated by
+   1 degree or sheared by 0.01 died there, and the exact fit was never
+   tried. It now falls through to `_try_parallelepiped` when the strict
+   recognizer misses.
+5. **Boxes near a multiple of 90 degrees could only be a rotation.** The
+   canonical no-rotation split needs a non-zero diagonal, which a
+   ~90-degree box does not have; it came out as angle=(180, -89, -180),
+   which the guard rejected. The split now tries the five column
+   permutations as well (a permutation only relabels which edge is which
+   box axis; the vertex set is unchanged and the guard re-verifies).
+6. **The emitter dropped real shears.** `box(...)` omitted `shear=` when
+   every component was <= 0.01. The dust2 shallow-shear walls carry
+   ~0.009 (2.2 HU of tilt across a 240-HU face), so the emitted box was
+   plain and the guard rightly rejected an otherwise exact fit. The
+   cut-off now matches the recognizer's 1e-4 zero floor.
+
+`verify_fixes` **135/135**; fuzz 200/200, 0 violations, helper coverage
+89.2% (89.3% before — one fixture changed form, not a loss).
+
+**Measured (same CSVs the 5.2c section cites):**
+
+| Map | 5.2c | now | raw 5.2c → now |
+|---|---:|---:|---:|
+| `arena_byre_d` | 65.1% | **76.7%** | 783 → 524 |
+| `arena_nucleus_d` | 61.1% | **76.7%** | 751 → 449 |
+| `arena_ravine_d` | 75.1% | **83.8%** | 650 → 423 |
+| `arena_watchtower_d` | 75.5% | **83.1%** | 195 → 135 |
+| `arena_well_d` | 83.0% | **86.1%** | 339 → 278 |
+| `koth_winter_ridge_d` | 81.7% | **86.6%** | 271 → 199 |
+| `de_dust2_d` | 61.1% | **81.9%** | 764 → 355 |
+
+Six-map TF2 total **73.0% → 81.9%** (raw 2,989 → 2,008); displacements
+preserved on every map. CSVs: `tf2_5_3_a.csv`, `tf2_5_3_b.csv`,
+`css_5_3.csv`.
+
+**Still red:** tapered frustums (a 24x24 bottom with a 16x16 top is not a
+parallelepiped and has no helper — byre 222), the ~0.0005 imprecision of
+the vertex-derived shear on noisy decompiled corners (byre 780 misses the
+offset tolerance by ~10 buckets; a plane-based exact fit would close it),
+and the 3–6-cut convex shapes that are neither prisms nor chamfers.
 
 ---
 

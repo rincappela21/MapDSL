@@ -3334,11 +3334,15 @@ class MapDSLEmitter:
                 parts.append(f' "{mat}"')
             ax = angle
             parts.append(f" angle=({_fmt_float(ax[0])} {_fmt_float(ax[1])} {_fmt_float(ax[2])})")
-            # Also add shear= if present (shear + rotate combo)
-            if shear is not None and any(abs(s) > 0.01 for s in shear):
+            # Also add shear= if present (shear + rotate combo).  The
+            # threshold is the recognizer's own 1e-4 zero floor: real maps
+            # carry shallow shears (0.009 on a 240-HU dust2 wall = 2.2 HU of
+            # tilt) that a 0.01 cut-off dropped, so the emitted box was
+            # plain and the guard rejected an otherwise exact fit.
+            if shear is not None and any(abs(s) > 1e-4 for s in shear):
                 parts.append(f' shear=({_fmt_float(shear[0])} {_fmt_float(shear[1])} {_fmt_float(shear[2])} {_fmt_float(shear[3])} {_fmt_float(shear[4])} {_fmt_float(shear[5])})')
             lines.append(f"{indent}    {''.join(parts)})")
-        elif shear is not None and any(abs(s) > 0.01 for s in shear):
+        elif shear is not None and any(abs(s) > 1e-4 for s in shear):
             # Sheared box (no rotation)
             parts = [
                 f"box(({self._fmt_pt(box.min)}) ({self._fmt_pt(box.max)})",

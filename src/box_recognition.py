@@ -245,8 +245,16 @@ def recognize_rotated_box(solid) -> Optional[BoxRec]:
             is_axis_aligned = False
             break
     if is_axis_aligned:
-        # Delegate to the simpler axis-aligned recognizer
-        return recognize_box(solid)
+        rec = recognize_box(solid)
+        if rec is not None:
+            return rec
+        # The 0.02 tolerance above accepts planes that are merely NEAR axis
+        # aligned: a box rotated by ~1 degree, or one sheared by ~0.01 along
+        # an axis, passes the loop and then dies in recognize_box, which is
+        # exact.  Without this fallback those solids fell through to raw
+        # (real-map case: 15 dust2 "proper boxes" one-degree off, plus the
+        # shallow-shear walls).  The exact factorisation reproduces them.
+        return _try_parallelepiped(faces, normals, solid)
 
     # Check for single-axis rotation (exactly 1 axis-aligned pair).
     # Use simplified recovery: the axis-aligned pair gives the rotation axis,
@@ -676,6 +684,58 @@ def _parallelepiped_edges(offsets):
     return None, None
 
 
+def _solid_corners(faces, tol: float = 0.05):
+    """The 8 vertices of a parallelepiped-shaped solid, from its plane set.
+
+    `_try_parallelepiped` used to read the corner set off the faces' own
+    plane points, which only works for the forward emitter's triangulated
+    output (where every hull vertex appears as a side point).  A decompiled
+    VMF stores three arbitrary points per face, so a clean 6-face brush
+    yields 18 scattered points and the `len(uniq) != 8` test rejected every
+    real-map sheared box.  Intersecting the planes recovers the true
+    vertices regardless of which points the file carried.
+
+    Returns an (8, 3) array or None when the solid is not 8-cornered.
+    """
+    import numpy as np
+    from scipy.spatial import HalfspaceIntersection
+    from scipy.optimize import linprog
+
+    normals, offsets = [], []
+    for f in faces:
+        n = np.asarray(f.normal, dtype=float)
+        ln = float(np.linalg.norm(n))
+        if ln < 1e-9:
+            return None
+        n = n / ln
+        pts = getattr(f, 'points', None) or []
+        if not pts:
+            return None
+        d = max(float(n @ np.asarray(p, dtype=float)) for p in pts)
+        normals.append(n)
+        offsets.append(d)
+    if len(normals) != 6:
+        return None
+    A = np.asarray(normals)
+    b = np.asarray(offsets)
+    res = linprog(np.zeros(3), A_ub=A, b_ub=b - 1e-6,
+                  bounds=[(None, None)] * 3)
+    if not res.success:
+        return None
+    rows = np.hstack([A, -b[:, None]])
+    try:
+        hs = HalfspaceIntersection(rows, res.x)
+    except Exception:
+        return None
+    uniq = []
+    for v in hs.intersections:
+        if all(float(np.linalg.norm(v - u)) > tol for u in uniq):
+            uniq.append(v)
+    if len(uniq) != 8:
+        return None
+    return np.array(uniq)
+
+
 def _plane_point_aabb(sides):
     """AABB of the brush's plane points, the way the round-trip harness reads it.
 
@@ -754,20 +814,9 @@ def _try_parallelepiped(faces, normals, solid) -> Optional[BoxRec]:
     """
     import numpy as np
 
-    pts = []
-    for f in faces:
-        pts.extend(f.points)
-    uniq = []
-    seen = set()
-    for p in pts:
-        key = (round(float(p[0]), 3), round(float(p[1]), 3), round(float(p[2]), 3))
-        if key not in seen:
-            seen.add(key)
-            uniq.append(key)
-    if len(uniq) != 8:
+    P8 = _solid_corners(faces)
+    if P8 is None:
         return None
-
-    P8 = np.array(uniq, dtype=float)
     center = P8.mean(axis=0)
     edges, _verts = _parallelepiped_edges(P8 - center)
     if edges is None:
@@ -796,46 +845,56 @@ def _try_parallelepiped(faces, normals, solid) -> Optional[BoxRec]:
     # shear re-emits as the same pure shear — no spurious -179.8 degree
     # rotation.  Only a box rotated by something close to a multiple of 90
     # degrees lands on a zero diagonal, and that is what QR below is for.
-    M_nr = M.copy()
-    d_nr = np.empty(3)
-    ok_nr = True
-    for i in range(3):
-        if abs(float(M_nr[i, i])) <= 1e-6:
-            ok_nr = False
-            break
-        if M_nr[i, i] < 0.0:
-            M_nr[:, i] = -M_nr[:, i]
-        d_nr[i] = M_nr[i, i]
+    # The identity assignment is tried first (that is the form the user
+    # wrote).  The other five column orders are then tried as well: a column
+    # permutation only relabels which edge plays the role of each box axis,
+    # the emitted box is the same set of vertices, and the guard re-verifies
+    # it.  Without the permutations a box that happens to sit near a multiple
+    # of 90 degrees has a zero diagonal and can only be expressed as a
+    # rotation-plus-shear -- on a real map that came out as
+    # angle=(180, -89, -180), which the guard rejected (byre solid 780).
+    import itertools as _it
+    _perm_orders = [(0, 1, 2)] + [p for p in _it.permutations(range(3))
+                                 if p != (0, 1, 2)]
     d = S = None
     R = None
-    if ok_nr:
+    for _perm in _perm_orders:
+        M_nr = M[:, list(_perm)].copy()
+        d_nr = np.empty(3)
+        ok_nr = True
+        for i in range(3):
+            if abs(float(M_nr[i, i])) <= 1e-6:
+                ok_nr = False
+                break
+            if M_nr[i, i] < 0.0:
+                M_nr[:, i] = -M_nr[:, i]
+            d_nr[i] = M_nr[i, i]
+        if not ok_nr:
+            continue
         S_nr = M_nr / d_nr[np.newaxis, :]
         # Compare against the sign-flipped edge matrix: negating an edge only
         # relabels vertices, and the emitted box is the same set of vertices.
-        if (float(np.abs(np.diag(S_nr) - 1.0).max()) <= 1e-6
+        if not (float(np.abs(np.diag(S_nr) - 1.0).max()) <= 1e-6
                 and float(np.abs(S_nr @ np.diag(d_nr) - M_nr).max()) <= 1e-3
                 and all(abs(float(s)) <= 2.0 for s in S_nr.flatten())):
-            # The caller's guard quantises AABBs to 1 HU, so a bound sitting on
-            # a .5 boundary flips a whole unit on a 0.001 HU difference (this
-            # is a real case: `box_shear_scale_2` has a face at -129.5000 while
-            # the source's plane points measure -129.499).  Probe that verdict
-            # before committing; the polar factorisation below is the same
-            # shape with bounds that do not straddle the grid.
-            # A bound sitting on a .5 boundary is a coin flip for the caller's
-            # guard: it rounds AABBs to 1 HU, and the two ways of measuring the
-            # same solid (true corners vs the source's plane points) disagree
-            # there by ~0.001 HU (box_shear_scale_2: -129.50004 vs -129.499).
-            # When that happens, prefer the QR/polar form: its plane points are
-            # not the extreme ones, so it measures the same as the source.
-            corners = np.array([
-                center + M @ np.array([sx, sy, sz], dtype=float) / 2.0
-                for sx in (-1.0, 1.0)
-                for sy in (-1.0, 1.0)
-                for sz in (-1.0, 1.0)
-            ])
-            aabb_true = (list(corners.min(axis=0)) + list(corners.max(axis=0)))
-            if not _near_half_boundary(aabb_true):
-                d, S = d_nr, S_nr
+            continue
+        # A bound sitting on a .5 boundary is a coin flip for the caller's
+        # guard: it rounds AABBs to 1 HU, and the two ways of measuring the
+        # same solid (true corners vs the source's plane points) disagree
+        # there by ~0.001 HU (box_shear_scale_2: -129.50004 vs -129.499).
+        # When that happens, prefer the QR/polar form: its plane points are
+        # not the extreme ones, so it measures the same as the source.
+        corners = np.array([
+            center + M @ np.array([sx, sy, sz], dtype=float) / 2.0
+            for sx in (-1.0, 1.0)
+            for sy in (-1.0, 1.0)
+            for sz in (-1.0, 1.0)
+        ])
+        aabb_true = (list(corners.min(axis=0)) + list(corners.max(axis=0)))
+        if _near_half_boundary(aabb_true):
+            continue
+        d, S = d_nr, S_nr
+        break
 
     if S is None:
         # --- fallback 1: rotation + upper-triangular shear (QR) ------------
