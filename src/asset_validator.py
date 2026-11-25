@@ -42,6 +42,12 @@ class AssetValidator:
         model_lower = model.lower()
         if model_lower in self.models:
             return True, ""
+        # The asset DB stores paths without the extension (as the game's
+        # manifest does); `.mdl` is how maps and VMFs spell them.
+        if model_lower.endswith(".mdl"):
+            model_lower = model_lower[:-4]
+            if model_lower in self.models:
+                return True, ""
         if not model_lower.startswith("models/"):
             model_lower = f"models/{model_lower}"
             if model_lower in self.models:

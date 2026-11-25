@@ -1447,6 +1447,21 @@ def extrude(profile: list, direction: str = "z",
     return sides
 
 
+def _revolve_profile_2d(point, axis: str) -> tuple:
+    """Reduce a profile point to (radius, axial) in the revolution plane.
+
+    revolve() derives the radius from the two components perpendicular to
+    `axis`, so two points that differ only in their angle around that axis
+    are the same profile vertex.
+    """
+    import math
+    if axis == "z":
+        return (math.hypot(point.x, point.y), point.z)
+    if axis == "x":
+        return (math.hypot(point.y, point.z), point.x)
+    return (math.hypot(point.x, point.z), point.y)
+
+
 def revolve(profile: list, axis: str = "z", segments: int = 8,
             angle_deg: float = 360.0,
             material: str = "concrete/concretefloor023a") -> list[Brush]:
@@ -1467,6 +1482,8 @@ def revolve(profile: list, axis: str = "z", segments: int = 8,
         raise ValueError(f"revolve profile needs >= 2 points, got {len(profile)}")
     if segments < 3:
         raise ValueError(f"revolve needs >= 3 segments, got {segments}")
+    # Parser arguments arrive as floats; range() needs an int (arch does this too).
+    segments = int(segments)
 
     angle_step = math.radians(angle_deg) / segments
     brushes = []
@@ -1510,6 +1527,26 @@ def revolve(profile: list, axis: str = "z", segments: int = 8,
             sides.append(make_side(
                 bottom_pts[i].x, bottom_pts[i].y, bottom_pts[i].z,
                 top_pts[i + 1].x, top_pts[i + 1].y, top_pts[i + 1].z,
+                top_pts[i].x, top_pts[i].y, top_pts[i].z,
+                material,
+            ))
+        # Close the profile loop: the edge from the last point back to the
+        # first is a real wall unless the profile ends on the axis.  Without
+        # it the plane set is open on that side and the solid reaches the
+        # axis, so a ring profile (an annulus) comes out as a solid disc.
+        first_2d = _revolve_profile_2d(profile[0], axis)
+        last_2d = _revolve_profile_2d(profile[-1], axis)
+        if abs(first_2d[0] - last_2d[0]) > 1e-6 or abs(first_2d[1] - last_2d[1]) > 1e-6:
+            i = n - 1
+            sides.append(make_side(
+                bottom_pts[i].x, bottom_pts[i].y, bottom_pts[i].z,
+                bottom_pts[0].x, bottom_pts[0].y, bottom_pts[0].z,
+                top_pts[0].x, top_pts[0].y, top_pts[0].z,
+                material,
+            ))
+            sides.append(make_side(
+                bottom_pts[i].x, bottom_pts[i].y, bottom_pts[i].z,
+                top_pts[0].x, top_pts[0].y, top_pts[0].z,
                 top_pts[i].x, top_pts[i].y, top_pts[i].z,
                 material,
             ))

@@ -1334,5 +1334,58 @@ if _convert is not None:
          'prism([' in _edge_line and '"z"' in _edge_line,
          _edge_line[:200] or _edge_back[:240])
 
+print("\n=== Authoring fixes: revolve() from text, .mdl in the asset DB ===")
+
+# revolve() ran `range(segments)` on the parser's float argument, so no .vmdsl
+# could call it at all ('float' object cannot be interpreted as an integer).
+# arch() already cast; revolve() did not.
+_rev_dsl = ('mapversion = "1"\ngrid = "1"\n'
+            'revolve([(0 0 0) (64 0 0) (64 0 32) (0 0 32)], "z", 8, 360,'
+            ' "stone/stonewall051a")\n')
+_rev_solids = _rt.collect_solids(emit_vmf(parse(_rev_dsl)), is_path=False)
+test("revolve() compiles from a .vmdsl (segments arrive as a float)",
+     len(_rev_solids) == 8, f"{len(_rev_solids)} solids")
+
+# The profile loop was never closed: the edge from the last profile point back
+# to the first was not emitted as a side, so a ring profile's plane set stayed
+# open inwards and the solid reached the axis.  An annulus therefore came out
+# as a solid disc (a stack of them read as one blob in previews).
+from brush_helpers import revolve
+from reachability import _point_in_brush
+
+_ring = revolve([Coord(288, 0, -64), Coord(352, 0, -64),
+                 Coord(352, 0, 16), Coord(288, 0, 16)], "z", 32, 360)
+_axis_hits = sum(1 for b in _ring if _point_in_brush(5, 0, -16, b))
+# (318.5 31.2) is inside sector 0, not on its boundary at angle 0
+def _in_ring(b):
+    return _point_in_brush(318.5, 31.2, -16, b)
+
+_material_hits = sum(1 for b in _ring if _in_ring(b))
+test("revolve() closes its ring profile (no solid across the axis)",
+     len(_ring) == 32 and _axis_hits == 0 and _material_hits == 1,
+     f"{len(_ring)} brushes, {_axis_hits} span the axis, "
+     f"{_material_hits} cover the ring wall")
+
+# The asset DB stores model paths without the extension, the way the game's
+# manifest does, while maps spell them with .mdl — and validate_material
+# already accepted .vmt.  Every real prop was therefore reported missing.
+import json as _json
+import os
+import tempfile as _tempfile
+from asset_validator import AssetValidator
+
+_db_path = os.path.join(_tempfile.gettempdir(), "mapdsl_asset_db_test.json")
+with open(_db_path, "w", encoding="utf-8") as _f:
+    _json.dump({"materials": [],
+                "models": ["models/props_c17/oildrum001"],
+                "sounds": []}, _f)
+_av = AssetValidator(_db_path)
+_found, _ = _av.validate_model("models/props_c17/oildrum001.mdl")
+_missing, _sug = _av.validate_model("models/props_c17/oildrumbogus.mdl")
+test("asset validator accepts a .mdl path stored without the extension",
+     _found, "models/props_c17/oildrum001.mdl")
+test("asset validator still rejects an unknown model", not _missing, str(_sug))
+os.remove(_db_path)
+
 print(f"\n\n=== SUMMARY: {passed} passed, {failed} failed ===")
 sys.exit(0 if failed == 0 else 1)
