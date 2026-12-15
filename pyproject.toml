@@ -1,0 +1,78 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mapdsl"
+version = "0.1.0"
+description = "An LLM-friendly DSL that compiles to Valve Map Format (VMF) for Source engine maps"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MPL-2.0" }
+keywords = ["source-engine", "vmf", "hammer", "dsl", "compiler", "level-design"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: End Users/Desktop",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Games/Entertainment",
+    "Topic :: Software Development :: Compilers",
+]
+dependencies = [
+    "numpy>=1.21,<3.0",
+    "scipy>=1.7,<3.0",
+    "Pillow>=9.0",
+    "trimesh>=3.12",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.5"]
+
+[project.scripts]
+mapdsl = "mapdsl:main"
+vmf-to-mapdsl = "vmf_to_mapdsl:main"
+
+[project.urls]
+Documentation = "docs/MAPDSL_GUIDE.md"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+packages = ["preview"]
+py-modules = [
+    "angled_wall_recognition",
+    "asset_validator",
+    "ast_nodes",
+    "box_recognition",
+    "brush_helpers",
+    "chamfer_recognition",
+    "console_compat",
+    "cylinder_recognition",
+    "displacement",
+    "displacement_recognition",
+    "emitter",
+    "face_frame",
+    "face_ref",
+    "fgd",
+    "lexer",
+    "map_utils",
+    "mapdsl",
+    "parser",
+    "prism_recognition",
+    "reachability",
+    "recog_reasons",
+    "render_smart",
+    "scatter",
+    "stairs_recognition",
+    "vmf_roundtrip_check",
+    "vmf_to_mapdsl",
+    "wedge_recognition",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+exclude = ["src/preview", "tests/out"]
