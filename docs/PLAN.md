@@ -1,0 +1,106 @@
+# MapDSL cleanup plan
+
+Living plan for turning the project into a presentable, maintainable repo.
+Ordered by leverage: stabilize, then make it usable, then make it clean.
+
+Status: **Phase 0 done**, Phase 1 in progress.
+
+---
+
+## Phase 0 — Stabilize  ✅
+
+- [x] Fix destructive emit-time grid snapping (8-HU floor on grid 64 collapsed to 0)
+- [x] Regression check for the snapping bug (`verify_fixes`: 162 passed)
+- [x] Unname static lights in examples (a name costs a VRAD lightmap style)
+- [x] Delete dead backups, old matplotlib preview backend, generated fixtures in `src/`
+- [x] Move local map builds to ignored `maps/`; ignore `*.bsp`, `*.prt`, `*.vmx`
+- [x] Full gate green: round-trip 91/91, fuzz 200/200, examples 18/18
+
+**Exit:** clean `git status`, `python run.py test` green. Reached.
+
+---
+
+## Phase 1 — Make it look like a project
+
+- [ ] `README.md`: what/why, hero screenshot, install, quickstart, feature
+      table, status + limitations link, architecture sketch
+- [ ] `LICENSE` (MPL-2.0), `CONTRIBUTING.md`, `CHANGELOG.md`
+- [ ] `pyproject.toml` with metadata and a `mapdsl` console script
+      (keep `run.py` as the no-install path)
+- [ ] Consolidate docs under `docs/` with an index; audits to `docs/history/`
+- [ ] Curate a few screenshots into `docs/images/`; untrack `previews/`
+- [ ] Untrack `wheels/` and root-level generated map artifacts (keep `.vmdsl`
+      sources; move outputs to the ignored archive)
+
+**Exit:** a stranger can clone, install, run one example, and understand the
+project from the README alone.
+
+---
+
+## Phase 2 — Testing & CI backbone
+
+- [ ] Adopt pytest; port/wrap the `verify_fixes` checks, split fast vs slow
+- [ ] Unit tests for parser/emitter/brush helpers; round-trip stays integration
+- [ ] `ruff` lint/format job; measure coverage
+- [ ] Make the 3 OS x 4 Python CI matrix actually green
+
+**Exit:** fast suite < 60 s, CI green everywhere, no silent baseline drift.
+
+---
+
+## Phase 3 — Documentation truth pass
+
+- [ ] Rewrite `LIMITATIONS.md` from measured behaviour
+- [ ] One canonical spec, one user guide, one limitations page
+- [ ] Fold the four audits into `docs/history/` + one `docs/KNOWN_ISSUES.md`
+- [ ] Doc-drift test for generated reference tables (materials, spawnflags)
+
+**Exit:** no doc claim contradicts code or another doc.
+
+---
+
+## Phase 4 — Code consolidation
+
+- [ ] Package layout: `mapdsl/` with `frontend/`, `midend/`, `backend/`,
+      `reverse/`, `preview/`, `cli/`
+- [ ] Extract shared modules: `geometry.py`, `vmf_kv.py`, `errors.py`
+- [ ] Delete duplicate wrappers and dead code
+- [ ] Refactor the worst functions (>120 lines) only as they are touched,
+      with regression tests first (59 functions are >= 120 lines today)
+
+**Exit:** no file over ~1.5k lines, one copy of each shared routine, real
+package imports (no `sys.path` bootstraps).
+
+---
+
+## Phase 5 — Reverse-conversion fidelity
+
+- [ ] Canonical R·S factorization for sheared boxes (recovers ~7 of 27
+      rejected solids)
+- [ ] Sheared-cylinder recognition path (~11 more)
+- [ ] Small committed real-world fixtures; large-map runs stay opt-in
+- [ ] Expand the fuzzer; track volume-delta severity, not just pass/fail
+
+---
+
+## Phase 6 — Feature gaps, by value
+
+1. BSP-aware leak/vis validation (the killer feature for AI map generation)
+2. Texture justify/rotate, `group`/`hidden` blocks, multi-face displacements
+3. Asset/preview gaps and the missing `vmfdsl` subcommands
+
+---
+
+## Phase 7 — Release
+
+- [ ] Tag `v0.1.0`, release notes, demo map + preview, clear
+      "what works / what doesn't" section
+
+---
+
+## Open design questions
+
+- Grid semantics: the spec says coordinates round to the declared grid, but
+  that silently corrupts thin geometry. Current behaviour is noise-only
+  snapping at emit time. If rounding is wanted, apply it when helpers
+  *construct* geometry.

@@ -553,7 +553,7 @@ A clean MapDSL build should show these, in order:
 
 Always rebuild from `.vmdsl` first. A VMF left over from an older helper
 version will produce warnings that the current source does not, and hid
-exactly that on Crownspire (see `PRACTICAL_AUDIT.md`).
+exactly that on Crownspire (see `history/PRACTICAL_AUDIT.md`).
 
 ---
 

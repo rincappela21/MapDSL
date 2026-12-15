@@ -49,7 +49,7 @@ answer instead of falling back to `raw`. Example — `shear_stress/box_shear3_1`
 is a sheared box; the converter emits `wedge(…) shear=…`, and the rebuilt solid
 has **20% less volume** (9,793,314 → 8,158,893 HU³) while the AABB is off by
 only ~1 HU. A laxer oracle would have passed it. The fix for this class is
-already written up in [research/comprehensive_review.md](research/comprehensive_review.md)
+already written up in [research/comprehensive_review.md](../research/comprehensive_review.md)
 §5.4 ("Round-Trip Validation") — it was proposed but never implemented.
 
 ---
