@@ -3,7 +3,7 @@
 Living plan for turning the project into a presentable, maintainable repo.
 Ordered by leverage: stabilize, then make it usable, then make it clean.
 
-Status: **Phase 0 done**, Phase 1 in progress.
+Status: **Phase 0 and Phase 1 done**, Phase 2 next.
 
 ---
 
@@ -22,14 +22,14 @@ Status: **Phase 0 done**, Phase 1 in progress.
 
 ## Phase 1 — Make it look like a project
 
-- [ ] `README.md`: what/why, hero screenshot, install, quickstart, feature
+- [x] `README.md`: what/why, hero screenshot, install, quickstart, feature
       table, status + limitations link, architecture sketch
-- [ ] `LICENSE` (MPL-2.0), `CONTRIBUTING.md`, `CHANGELOG.md`
-- [ ] `pyproject.toml` with metadata and a `mapdsl` console script
+- [x] `LICENSE` (MPL-2.0), `CONTRIBUTING.md`, `CHANGELOG.md`
+- [x] `pyproject.toml` with metadata and a `mapdsl` console script
       (keep `run.py` as the no-install path)
-- [ ] Consolidate docs under `docs/` with an index; audits to `docs/history/`
-- [ ] Curate a few screenshots into `docs/images/`; untrack `previews/`
-- [ ] Untrack `wheels/` and root-level generated map artifacts (keep `.vmdsl`
+- [x] Consolidate docs under `docs/` with an index; audits to `docs/history/`
+- [x] Curate a few screenshots into `docs/images/`; untrack `previews/`
+- [x] Untrack `wheels/` and root-level generated map artifacts (keep `.vmdsl`
       sources; move outputs to the ignored archive)
 
 **Exit:** a stranger can clone, install, run one example, and understand the

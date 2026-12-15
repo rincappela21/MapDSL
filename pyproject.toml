@@ -36,9 +36,6 @@ dev = ["pytest>=8", "ruff>=0.5"]
 mapdsl = "mapdsl:main"
 vmf-to-mapdsl = "vmf_to_mapdsl:main"
 
-[project.urls]
-Documentation = "docs/MAPDSL_GUIDE.md"
-
 [tool.setuptools]
 package-dir = { "" = "src" }
 packages = ["preview"]
