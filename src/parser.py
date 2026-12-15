@@ -425,11 +425,52 @@ class Parser:
             # there is nothing to name.
             for b in multi_brushes:
                 b.helper_params['_group_name'] = group_name
+        # Optional trailing attribute block, so a multi-brush helper can be
+        # marked as detail geometry:
+        #     revolve([...], "z", 32) { func = detail }
+        # Without this, rings/stairs/arches made by a helper had no way to
+        # become func_detail, which is the single largest vis optimisation in
+        # Source.  Brush blocks already accept `func = detail`; this gives the
+        # same attribute to every brush the helper returned.
+        if self.peek().type == TokenType.LBRACE:
+            attrs = self._parse_multi_helper_attrs()
+            for b in multi_brushes:
+                if 'func' in attrs:
+                    b.func = attrs['func']
+                if 'grid' in attrs:
+                    b.grid = attrs['grid']
         # Register all sub-brushes by name for ref() lookups.
         for b in multi_brushes:
             if b.name:
                 self._brush_registry[b.name] = b
         return multi_brushes
+
+    def _parse_multi_helper_attrs(self) -> dict:
+        """Parse `{ func = detail; grid = structure }` after a helper call."""
+        self.expect(TokenType.LBRACE)
+        attrs = {}
+        while self.peek().type not in (TokenType.RBRACE, TokenType.EOF):
+            t = self.peek()
+            if t.type == TokenType.IDENT:
+                key = self.advance().value
+                self.expect(TokenType.EQUALS)
+                value = self.parse_value()
+                if key in ('func', 'grid'):
+                    attrs[key] = value
+                else:
+                    self.record_error(
+                        class_name="unknown_helper_attribute",
+                        message=(
+                            f"unknown helper attribute {key!r} after {value!r}; "
+                            "only `func` and `grid` are accepted"
+                        ),
+                    )
+            elif t.type == TokenType.COMMA:
+                self.advance()
+            else:
+                self.advance()
+        self.expect(TokenType.RBRACE)
+        return attrs
 
     def _recover_to_top_level(self):
         """Skip tokens until we reach a likely top-level statement boundary.
@@ -1453,6 +1494,17 @@ class Parser:
                 return []
             else:
                 return [result] if result is not None else []
+
+        # arch() with optional origin= kwarg (rings need a vertical placement;
+        # the helper's own z is centred on 0).
+        if helper_name == 'arch':
+            args, kwargs = self._parse_box_args()
+            if helper_name not in brush_helpers.HELPERS:
+                self.error(f"unknown helper: {helper_name}")
+            resolved_args = [self._resolve_ref(a) for a in args]
+            fn = brush_helpers.HELPERS[helper_name]
+            result = fn(*resolved_args, **kwargs)
+            return result if isinstance(result, list) else [result]
 
         # hollow() with optional angle= kwarg (uses _parse_box_args for coord support)
         if helper_name == 'hollow':
@@ -3201,6 +3253,8 @@ class Parser:
                     disp.mat = self.parse_value()
                 elif key == 'blend_mat':
                     disp.blend_mat = self.parse_value()
+                elif key == 'lightmapscale':
+                    disp.lightmapscale = int(float(self.parse_value()))
                 else:
                     # BUG-FE-024: previously this called parse_value(),
                     # which only consumes one token (NUMBER/STRING/IDENT/

@@ -42,6 +42,7 @@ class DispRec:
     disp_side_index: int = 0   # which side of the solid carries dispinfo
     disp_face_selector: str = "top"   # alias, index, or `normal(nx ny nz)`
     power: int = 3             # 2, 3, or 4
+    lightmapscale: int = 0     # displacement face texel size (0 = default 16)
     mat: str = ""              # displacement face material
     # Per-vertex grids, verbatim (kept as strings so nothing is re-rounded).
     normals_rows: list = field(default_factory=list)
@@ -174,6 +175,7 @@ def recognize_displacement(solid) -> Optional[DispRec]:
         disp_side_index=disp_idx,
         disp_face_selector=selector,
         power=int(info.get("power", 3)),
+        lightmapscale=int(getattr(disp_side, 'lightmapscale', 0) or 0),
         mat=disp_side.material,
         normals_rows=_extract_disp_rows(info, "normals"),
         distances_rows=_extract_disp_rows(info, "distances"),

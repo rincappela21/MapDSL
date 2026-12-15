@@ -7,6 +7,7 @@ Auto-corrects plane winding so points are always clockwise from outside.
 from __future__ import annotations
 import math
 from ast_nodes import *
+from brush_helpers import collapse_duplicate_planes
 
 
 class VMFEmitter:
@@ -37,6 +38,8 @@ class VMFEmitter:
         self.side_registry: dict[str, list[tuple[int, Side]]] = {}
         # The MapFile being emitted (set in emit() for use by resolve_* methods).
         self._map: 'MapFile' = None
+        # Coplanar sides merged with disagreeing attributes (reported by emit()).
+        self._plane_conflicts: list = []
 
     def alloc_solid_id(self) -> int:
         i = self.solid_id
@@ -58,38 +61,31 @@ class VMFEmitter:
         self.visgroup_id += 1
         return i
 
+    # Emit-time grid snapping is float-noise cleanup only. It must never
+    # move a plane by a distance a player could see: a 25%-of-grid rule
+    # collapsed an 8-HU floor on grid=64 into a zero-thickness brush (all
+    # six sides landed on z=0), which produced duplicate planes and
+    # degenerate faces that VBSP rejects. Helper-generated coordinates are
+    # already exact; the grid remains an authoring hint (and sets
+    # viewsettings.nGridSpacing), not a quantizer applied to finished solids.
+    SNAP_EPSILON = 1e-3
+
     def snap_value(self, val: float, grid: float | None = None) -> float:
-        """Snap a single coordinate to the grid.
+        """Remove sub-thousandth float noise by snapping to the nearest grid.
 
-        Per spec §13, all brush-plane coordinates are pre-snapped to the
-        brush's declared grid (or the file's default grid). This is the
-        central LLM-friendliness feature: the model can emit 'logical'
-        coordinates like 0.5 or 0.1 (grid = micro) and the compiler rounds.
-
-        Uses "round half away from zero" (not banker's rounding) so that
-        8.0 with grid=16 snaps to 16.0 (not 0.0).
-
-        To avoid corrupting user geometry (e.g. an 8-unit-thick floor
-        snapped to grid=16 would become 0 or 16 — both wrong), we only
-        snap values that are within 25% of a grid multiple. A value of
-        8 with grid=16 is 50% of the way between 0 and 16, so it's left
-        unchanged. A value of 7.9 with grid=16 is within 25% of 8 (which
-        is not a grid multiple of 16) — wait, that's also left unchanged.
-        Effectively this means: only "nearly-on-grid" values get snapped,
-        while clearly-off-grid values are preserved as-is.
+        Per spec §13 the grid is the authoring quantization step, but it is
+        applied when helpers *construct* geometry, not when the emitter
+        writes finished planes. Here a coordinate is only snapped when it is
+        already within ``SNAP_EPSILON`` HU of a grid multiple, so the snap
+        can change a normal or a plane distance by at most rounding noise.
+        A value that is genuinely off-grid is preserved exactly.
         """
         import math
         g = grid if grid is not None else self.default_grid
         if g is None or g <= 0:
             return float(val)
-        # Find the nearest grid multiple.
-        n = math.floor(val / g + 0.5)
-        nearest = n * g
-        # Only snap if the value is within 25% of the grid of the nearest
-        # grid multiple. This prevents destructive snapping of values
-        # that are clearly not meant to be on this grid.
-        diff = abs(val - nearest)
-        if diff <= g * 0.25:
+        nearest = math.floor(val / g + 0.5) * g
+        if abs(val - nearest) <= self.SNAP_EPSILON:
             return float(nearest)
         return float(val)
 
@@ -475,21 +471,34 @@ class VMFEmitter:
                     # The grid is generated in this face's own basis; the
                     # brush supplies the real corners for a slanted face.
                     target_side._disp_brush = brush
+                    # A displacement face wider than 129 lightmap texels makes
+                    # VBSP abort ("surface is too big to have a lightmap"),
+                    # so let the declaration raise the texel size.
+                    if disp.lightmapscale > 0:
+                        target_side.lightmapscale = disp.lightmapscale
                 else:
                     import sys
                     print(f"displacement: WARNING could not find face "
                           f"{disp.face_selector!r} on brush {brush.name!r}",
                           file=sys.stderr)
 
+        # A VMF side is a plane, so the triangles a helper used to build one
+        # flat face are duplicate planes to VBSP.  Merge them before the
+        # centre is computed: the mean of all triangle points is biased by
+        # triangulation, so deduping first also stabilises winding checks.
+        sides, plane_conflicts = collapse_duplicate_planes(brush.sides)
+        for conflict in plane_conflicts:
+            self._plane_conflicts.append((brush.name, conflict))
+
         # Compute brush center for winding correction
-        center = self.compute_brush_center(brush.sides)
+        center = self.compute_brush_center(sides)
 
         # Brush-level texture settings (`align = ...`, `scale = ...`), recorded
         # by the parser in helper_params.
         align_mode = brush.helper_params.get('align')
         tex_scale = brush.helper_params.get('tex_scale')
 
-        for side in brush.sides:
+        for side in sides:
             corrected = self.fix_winding(side, center)
             side_align = getattr(side, 'align_mode', None) or align_mode
             side_scale = getattr(side, 'tex_scale', None) or tex_scale
@@ -871,6 +880,113 @@ class VMFEmitter:
               file=sys.stderr)
 
     # ─── Player spawn validation ───────────────────────────────────
+
+    def _validate_brush_planes(self, vmf_text: str) -> list:
+        """Reject duplicate planes inside one brush (VBSP's `duplicate plane`).
+
+        collapse_duplicate_planes() is meant to make this impossible; this is
+        the independent check that keeps a future helper from silently
+        reintroducing the bug.  Severity is `error`, so `compile` refuses to
+        write a VMF that VBSP would warn about.
+        """
+        from ast_nodes import CompileError
+        import re, math
+
+        starts = [m.start() for m in re.finditer(r'(?m)^[ \t]*solid\s*$', vmf_text)]
+        errors = []
+        for index, start in enumerate(starts):
+            end = starts[index + 1] if index + 1 < len(starts) else len(vmf_text)
+            block = vmf_text[start:end]
+            seen = {}
+            for side_index, (p1s, p2s, p3s) in enumerate(re.findall(
+                    r'"plane" "\(([^)]+)\) \(([^)]+)\) \(([^)]+)\)"', block)):
+                try:
+                    def pt(s):
+                        parts = s.split()
+                        return (float(parts[0]), float(parts[1]), float(parts[2]))
+                    p1, p2, p3 = pt(p1s), pt(p2s), pt(p3s)
+                except (ValueError, IndexError):
+                    continue
+                u = (p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2])
+                v = (p3[0] - p1[0], p3[1] - p1[1], p3[2] - p1[2])
+                n = (u[1] * v[2] - u[2] * v[1],
+                     u[2] * v[0] - u[0] * v[2],
+                     u[0] * v[1] - u[1] * v[0])
+                length = math.sqrt(sum(c * c for c in n))
+                if length < 1e-9:
+                    continue
+                n = tuple(c / length for c in n)
+                d = -(n[0] * p1[0] + n[1] * p1[1] + n[2] * p1[2])
+                # Same unsigned-plane canonicalisation as _side_plane_key().
+                for component in n:
+                    if abs(component) > 5e-5:
+                        if component < 0:
+                            n = tuple(-c for c in n)
+                            d = -d
+                        break
+                key = (tuple(0.0 if abs(c) < 5e-5 else round(c, 4) for c in n),
+                       round(d, 3))
+                if key in seen:
+                    errors.append(CompileError(
+                        severity="error",
+                        class_name="duplicate_plane",
+                        message=(
+                            f"solid {index + 1} side {side_index + 1} repeats the plane "
+                            f"of side {seen[key] + 1} — VBSP reports 'duplicate plane' "
+                            "and emits a redundant face. This is a bug in a brush "
+                            "helper or in collapse_duplicate_planes()."
+                        ),
+                    ))
+                    break          # one error per brush is enough to act on
+                seen[key] = side_index
+        return errors
+
+    def _validate_named_lights(self, m: 'MapFile') -> list:
+        """Warn about static lights that are named but never targeted.
+
+        Naming a light makes it switchable: VRAD gives it its own lightmap
+        style, and a face can hold only 4 styles.  Crownspire named all nine
+        of its static lights and VRAD refused 869 faces.  A name is only free
+        when some output actually switches the light.
+        """
+        from ast_nodes import CompileError
+
+        targeted = set()
+        for ent in m.entities:
+            for conn in getattr(ent, 'connections', None) or []:
+                if conn.target:
+                    targeted.add(conn.target)
+
+        offenders = [e for e in m.entities
+                     if e.classname in ('light', 'light_spot')
+                     and e.name and e.name not in targeted]
+        if not offenders:
+            return []
+
+        warnings = []
+        for ent in offenders[:3]:
+            warnings.append(CompileError(
+                severity="warning",
+                class_name="named_static_light",
+                message=(
+                    f"{ent.classname} {ent.name!r} has a targetname but no entity "
+                    "output targets it. A named light is switchable and gets its "
+                    "own lightmap style; VRAD allows 4 styles per face. Remove "
+                    "the name for a static light, or share one name with lights "
+                    "that switch together."
+                ),
+            ))
+        if len(offenders) > 3:
+            warnings.append(CompileError(
+                severity="warning",
+                class_name="named_static_lights_summary",
+                message=(
+                    f"{len(offenders)} named lights are never targeted by an output "
+                    f"(showing first 3) — every one of them costs a lightmap style "
+                    "on the faces it touches."
+                ),
+            ))
+        return warnings
 
     def _validate_vmf_faces(self, vmf_text: str) -> list:
         """Check the generated VMF for degenerate faces (zero-area or identical-point planes).
@@ -1389,6 +1505,7 @@ class VMFEmitter:
 
     def emit(self, m: MapFile) -> str:
         parts = []
+        self._plane_conflicts = []
         self._map = m  # Store for use by _find_displacement_for_face etc.
 
         # Apply the file's grid configuration. Spec §13: the `default` grid
@@ -1574,12 +1691,25 @@ class VMFEmitter:
             parts.append(cordon_text)
             parts.append("")
 
-        # Validate VMF output for degenerate faces
+        # Validate VMF output for degenerate faces and duplicate planes
         vmf_text = "\n".join(parts)
-        degen_warnings = self._validate_vmf_faces(vmf_text)
-        m.errors.extend(degen_warnings)
+        m.errors.extend(self._validate_vmf_faces(vmf_text))
+        m.errors.extend(self._validate_brush_planes(vmf_text))
+        m.errors.extend(self._validate_named_lights(m))
+        for brush_name, conflict in self._plane_conflicts:
+            label = f"brush {brush_name!r}" if brush_name else "an unnamed brush"
+            m.errors.append(CompileError(
+                severity="warning",
+                class_name="duplicate_plane_merge_conflict",
+                message=(
+                    f"{label} has coplanar sides whose materials differ "
+                    f"({conflict['kept_material']!r} vs "
+                    f"{conflict['dropped_material']!r}); kept the first. "
+                    "A VMF brush cannot give one plane two materials."
+                ),
+            ))
 
-        return "\n".join(parts)
+        return vmf_text
 
 
 def emit_vmf(m: MapFile) -> str:

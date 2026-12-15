@@ -3986,6 +3986,8 @@ class MapDSLEmitter:
         lines.append(f"{indent}    base = {base_expr}")
         lines.append(f"{indent}    face = {disp.disp_face_selector}")
         lines.append(f"{indent}    power = {disp.power}")
+        if getattr(disp, 'lightmapscale', 0) and disp.lightmapscale != 16:
+            lines.append(f"{indent}    lightmapscale = {disp.lightmapscale}")
         if disp.mat:
             lines.append(f'{indent}    mat = "{disp.mat}"')
         # `startposition` is what addresses row0/col0 on the surface.  Carrying

@@ -16,7 +16,7 @@ enable_utf8_console()
 from parser import parse
 from emitter import VMFEmitter, emit_vmf
 from face_ref import normal_to_angles
-from brush_helpers import cylinder
+from brush_helpers import cylinder, arch
 from ast_nodes import Coord
 
 passed = 0
@@ -1386,6 +1386,118 @@ test("asset validator accepts a .mdl path stored without the extension",
      _found, "models/props_c17/oildrum001.mdl")
 test("asset validator still rejects an unknown model", not _missing, str(_sug))
 os.remove(_db_path)
+
+print("\n=== Practical compile fixes: duplicate planes, detail helpers, light names ===")
+
+# A VMF side is a plane.  revolve() builds each flat quad/cap from two
+# triangles, so a ring segment used to carry 12 sides for 6 real faces and
+# VBSP printed 'duplicate plane' for every second triangle.  The emitter now
+# merges them; the helper-level test pins the expected 12 -> 6 shape.
+from brush_helpers import collapse_duplicate_planes, _side_plane_key
+
+_ring_raw = revolve([Coord(288, 0, -64), Coord(352, 0, -64),
+                     Coord(352, 0, 16), Coord(288, 0, 16)], "z", 8, 360)
+_ring_sides, _ring_conflicts = collapse_duplicate_planes(_ring_raw[0].sides)
+test("ring segment collapses 12 sides to its 6 real planes",
+     len(_ring_raw[0].sides) == 12 and len(_ring_sides) == 6
+     and not _ring_conflicts,
+     f"{len(_ring_raw[0].sides)} -> {len(_ring_sides)} sides, "
+     f"{len(_ring_conflicts)} conflicts")
+
+# ConvexHull triangulates caps without a stable winding; both triangles of a
+# face must still collapse.  The crown plug was 28 sides / 10 planes and VBSP
+# warned about 8 duplicate planes.
+_plug = parse('mapversion = "1"\n'
+              'brush "plug" { polyhedron([(-64 -64 0) (64 -64 0) (64 64 0) '
+              '(-64 64 0) (-148 -148 96) (148 -148 96) (148 148 96) '
+              '(-148 148 96)]) }\n')
+_plug_sides, _ = collapse_duplicate_planes(_plug.brushes[0].sides)
+_plug_keys = [_side_plane_key(s) for s in _plug_sides]
+test("polyhedron cap triangles collapse to one side per plane",
+     len(_plug_sides) < len(_plug.brushes[0].sides)
+     and len(_plug_keys) == len(set(_plug_keys)),
+     f"{len(_plug.brushes[0].sides)} -> {len(_plug_sides)} sides, "
+     f"{len(set(_plug_keys))} unique")
+
+_dup_vmf = ('\tsolid\n\t{\n'
+            '\t\tside\n\t\t{\n\t\t\t"plane" "(0 0 0) (0 1 0) (1 0 0)"\n\t\t}\n'
+            '\t\tside\n\t\t{\n\t\t\t"plane" "(0 0 0) (0 1 0) (1 0 0)"\n\t\t}\n'
+            '\t}\n')
+_dup_errors = VMFEmitter()._validate_brush_planes(_dup_vmf)
+test("duplicate-plane validation rejects a repeated side",
+     len(_dup_errors) == 1 and _dup_errors[0].severity == 'error',
+     f"{len(_dup_errors)} errors")
+
+# Grid snapping must never move a finished plane.  An 8-HU floor on grid=64
+# used to have every Z pulled to 0 or 64, collapsing the brush to zero
+# thickness and tripping the duplicate-plane check.  The grid stays an
+# authoring hint; emit-time snapping only removes sub-thousandth noise.
+import re as _re
+_thin_ast = parse('mapversion = "1"\ngrid = 64\n'
+                  'brush "floor" { box((-256 -256 0), (256 256 8)) }\n')
+_thin_vmf = emit_vmf(_thin_ast)
+_thin_z = {float(z) for line in _thin_vmf.splitlines() if '"plane"' in line
+           for z in _re.findall(r'-?\d+(?:\.\d+)?(?=\))', line)}
+test("grid snapping keeps an 8-HU brush 8 HU thick on grid 64",
+     {0.0, 8.0} <= _thin_z
+     and not any(e.class_name in ('duplicate_plane', 'degenerate_face')
+                 for e in _thin_ast.errors),
+     f"z values {sorted(_thin_z)}, errors "
+     f"{[e.class_name for e in _thin_ast.errors]}")
+
+# Multi-brush helpers needed a way to become func_detail; without one, every
+# revolve ring/stairs/arch stayed a world brush and carved visleaves.
+_detail_src = ('mapversion = "1"\ngrid = 1\n'
+               'revolve([(0 0 0) (64 0 0) (64 0 32) (0 0 32)], "z", 8, 360) '
+               '{ func = detail }\n')
+_detail_ast = parse(_detail_src)
+_detail_vmf = emit_vmf(_detail_ast)
+test("revolve(...) { func = detail } wraps all segments in func_detail",
+     '"classname" "func_detail"' in _detail_vmf
+     and _solid_count(_detail_vmf) == 8,
+     f"{_solid_count(_detail_vmf)} solids")
+
+_bad_attr = parse('mapversion = "1"\nstairs(64, 64, 4, "n") { nope = 1 }\n')
+test("unknown helper attribute is reported",
+     any(e.class_name == 'unknown_helper_attribute' for e in _bad_attr.errors),
+     str([e.class_name for e in _bad_attr.errors]))
+
+# Naming a light creates a switchable lightmap style; a face holds only four.
+_lit_unnamed = parse('mapversion = "1"\n'
+                     'light at (0 0 64) color #FFFFFF brightness 200\n')
+_lit_unnamed_vmf = emit_vmf(_lit_unnamed)
+test("unnamed light emits no targetname and no style warning",
+     '"targetname"' not in _lit_unnamed_vmf
+     and not any(e.class_name == 'named_static_light' for e in _lit_unnamed.errors),
+     str([e.class_name for e in _lit_unnamed.errors]))
+
+_lit_named = parse('mapversion = "1"\n'
+                   'light "never_switched" at (0 0 64) color #FFFFFF brightness 200\n')
+emit_vmf(_lit_named)
+test("named static light without a targeting output is warned about",
+     any(e.class_name == 'named_static_light' for e in _lit_named.errors),
+     str([e.class_name for e in _lit_named.errors]))
+
+# A 3216 HU displacement face at lightmap scale 16 is 201 texels; VBSP aborts
+# above 129.  The declaration can now raise the texel size.
+_big_disp = parse('mapversion = "1"\n'
+                  'displacement "ground" {\n'
+                  '    base = box((-1608 -1608 -64) (1608 1608 0))\n'
+                  '    face = top\n    power = 3\n    lightmapscale = 32\n'
+                  '    mat = "nature/blendrockgrass004a"\n}\n')
+_big_disp_vmf = emit_vmf(_big_disp)
+test("displacement lightmapscale reaches the emitted face",
+     '"lightmapscale" "32"' in _big_disp_vmf,
+     "lightmapscale 32 not emitted")
+
+# arch() is centred on z=0, so a horizontal ring (coping, cornice) needs a
+# vertical placement.  origin= shifts the whole ring without touching its
+# radius or sector angles.
+_arch = arch(128, 16, 24, 8, 0, 360, "test/test", origin=Coord(0, 0, 320))
+_arch_z = [p.z for b in _arch for s in b.sides for p in (s.plane.p1, s.plane.p2, s.plane.p3)]
+test("arch origin raises the whole ring",
+     min(_arch_z) == 308 and max(_arch_z) == 332 and len(_arch) == 8,
+     f"z {min(_arch_z)}..{max(_arch_z)}, {len(_arch)} segments")
 
 print(f"\n\n=== SUMMARY: {passed} passed, {failed} failed ===")
 sys.exit(0 if failed == 0 else 1)

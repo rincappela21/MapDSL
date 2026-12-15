@@ -224,6 +224,10 @@ class Displacement:
     flags: int = 0
     mat: str = ""
     blend_mat: str = ""
+    # Lightmap texel size for the displacement face.  0 keeps the brush's
+    # value.  A single face wider than 129*scale HU cannot have a lightmap and
+    # VBSP aborts; large terrain brushes need 32 (or a split base).
+    lightmapscale: int = 0
     paints: list = field(default_factory=list)
     normals_rows: list = field(default_factory=list)
     distances_rows: list = field(default_factory=list)

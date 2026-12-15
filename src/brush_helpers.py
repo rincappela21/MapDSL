@@ -1462,6 +1462,105 @@ def _revolve_profile_2d(point, axis: str) -> tuple:
     return (math.hypot(point.x, point.z), point.y)
 
 
+def _side_plane_key(side: Side):
+    """Normalised (normal, distance) key for a side's plane, or None.
+
+    Source stores a brush face as a plane, so two triangles of the same
+    quad are the *same face* to VBSP and one of them must be dropped.  The
+    key rounds below any real geometry tolerance (0.0001 in the normal,
+    0.001 HU in distance) while keeping distinct grid-snapped planes apart.
+    """
+    if side.plane is None:
+        return None
+    p1, p2, p3 = side.plane.p1, side.plane.p2, side.plane.p3
+    ux, uy, uz = p2.x - p1.x, p2.y - p1.y, p2.z - p1.z
+    vx, vy, vz = p3.x - p1.x, p3.y - p1.y, p3.z - p1.z
+    nx = uy * vz - uz * vy
+    ny = uz * vx - ux * vz
+    nz = ux * vy - uy * vx
+    length = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if length < 1e-9:
+        return None
+    nx, ny, nz = nx / length, ny / length, nz / length
+    d = -(nx * p1.x + ny * p1.y + nz * p1.z)
+    # Canonicalise the plane's sign.  ConvexHull triangles are not guaranteed
+    # to wind consistently, so two triangles of one face can arrive with
+    # opposite winding; they are still the same plane, and fix_winding() later
+    # orients the survivor.  A genuinely opposite face has a different
+    # distance (a brush through the origin is degenerate anyway).
+    for component in (nx, ny, nz):
+        if abs(component) > 5e-5:
+            if component < 0:
+                nx, ny, nz, d = -nx, -ny, -nz, -d
+            break
+    return (tuple(0.0 if abs(v) < 5e-5 else round(v, 4) for v in (nx, ny, nz)),
+            round(d, 3))
+
+
+def _side_attrs(side: Side) -> tuple:
+    """Face attributes that must agree before coplanar sides can be merged."""
+    def _axis(a):
+        return tuple(a) if a is not None else None
+    return (side.material, _axis(side.uaxis), _axis(side.vaxis),
+            side.rotation, side.lightmapscale, side.smoothing_groups)
+
+
+def collapse_duplicate_planes(sides: list[Side]) -> tuple[list[Side], list[dict]]:
+    """Merge sides that describe the same plane, keeping the first.
+
+    Helpers build a flat face as a fan of triangles (a 4-point revolve
+    profile's cap is two triangles; a convex hull's octagon cap is six).
+    VMF sides *are* planes, so those extra triangles are duplicate planes:
+    VBSP warns about every one, and each becomes another face in the BSP.
+    On a 32-sector ring this is 12 sides for 6 real faces; Crownspire had
+    2214 redundant sides (47.7% of its output).
+
+    Attributes are checked, not silently discarded: if two coplanar
+    triangles disagree on material or texture axes, the survivor keeps the
+    first and the caller reports a conflict.  A displacement attached to a
+    dropped side is carried onto the survivor, and explicit axes are adopted
+    when the survivor has none.
+
+    Returns ``(unique_sides, conflicts)``.
+    """
+    kept: list[Side] = []
+    seen: dict = {}
+    conflicts: list[dict] = []
+    for side in sides:
+        key = _side_plane_key(side)
+        if key is None:
+            kept.append(side)
+            continue
+        first = seen.get(key)
+        if first is None:
+            seen[key] = side
+            kept.append(side)
+            continue
+
+        if _side_attrs(side) != _side_attrs(first):
+            conflicts.append({
+                "plane": key,
+                "kept_material": first.material,
+                "dropped_material": side.material,
+            })
+
+        # A displacement lives on exactly one face; never lose it just because
+        # its face happened to be a later triangle of the same plane.
+        for attr in ("_displacement", "_disp_brush"):
+            if (getattr(first, attr, None) is None
+                    and getattr(side, attr, None) is not None):
+                setattr(first, attr, getattr(side, attr))
+        # Same for textures the survivor may not carry explicitly.
+        if first.uaxis is None and first.vaxis is None \
+                and side.uaxis is not None and side.vaxis is not None:
+            first.uaxis, first.vaxis = side.uaxis, side.vaxis
+        for attr in ("align_mode", "tex_scale"):
+            if getattr(first, attr, None) is None and getattr(side, attr, None) is not None:
+                setattr(first, attr, getattr(side, attr))
+
+    return kept, conflicts
+
+
 def revolve(profile: list, axis: str = "z", segments: int = 8,
             angle_deg: float = 360.0,
             material: str = "concrete/concretefloor023a") -> list[Brush]:
@@ -1570,7 +1669,8 @@ def revolve(profile: list, axis: str = "z", segments: int = 8,
 
 def arch(radius: float, width: float, height: float, segments: int = 8,
           start_angle: float = 0, end_angle: float = 180,
-          material: str = "concrete/concretewall001a") -> list[Brush]:
+          material: str = "concrete/concretewall001a",
+          origin=None) -> list[Brush]:
     """Create an arch made of wedge segments.
 
     Args:
@@ -1588,6 +1688,12 @@ def arch(radius: float, width: float, height: float, segments: int = 8,
     if segments < 1:
         raise ValueError(f"arch needs >= 1 segment, got {segments}")
     segments = int(segments)
+    if origin is None:
+        ox = oy = oz = 0.0
+    elif hasattr(origin, 'x'):
+        ox, oy, oz = float(origin.x), float(origin.y), float(origin.z)
+    else:
+        ox, oy, oz = (float(v) for v in origin)
     angle_span = math.radians(end_angle - start_angle)
     angle_step = angle_span / segments
     outer_r = radius + width
@@ -1602,14 +1708,14 @@ def arch(radius: float, width: float, height: float, segments: int = 8,
         z1 = height / 2
         # 8 corners: (inner/outer) x (a0/a1) x (z0/z1)
         corners = {
-            'i0_low': Coord(radius * math.cos(a0), radius * math.sin(a0), z0),
-            'i0_high': Coord(radius * math.cos(a0), radius * math.sin(a0), z1),
-            'i1_low': Coord(radius * math.cos(a1), radius * math.sin(a1), z0),
-            'i1_high': Coord(radius * math.cos(a1), radius * math.sin(a1), z1),
-            'o0_low': Coord(outer_r * math.cos(a0), outer_r * math.sin(a0), z0),
-            'o0_high': Coord(outer_r * math.cos(a0), outer_r * math.sin(a0), z1),
-            'o1_low': Coord(outer_r * math.cos(a1), outer_r * math.sin(a1), z0),
-            'o1_high': Coord(outer_r * math.cos(a1), outer_r * math.sin(a1), z1),
+            'i0_low': Coord(ox + radius * math.cos(a0), oy + radius * math.sin(a0), oz + z0),
+            'i0_high': Coord(ox + radius * math.cos(a0), oy + radius * math.sin(a0), oz + z1),
+            'i1_low': Coord(ox + radius * math.cos(a1), oy + radius * math.sin(a1), oz + z0),
+            'i1_high': Coord(ox + radius * math.cos(a1), oy + radius * math.sin(a1), oz + z1),
+            'o0_low': Coord(ox + outer_r * math.cos(a0), oy + outer_r * math.sin(a0), oz + z0),
+            'o0_high': Coord(ox + outer_r * math.cos(a0), oy + outer_r * math.sin(a0), oz + z1),
+            'o1_low': Coord(ox + outer_r * math.cos(a1), oy + outer_r * math.sin(a1), oz + z0),
+            'o1_high': Coord(ox + outer_r * math.cos(a1), oy + outer_r * math.sin(a1), oz + z1),
         }
         # Build 6 faces (like a box, but with curved sides approximated by
         # the angle a0/a1 endpoints).

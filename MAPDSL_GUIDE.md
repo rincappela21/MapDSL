@@ -124,8 +124,23 @@ Supported operators: `+`, `-`, `*`, `/`
 |--------|--------|---------|
 | `stairs` | `stairs(width, height, count, "dir")` | N brushes |
 | `hollow` | `hollow((min), (max), thickness)` | 6 wall brushes |
-| `arch` | `arch(radius, width, height, segments, start, end)` | N wedge brushes |
+| `arch` | `arch(radius, width, height, segments, start, end, origin=(x y z))` | N wedge brushes |
 | `revolve` | `revolve([(profile)], "axis", segments)` | N segment brushes |
+
+Any multi-brush helper accepts `as <name>` and a trailing attribute block.
+This is how a generated ring or staircase becomes `func_detail`:
+
+```
+revolve([(288 0 -64) (352 0 -64) (352 0 16) (288 0 16)], "z", 32)
+    { func = detail }
+
+stairs(128, 128, 8, "n") as steps { func = detail; grid = structure }
+```
+
+`func` and `grid` are applied to every brush the helper returns; other
+attributes are compile errors. Plain calls, without the block, emit world
+brushes exactly as before. `arch` rings are centred on z=0, so pass
+`origin=(x y z)` to place a coping or cornice ring at height without rotating it.
 
 ### Brush Transforms (top-level, take `ref("name")`)
 
@@ -295,6 +310,11 @@ brush — a displacement on a brush entity's solid is an error. The `face`
 selector picks which face becomes the displacement surface; it must be a
 quadrilateral. If `face` is omitted the base must expose exactly one `+Z`
 quad, otherwise the compiler asks for an explicit selector.
+
+A face wider than `129 × lightmapscale` HU has no valid lightmap and VBSP
+aborts with `surface is too big to have a lightmap`. Large terrain brushes
+need a coarser texel size; 3216 HU at the default 16 is 201 texels, so use
+`lightmapscale = 32` (101 texels), or split the base into smaller brushes.
 
 `face` accepts an axis alias (`top`, `-x`, …), a face index, or a direction
 for a face no alias can name — a 2:1 terrain slope is the common case:
@@ -502,6 +522,38 @@ light_spot "spotlight" at (64 0 200)
 Colors: `#RRGGBB`, `(R G B)`, or bare `R G B` (0-255).
 
 Angles format: `pitch yaw roll` (degrees). Pitch=-45 means sun 45° above horizon.
+
+**Leave static lights unnamed.** A `light`/`light_spot` with a `targetname`
+becomes switchable and gets its own VRAD lightmap style; a face can hold only
+four styles. Only name lights that an entity output actually switches, and
+give lights that switch together the same name. The compiler warns about a
+named light that nothing targets (`named_static_light`).
+
+```
+light at (0 0 200) color #FFFFFF brightness 200          // static: no name
+light "yard" at (0 0 256) color #FFCC88 brightness 300   // switched by output
+```
+
+---
+
+## 11a. Reading the Source Compile Log
+
+A clean MapDSL build should show these, in order:
+
+| Log line | What it means | Action |
+|---|---|---|
+| `N brushes and M brushsides` | VBSP's side count | Compare against the compiler's `S brush sides`; a large gap means geometry is being split. |
+| `duplicate plane` | One brush has two sides on the same plane | Must be absent. The compiler now rejects its own output if this appears. |
+| `Merged N detail faces` | VBSP collapsed func_detail | Normal; the count grows as more detail brushes meet. |
+| `Bad surface extents` | A face exceeds 129 lightmap texels | Raise `lightmapscale` or split the brush; VBSP will not write a BSP. |
+| `N lights, M styled` | Named/switchable lights and their styles | `styled` should be 0 unless the map has real switchable lights. |
+| `Too many light styles on a face` | More than 4 styles reach one face | Remove targetnames or share one name; those faces lose lighting. |
+| `portalclusters` / `numportals` | Vis complexity | Lower is better; compare before/after rather than chasing a target. |
+| `PortalFlow ... (N)` and `N seconds elapsed` | Actual vis solve time | Record it; this is the number users feel. |
+
+Always rebuild from `.vmdsl` first. A VMF left over from an older helper
+version will produce warnings that the current source does not, and hid
+exactly that on Crownspire (see `PRACTICAL_AUDIT.md`).
 
 ---
 
@@ -755,7 +807,11 @@ helpers such as `iconsprite`, `studio` and `choices` are skipped.
 
 1. **Always use `skybox = auto`** — prevents leaks
 2. **Place spawns on open ground** — the compiler warns if stuck
-3. **Use `func = detail`** on non-structural brushes to reduce visleaf splits
+3. **Use `func = detail`** on non-structural brushes to reduce visleaf splits.
+   Keep floors, walls that seal the play space, and anything a player stands on
+   structural; mark terraces, trim, pipes, glass, catwalks and floating decor
+   detail. Multi-brush helpers use the trailing block shown in §3. On
+   Crownspire this took vvis from 47 s / 2564 portals to 1 s / 664 portals.
 4. **Name brushes** that you want to reference via `ref("name")` or face-refs
 5. **Use `seed = N`** in the header for reproducible scatter across compiles
 6. **Keep grid power-of-two** (1, 2, 4, 8, 16, 32, 64, 128, 256)

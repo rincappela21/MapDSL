@@ -24,6 +24,28 @@ from console_compat import enable_utf8_console
 from lexer import lex
 from parser import parse
 from emitter import emit_vmf
+from brush_helpers import collapse_duplicate_planes
+
+
+def _brush_summary(ast) -> str:
+    """One-line Source-readiness summary for the emitted world.
+
+    Counts are post-dedupe, so `0 duplicate planes` is a statement about the
+    VMF that was just written, not about the helper's raw side list.
+    """
+    world = detail = sides = merged = 0
+    for brush in ast.brushes:
+        if brush.helper_params.get('_csg_consumed', False):
+            continue
+        unique, _conflicts = collapse_duplicate_planes(brush.sides)
+        sides += len(unique)
+        merged += len(brush.sides) - len(unique)
+        if brush.func == 'detail':
+            detail += 1
+        else:
+            world += 1
+    return (f"{world + detail} brushes ({world} world, {detail} detail), "
+            f"{sides} brush sides, {merged} duplicate planes merged")
 
 
 def compile_file(input_path: str, output_path: str = None,
@@ -59,14 +81,25 @@ def compile_file(input_path: str, output_path: str = None,
               f"{len(ast.displacements)} displacements)", file=sys.stderr)
         return True
 
-    # Emit
+    # Emit. New diagnostics (duplicate planes, named static lights, winding
+    # conflicts) are produced here, not during parse, so they need printing
+    # and a fatal check of their own before the file is written.
+    errors_before_emit = len(ast.errors)
     vmf = emit_vmf(ast)
+    emit_errors = ast.errors[errors_before_emit:]
+    print_errors(emit_errors, config)
+    if any(config.is_fatal(e) for e in emit_errors):
+        print(f"Compile failed: emitted VMF for {input_path} has "
+              f"{sum(1 for e in emit_errors if e.severity == 'error')} error(s)",
+              file=sys.stderr)
+        return False
 
     # Write output
+    summary = _brush_summary(ast)
     if output_path:
         Path(output_path).write_text(vmf, encoding='utf-8')
-        print(f"Compiled: {input_path} → {output_path} ({len(vmf)} bytes)",
-              file=sys.stderr)
+        print(f"Compiled: {input_path} → {output_path} ({len(vmf)} bytes; "
+              f"{summary})", file=sys.stderr)
     else:
         print(vmf)
 
