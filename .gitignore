@@ -14,3 +14,12 @@ tests/fuzz_failures/
 # Currently holds the old worklog (which had been overwritten with unrelated
 # research notes) so it stops polluting `git status` without being lost.
 archive/
+
+# Local map builds: compiled BSPs, PRTs, VMF/VMDSL outputs, previews and
+# vbsp/vvis/vrad logs. These are reproducible from the .vmdsl sources.
+maps/
+
+# Source engine compile artifacts anywhere in the tree.
+*.bsp
+*.prt
+*.vmx
