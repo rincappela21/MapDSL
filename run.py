@@ -215,6 +215,25 @@ def _stage_verify_fixes(py: Path) -> bool:
     return ok
 
 
+def _stage_pytest(py: Path) -> bool:
+    """Unit tests plus the wrapped legacy regression suite.
+
+    Falls back to running verify_fixes directly when pytest is not installed,
+    so the no-install launcher path keeps working.
+    """
+    if not _module_available(py, "pytest"):
+        print("  pytest ........................ SKIPPED (not installed)")
+        return _stage_verify_fixes(py)
+    rc, out = _run([str(py), "-m", "pytest", "-q"], cwd=ROOT)
+    summary = next((ln.strip() for ln in reversed(out.splitlines())
+                    if " passed" in ln or " failed" in ln), "")
+    ok = rc == 0
+    print(f"  pytest ........................ {'PASS' if ok else 'FAIL'} ({summary or 'no summary'})")
+    if not ok:
+        print(out[-2000:])
+    return ok
+
+
 def _stage_examples(py: Path) -> bool:
     """Every example must compile except the deliberately-malformed ones."""
     unexpected = []
@@ -290,7 +309,7 @@ def run_checks(quick: bool, fuzz_iters: int = FUZZ_ITERS) -> int:
     failures = 0
     if not _stage_compileall(py):
         failures += 1
-    if not _stage_verify_fixes(py):
+    if not _stage_pytest(py):
         failures += 1
     if not _stage_examples(py):
         failures += 1
