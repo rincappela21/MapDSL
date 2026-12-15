@@ -26,7 +26,11 @@ Helpers implemented:
 """
 from __future__ import annotations
 import math
+from typing import TYPE_CHECKING
 from ast_nodes import Coord, Plane, Side, Brush
+
+if TYPE_CHECKING:  # numpy is imported locally where it is actually used
+    import numpy as np
 
 
 def make_side(p1x, p1y, p1z, p2x, p2y, p2z, p3x, p3y, p3z,
@@ -1929,7 +1933,7 @@ def _brush_to_halfspaces(brush: Brush) -> tuple:
     return halfspaces, centroid
 
 
-def _halfspaces_to_brush(halfspaces: np.ndarray, fallback_centroid: np.ndarray,
+def _halfspaces_to_brush(halfspaces: 'np.ndarray', fallback_centroid: 'np.ndarray',
                           template_brush: Brush) -> 'Brush | None':
     """Convert half-spaces back to a Brush via HalfspaceIntersection + ConvexHull.
 

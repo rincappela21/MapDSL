@@ -826,6 +826,23 @@ class Parser:
         self._apply_pending_face_overrides(brush)
         return brush
 
+    def _invoke_helper(self, helper_name: str, fn, args: list, kwargs: dict | None = None):
+        """Call a brush helper, turning bad user arguments into compile errors.
+
+        Helpers raise TypeError (wrong arity) or ValueError (impossible
+        shape) for malformed input; leaking those as a Python traceback
+        turns a typo into a crash.  Internal bugs still surface because
+        only those two exception types are caught.
+        """
+        try:
+            return fn(*args, **(kwargs or {}))
+        except (TypeError, ValueError) as exc:
+            self.record_error(
+                class_name="helper_argument_error",
+                message=f"{helper_name}(): {exc}",
+            )
+            return []
+
     def parse_helper_call(self) -> list[Side]:
         """Parse a brush helper call like box((min), (max)) or cylinder((center), r, h, n).
         Returns a list of Side objects."""
@@ -841,7 +858,7 @@ class Parser:
                 self.error(f"unknown brush helper: {helper_name}")
             resolved_args = [self._resolve_ref(a) for a in args]
             fn = brush_helpers.HELPERS[helper_name]
-            result = fn(*resolved_args, **kwargs)
+            result = self._invoke_helper(helper_name, fn, resolved_args, kwargs)
             if isinstance(result, list) and result and isinstance(result[0], Brush):
                 self.record_error(
                     class_name="multi_brush_helper_in_brush_context",
@@ -860,7 +877,7 @@ class Parser:
                 self.error(f"unknown brush helper: {helper_name}")
             resolved_args = [self._resolve_ref(a) for a in args]
             fn = brush_helpers.HELPERS[helper_name]
-            result = fn(*resolved_args, **kwargs)
+            result = self._invoke_helper(helper_name, fn, resolved_args, kwargs)
             # Handle concave prism returning list[Brush] instead of list[Side]
             if isinstance(result, list) and result and isinstance(result[0], Brush):
                 # Flatten all brush sides into a single list
@@ -880,7 +897,7 @@ class Parser:
         resolved_args = [self._resolve_ref(a) for a in args]
 
         fn = brush_helpers.HELPERS[helper_name]
-        result = fn(*resolved_args)
+        result = self._invoke_helper(helper_name, fn, resolved_args)
         # Helpers that return list[Side] (box, cube, wedge, cylinder, polyhedron, extrude)
         # vs list[Brush] (stairs, hollow, arch, revolve, array, subtract, union, etc.)
         # We need to return list[Side] here. Multi-brush helpers should NOT

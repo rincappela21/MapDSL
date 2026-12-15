@@ -179,7 +179,7 @@ def gen_prism_variants():
     name = "prism_hexagon"
     body = (
         f'brush "wall" {{\n'
-        f'    prism([{', '.join(hex_pts)}], 192, "z")\n'
+        f'    prism([{", ".join(hex_pts)}], 192, "z")\n'
         f'    mat = "{PARENT_MATERIAL}"\n'
         f'}}\n'
     )
@@ -194,7 +194,7 @@ def gen_prism_variants():
     name = "prism_octagon"
     body = (
         f'brush "wall" {{\n'
-        f'    prism([{', '.join(oct_pts)}], 192, "z")\n'
+        f'    prism([{", ".join(oct_pts)}], 192, "z")\n'
         f'    mat = "{PARENT_MATERIAL}"\n'
         f'}}\n'
     )
