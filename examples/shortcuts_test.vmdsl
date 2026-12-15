@@ -20,7 +20,7 @@ player_spawn at (0 0 16) angles (0 90 0)
 
 light_environment "sun" at (0 0 256) angles (0 135 0) pitch -45 color #FFE0C0 brightness 800 ambient_color #7D7264 ambient_brightness 400
 
-light "main" at (0 0 200) color #FFFFFF brightness 200
+light at (0 0 200) color #FFFFFF brightness 200
 
 light_spot "spot1" at (64 0 200) angles (-45 0 0) cone 45 color #FFAA00 brightness 100
 

@@ -39,7 +39,7 @@ entity "spawn" info_player_start {
     angles = 0 0 0
 }
 
-entity "main_light" light {
+entity light {
     origin = 0 0 80
     _light = 255 255 255 200
 }

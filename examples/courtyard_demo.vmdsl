@@ -111,17 +111,17 @@ entity "spawn" info_player_start {
     angles = 0 90 0
 }
 
-entity "courtyard_light" light {
+entity light {
     origin = 0 -100 200
     _light = 255 220 180 300
 }
 
-entity "b1_light" light {
+entity light {
     origin = -128 384 160
     _light = 200 200 255 200
 }
 
-entity "shelter_light" light {
+entity light {
     origin = -640 -384 220
     _light = 180 200 255 150
 }
