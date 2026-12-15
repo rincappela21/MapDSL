@@ -144,6 +144,7 @@ lint job.
 - [Language guide](docs/MAPDSL_GUIDE.md) -- syntax, helpers, CLI
 - [Design specification](docs/design_document.md) -- the full language design
 - [Limitations](docs/LIMITATIONS.md) -- what does not work yet
+- [Known issues](docs/KNOWN_ISSUES.md) -- living index of open problems
 - [Roadmap](docs/ROADMAP.md) -- remediation phases
 - [Cleanup plan](docs/PLAN.md) -- presentability/maintenance plan
 - [Reverse converter design](docs/vmf_to_mapdsl_design.md)

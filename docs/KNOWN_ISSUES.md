@@ -1,0 +1,50 @@
+# Known issues
+
+A living index of what is still open. The full feature-gap list is in
+[LIMITATIONS.md](LIMITATIONS.md); the remediation order is in
+[ROADMAP.md](ROADMAP.md) and [PLAN.md](PLAN.md). Historical audits in
+[history/](history/) describe bugs that may already be fixed.
+
+## Correctness
+
+- **Sliver geometry from CSG and curved cutters.** `subtract()` and cylinder
+  cutters can produce zero-area faces and repeated planes; the compiler now
+  reports these (`degenerate_face` warning, `duplicate_plane` error) instead of
+  writing them silently. Fix at the source in `brush_helpers`/`emitter`, not by
+  weakening the checks.
+- **Grid semantics vs the spec.** The design spec says coordinates are rounded
+  to the declared grid, but that collapsed thin brushes. Emit-time snapping is
+  currently noise-only; if quantization is wanted it belongs in helper
+  construction. Open design decision (see `PLAN.md`).
+
+## Reverse converter (VMF -> MapDSL)
+
+- 27 solids on the 91-fixture corpus are rejected by the self-validation guard
+  and fall back to `raw` (~75% helper coverage). Highest-value fix: canonical
+  R·S factorization for sheared boxes.
+- Per-face `uaxis`/`vaxis` are not carried through recognized helper forms, so
+  they are re-derived on emission.
+- Large real-map fixtures live in the ignored `tests/out/`; a clean clone cannot
+  reproduce those runs. Small committed fixtures are needed.
+
+## Language gaps
+
+See [LIMITATIONS.md](LIMITATIONS.md): texture justify/rotate, `group`/`hidden`
+blocks, multi-face displacements, prefab outputs, full asset validation,
+preview features, and the remaining error-recovery classes.
+
+## Tooling and tests
+
+- The pytest layer covers ~10% of `src/`; the round-trip and fuzz suites run in
+  subprocesses and are not counted. The 160+ legacy checks are wrapped, not yet
+  ported to individual pytest tests.
+- `ruff` runs correctness rules only; the default rule set still reports
+  hundreds of issues in the legacy code.
+- The 3 OS x 4 Python CI matrix has not been verified against a remote yet.
+
+## Docs
+
+- The material/model tables in the guide are curated by hand, not generated
+  from `asset_db.json`. Only the helper/CLI references have a drift test.
+- The design specification is long and partly historical; the guide is the
+  practical reference.

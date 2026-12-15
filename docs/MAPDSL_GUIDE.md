@@ -152,6 +152,27 @@ brushes exactly as before. `arch` rings are centred on z=0, so pass
 | `scale` | `scale(ref("wall"), 2.0)` | Scale uniformly |
 | `array` | `array(ref("wall"), count, dx, dy, dz)` | Repeat N times |
 
+### More Shape Helpers
+
+Registered helpers that do not fit the tables above. The material is the last
+positional argument unless noted.
+
+| Helper | Syntax | Effect |
+|--------|--------|--------|
+| `prism` | `prism([(p1) (p2) ...], height, "axis")` | Extrude a 2D profile (the generic extrusion core) |
+| `extrude` | `extrude([(x y) ...], "z", distance)` | Extrude 2D pairs along a direction |
+| `shear` | `shear(ref("b"), sxy, sxz, syx, syz, szx, szy)` | Shear a brush along all six plane pairs |
+| `chamfer` | `chamfer((min) (max), "top+north", amount[, mat][, angle=30])` | Cut one or more box edges |
+| `bevel` | `bevel((min) (max), "top", amount)` | Single-edge cut on a box |
+| `bevel_brush` | `bevel_brush(ref("b"), "top", amount)` | Same, on an existing brush |
+| `clip` | `clip(ref("b"), (point), (normal), "negative")` | Slice a brush along a plane |
+| `angled_wall` | `angled_wall((center), (dims), angle, "z")` | Rotated box |
+
+`prism` also accepts `angle=`, `shear=` and `origin=`. `chamfer` also accepts a
+brush reference plus an explicit cut plane:
+`chamfer(ref("wall"), (128 448 64), (0.707 0.707 0))`, where
+`keep = "negative" | "positive"` selects which side survives.
+
 ### Brush Attributes
 
 ```

@@ -1,7 +1,11 @@
-# MapDSL — Current Limitations (as of Phase 5 completion)
+# MapDSL — Current Limitations
 
 This document lists features that are NOT yet implemented. Use this as a
 reference when authoring maps — avoid relying on these features.
+
+**Last reviewed against the code:** 2026-12-16. The open items are indexed in
+[KNOWN_ISSUES.md](KNOWN_ISSUES.md); historical findings live in
+[history/](history/).
 
 ## NOT Implemented
 
@@ -59,7 +63,8 @@ operation — `A = (0 0 0)-(128 128 128)`, `B = (64 64 0)-(192 192 128)`.*
 - Helper-aliases (`stairs1.treads`, `carved_room.cut`, `hollow.inner`, etc.)
   parse syntactically but resolve to empty lists (multi-brush helpers don't
   tag their emitted sides yet)
-- CSG face ordering (§14.4) — N/A (no CSG)
+- CSG face ordering (§14.4) is not implemented: CSG output brushes carry no
+  face-role tags, so aliases like `carved.cut` cannot resolve on them
 - Error classes from §14.7 are not formally emitted
 
 ### Place-On (§15)

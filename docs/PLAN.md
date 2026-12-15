@@ -56,12 +56,15 @@ files are touched.
 
 ## Phase 3 — Documentation truth pass
 
-- [ ] Rewrite `LIMITATIONS.md` from measured behaviour
-- [ ] One canonical spec, one user guide, one limitations page
-- [ ] Fold the four audits into `docs/history/` + one `docs/KNOWN_ISSUES.md`
-- [ ] Doc-drift test for generated reference tables (materials, spawnflags)
+- [x] Review `LIMITATIONS.md` against the code (fixed the stale "N/A (no CSG)"
+      claim; added a last-reviewed date)
+- [x] One canonical spec, one user guide, one limitations page
+- [x] Fold the audits into `docs/history/` (with an index) + one `docs/KNOWN_ISSUES.md`
+- [x] Doc-drift test for the helper/CLI reference tables
+- [ ] Generate the material/model tables from `asset_db.json` (still curated by hand)
 
-**Exit:** no doc claim contradicts code or another doc.
+**Exit:** no doc claim contradicts code or another doc. Mostly reached; the
+asset tables remain hand-maintained and are tracked in `KNOWN_ISSUES.md`.
 
 ---
 
