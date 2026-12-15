@@ -120,12 +120,24 @@ original solid exactly.
 ## Tests
 
 ```bash
-python run.py test --quick   # compileall + regression checks + examples
+python run.py test --quick   # compileall + pytest + examples
 python run.py test          # adds the 91-fixture round-trip matrix and the fuzzer
 python tests/run_tests.py --filter cylinder
 ```
 
-CI runs the suite on Linux, Windows and macOS across Python 3.10-3.13.
+The pytest layer holds the unit tests plus a wrapper around the legacy
+regression script (`src/verify_fixes.py`, 160+ checks). Coverage is measured but
+still low while the script is ported:
+
+```bash
+pip install -e ".[dev]"
+python -m pytest -q
+python -m pytest -q --cov
+ruff check src tests
+```
+
+CI runs the suite on Linux, Windows and macOS across Python 3.10-3.13, plus a
+lint job.
 
 ## Documentation
 

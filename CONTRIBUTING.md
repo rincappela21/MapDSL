@@ -14,12 +14,16 @@ pip install -e ".[dev]"
 ## Before opening a PR
 
 ```bash
-python run.py test --quick   # fast gate: compileall, regression checks, examples
+python run.py test --quick   # fast gate: compileall, pytest, examples
 python run.py test          # full gate: adds the round-trip matrix and fuzzer
+python -m pytest -q         # just the pytest layer
+python -m pytest -q --cov   # with coverage
 ruff check src tests
 ```
 
 The full suite takes several minutes; the quick gate is under a minute.
+Without `pip install -e ".[dev]"`, install the tools with
+`pip install -r requirements-dev.txt`.
 
 ## Good bug reports
 

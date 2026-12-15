@@ -39,12 +39,18 @@ project from the README alone.
 
 ## Phase 2 — Testing & CI backbone
 
-- [ ] Adopt pytest; port/wrap the `verify_fixes` checks, split fast vs slow
-- [ ] Unit tests for parser/emitter/brush helpers; round-trip stays integration
-- [ ] `ruff` lint/format job; measure coverage
-- [ ] Make the 3 OS x 4 Python CI matrix actually green
+- [x] Adopt pytest; wrap the `verify_fixes` checks for now (porting them to
+      individual tests is incremental work), mark the wrapper `slow`
+- [x] Unit tests for lexer/parser/brush helpers/emitter; round-trip stays integration
+- [x] `ruff` configured with correctness rules only; coverage measured
+      (baseline 10% on the pytest layer - the round-trip suite runs in
+      subprocesses and is not counted)
+- [ ] Make the 3 OS x 4 Python CI matrix actually green (needs a remote run)
 
 **Exit:** fast suite < 60 s, CI green everywhere, no silent baseline drift.
+The pytest layer runs in ~15 s including the regression wrapper; expanding
+`ruff` rules and porting `verify_fixes` into real pytest tests continues as
+files are touched.
 
 ---
 
