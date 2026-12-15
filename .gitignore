@@ -23,3 +23,8 @@ maps/
 *.bsp
 *.prt
 *.vmx
+
+# Python build metadata
+*.egg-info/
+build/
+dist/
