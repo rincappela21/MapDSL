@@ -193,9 +193,12 @@ def _read_baseline() -> int | None:
 
 
 def _stage_compileall(py: Path) -> bool:
-    rc, out = _run([str(py), "-m", "compileall", "-q", "mapdsl", "tests", "research"], cwd=ROOT)
+    dirs = ["mapdsl", "tests"]
+    if (ROOT / "research").is_dir():  # local-only, untracked
+        dirs.append("research")
+    rc, out = _run([str(py), "-m", "compileall", "-q", *dirs], cwd=ROOT)
     ok = rc == 0
-    print(f"  compileall (mapdsl, tests, research) ....... {'PASS' if ok else 'FAIL'}")
+    print(f"  compileall ({', '.join(dirs)}) ....... {'PASS' if ok else 'FAIL'}")
     if not ok:
         print(out[-1500:])
     return ok

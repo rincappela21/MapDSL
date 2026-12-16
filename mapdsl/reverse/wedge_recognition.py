@@ -565,12 +565,11 @@ def recognize_wedge_rotated(solid) -> Optional[WedgeRec]:
         inv_pts.append(center + rv)
 
     # Build a fake solid with un-rotated sides for the standard recognizer
-    from mapdsl.frontend.ast_nodes import Side, Plane, Coord
+    from mapdsl.frontend.ast_nodes import Plane, Coord
 
     class _RotSide:
         """Lightweight side with p1/p2/p3 AND plane.p1/p2/p3 for all recognizers."""
         def __init__(self, p1, p2, p3, material="concrete/concretefloor023a"):
-            from mapdsl.frontend.ast_nodes import Plane, Coord
             self.p1 = p1
             self.p2 = p2
             self.p3 = p3

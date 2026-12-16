@@ -45,11 +45,24 @@ line-length = 100
 target-version = "py310"
 exclude = ["mapdsl/preview", "tests/out", "research"]
 
-# Start with correctness rules only (syntax errors, undefined names, broken
-# comparisons).  The default rule set reports ~500 issues in the legacy code;
-# expand this list as files are touched and cleaned, rather than mass-rewriting.
+# Correctness rules only. The default rule set reports hundreds of issues in
+# the legacy code; expand this list one rule family at a time as files are
+# cleaned, rather than mass-rewriting.
 [tool.ruff.lint]
-select = ["E9", "F63", "F7", "F82"]
+select = [
+    "E401",            # multiple imports on one line
+    "E711", "E712",    # comparisons to None / False
+    "E713", "E714",    # membership / identity test syntax
+    "E731",            # lambda assignment
+    "E741",            # ambiguous variable names (l, I, O)
+    "E9",
+    "F401",            # unused imports
+    "F402",            # import shadowed by loop variable
+    "F541",            # f-string without placeholders
+    "F63", "F7", "F82",
+    "F811",            # redefinition of unused name
+    "F841",            # unused local variable
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/unit", "tests/test_regressions.py"]

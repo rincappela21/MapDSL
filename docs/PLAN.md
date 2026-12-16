@@ -86,8 +86,8 @@ asset tables remain hand-maintained and are tracked in `KNOWN_ISSUES.md`.
       half-plane clipper and cap-plane profile recovery used by the prism/
       cylinder/wedge fits, plus cheap candidate self-checks (emitted volume,
       cap congruence)
-- [ ] Extract the remaining shared modules: VMF key-value writing and error
-      helpers
+- [ ] Extract the remaining shared modules: error helpers (the VMF
+      key-value writer now lives in `backend/vmf_writer.py`)
 - [ ] Unify overlapping helper implementations (cylinder -> prism, wedge,
       frustum, chamfer/clip) behind the intent-named wrappers
 - [ ] Refactor the worst functions (>120 lines) only as they are touched,
@@ -176,7 +176,10 @@ are internal consolidation, not layout.
 
 Return to these after the high-value work; none block other phases.
 
-- [ ] Extract the remaining shared modules: VMF key-value writer, error helpers
+- [x] Extract the shared VMF key-value writer (`backend/vmf_writer.py`):
+      escaping and `"key" "value"` lines, used by the emitter and the
+      displacement writer
+- [ ] Extract shared error helpers
 - [ ] Unify the remaining overlapping helper implementations behind the
       intent-named wrappers (full `cylinder -> prism` and `wedge`/`frustum`
       consolidation; needs a shared extrusion core that preserves face
@@ -184,9 +187,10 @@ Return to these after the high-value work; none block other phases.
 - [ ] Refactor the 59 functions that are still >= 120 lines (worst:
       `_try_cylinder_rotated`, `_try_elliptical_cylinder_cutter`,
       `recognize_rotated_box`)
-- [ ] Remove dead re-export imports flagged by `F401` in the converter
-- [ ] Expand the `ruff` rule set beyond correctness rules, one rule family at
-      a time
+- [x] Remove dead imports and unused variables flagged by `F401`/`F841`
+      (converter, emitter, parser, brush helpers, recognizers, tests)
+- [x] Expand the `ruff` rule set one rule family at a time: `F401`, `F402`,
+      `F541`, `F811`, `F841`, `E401`, `E711`-`E714`, `E731`, `E741` are on
 - [ ] Generate the guide's material/model tables from `asset_db.json`
 - [ ] Placement snapping: snap the object position/transform to the declared
       grid instead of quantizing geometry (author's intended semantics)

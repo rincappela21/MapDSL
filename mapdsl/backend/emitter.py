@@ -7,6 +7,7 @@ Auto-corrects plane winding so points are always clockwise from outside.
 from __future__ import annotations
 import math
 from mapdsl.frontend.ast_nodes import *
+from mapdsl.backend.vmf_writer import escape_value, kv_line
 from mapdsl.midend.brush_helpers import collapse_duplicate_planes
 
 # Hammer's justify buttons (spec §6.3).
@@ -132,21 +133,8 @@ class VMFEmitter:
 
     @staticmethod
     def _vmf_escape(s: str) -> str:
-        """Escape a string for inclusion in a VMF double-quoted KV value.
-
-        BUG-BE-010: previously user-supplied strings (targetname, classname,
-        material, comments, connection parameters) were emitted without any
-        escaping. A single `"` or `\\` in the value would break VMF parsing
-        — Hammer would fail to open the file or silently truncate the value.
-
-        VMF uses C-style escaping: `\\"` for a literal quote, `\\\\` for a
-        literal backslash.
-        """
-        if s is None:
-            return ""
-        if not isinstance(s, str):
-            s = str(s)
-        return s.replace("\\", "\\\\").replace("\"", "\\\"")
+        """Escape a string for inclusion in a VMF double-quoted KV value."""
+        return escape_value(s)
 
     def compute_normal(self, p: Plane) -> tuple:
         """Compute the outward normal of a plane defined by 3 points."""
@@ -156,9 +144,9 @@ class VMFEmitter:
         nx = v1[1] * v2[2] - v1[2] * v2[1]
         ny = v1[2] * v2[0] - v1[0] * v2[2]
         nz = v1[0] * v2[1] - v1[1] * v2[0]
-        l = math.sqrt(nx*nx + ny*ny + nz*nz)
-        if l > 0:
-            return (nx/l, ny/l, nz/l)
+        length = math.sqrt(nx*nx + ny*ny + nz*nz)
+        if length > 0:
+            return (nx/length, ny/length, nz/length)
         return (0, 0, 0)
 
     def compute_brush_center(self, sides: list[Side]) -> Coord:
@@ -263,8 +251,9 @@ class VMFEmitter:
                     a[0] * b[1] - a[1] * b[0])
 
         def norm(v):
-            l = math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2)
-            return (v[0] / l, v[1] / l, v[2] / l) if l > 1e-9 else (1.0, 0.0, 0.0)
+            length = math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2)
+            return ((v[0] / length, v[1] / length, v[2] / length)
+                    if length > 1e-9 else (1.0, 0.0, 0.0))
 
         u = norm(cross(n, up))
         v = norm(cross(n, u))
@@ -307,13 +296,13 @@ class VMFEmitter:
 
         if abs_n[2] >= abs_n[0] and abs_n[2] >= abs_n[1]:
             # Z face — U=X, V=Y
-            u_axis, v_axis, fixed = 0, 1, 2
+            u_axis, v_axis = 0, 1
         elif abs_n[0] >= abs_n[1]:
             # X face — U=Y, V=Z
-            u_axis, v_axis, fixed = 1, 2, 0
+            u_axis, v_axis = 1, 2
         else:
             # Y face — U=X, V=Z
-            u_axis, v_axis, fixed = 0, 2, 1
+            u_axis, v_axis = 0, 2
 
         u_vals = [p[u_axis] for p in pts]
         v_vals = [p[v_axis] for p in pts]
@@ -408,7 +397,7 @@ class VMFEmitter:
         lines = [f"{indent}side"]
         lines.append(f"{indent}{{")
         side_id = self.alloc_side_id()
-        lines.append(f'{indent}\t"id" "{side_id}"')
+        lines.append(kv_line("id", side_id, indent + "\t"))
 
         # Register this side in the side_registry if a brush_name is provided.
         # This enables face-ref resolution for `env_cubemap.sides` etc.
@@ -421,11 +410,13 @@ class VMFEmitter:
             p2 = self.snap_coord(side.plane.p2, grid) if grid else side.plane.p2
             p3 = self.snap_coord(side.plane.p3, grid) if grid else side.plane.p3
             snapped_plane = Plane(p1, p2, p3)
-            lines.append(f'{indent}\t"plane" "{self.format_plane(snapped_plane)}"')
+            lines.append(kv_line("plane", self.format_plane(snapped_plane), indent + "\t",
+                                 escape=False))
         else:
-            lines.append(f'{indent}\t"plane" "(0 0 0) (0 0 0) (0 0 0)"')
+            lines.append(kv_line("plane", "(0 0 0) (0 0 0) (0 0 0)", indent + "\t",
+                                 escape=False))
 
-        lines.append(f'{indent}\t"material" "{self._vmf_escape(side.material)}"')
+        lines.append(kv_line("material", side.material, indent + "\t"))
 
         normal = self.compute_normal(side.plane) if side.plane else (0, 0, 1)
         # If side has explicit uaxis/vaxis, use them. Otherwise use defaults
@@ -467,12 +458,12 @@ class VMFEmitter:
             uaxis = u_rot + (uaxis[3], uaxis[4])
             vaxis = v_rot + (vaxis[3], vaxis[4])
 
-        lines.append(f'{indent}\t"uaxis" "{self.format_axis(uaxis)}"')
-        lines.append(f'{indent}\t"vaxis" "{self.format_axis(vaxis)}"')
+        lines.append(kv_line("uaxis", self.format_axis(uaxis), indent + "\t", escape=False))
+        lines.append(kv_line("vaxis", self.format_axis(vaxis), indent + "\t", escape=False))
 
-        lines.append(f'{indent}\t"rotation" "{rotation_value:.6g}"')
-        lines.append(f'{indent}\t"lightmapscale" "{side.lightmapscale}"')
-        lines.append(f'{indent}\t"smoothing_groups" "{side.smoothing_groups}"')
+        lines.append(kv_line("rotation", f"{rotation_value:.6g}", indent + "\t", escape=False))
+        lines.append(kv_line("lightmapscale", side.lightmapscale, indent + "\t"))
+        lines.append(kv_line("smoothing_groups", side.smoothing_groups, indent + "\t"))
 
         # Phase 5 §4.11: if this side has a displacement attached, emit
         # the dispinfo sub-block.
@@ -494,7 +485,7 @@ class VMFEmitter:
     def emit_solid(self, brush: Brush, indent: str = "\t\t") -> str:
         lines = [f"{indent}solid"]
         lines.append(f"{indent}{{")
-        lines.append(f'{indent}\t"id" "{self.alloc_solid_id()}"')
+        lines.append(kv_line("id", self.alloc_solid_id(), indent + "\t"))
 
         # Resolve this brush's grid (per spec §13).
         # Per spec §13.2: brushes declare grid via `grid = structure`.
@@ -613,26 +604,24 @@ class VMFEmitter:
 
         lines = [f"{indent}entity"]
         lines.append(f"{indent}{{")
-        lines.append(f'{indent}\t"id" "{self.alloc_entity_id()}"')
-        # BUG-BE-010: escape user-supplied strings (classname, targetname,
-        # comments, KV values, connection parameters) to avoid breaking
-        # VMF parsing on `"` or `\\` in the value.
-        lines.append(f'{indent}\t"classname" "{self._vmf_escape(ent.classname)}"')
+        lines.append(kv_line("id", self.alloc_entity_id(), indent + "\t"))
+        # Escape user-supplied strings (classname, targetname, comments, KV
+        # values, connection parameters) so `"` or `\\` cannot break VMF.
+        lines.append(kv_line("classname", ent.classname, indent + "\t"))
 
         if ent.name:
-            lines.append(f'{indent}\t"targetname" "{self._vmf_escape(ent.name)}"')
+            lines.append(kv_line("targetname", ent.name, indent + "\t"))
 
         if ent.spawnflags:
-            lines.append(f'{indent}\t"spawnflags" "{ent.spawnflags}"')
+            lines.append(kv_line("spawnflags", ent.spawnflags, indent + "\t"))
 
         for kv in ent.keyvalues:
             # Phase 5 §14: resolve __faceref_list__ KVs to integer side_id list.
             if kv.value.startswith("__faceref_list__"):
                 resolved = self._resolve_faceref_list_kv(kv.value)
-                lines.append(f'{indent}\t"{kv.key}" "{resolved}"')
+                lines.append(kv_line(kv.key, resolved, indent + "\t", escape=False))
             else:
-                # BUG-BE-010: escape the value (handles quotes/backslashes).
-                lines.append(f'{indent}\t"{kv.key}" "{self._vmf_escape(kv.value)}"')
+                lines.append(kv_line(kv.key, kv.value, indent + "\t"))
 
         # Connections (entity I/O) — must be in a connections { } block
         # for Hammer to recognize them as outputs (not keyvalues)
@@ -709,7 +698,7 @@ class VMFEmitter:
         ref_strs = [s.strip() for s in refs_str.split(",") if s.strip()]
 
         # Import here to avoid circular imports.
-        from mapdsl.midend.face_ref import parse_face_ref, resolve_face_ref, compute_plane_normal
+        from mapdsl.midend.face_ref import parse_face_ref, resolve_face_ref
         from mapdsl.frontend.ast_nodes import Brush
 
         # Build a list of (name, Brush) tuples from side_registry so that
@@ -721,9 +710,6 @@ class VMFEmitter:
         for brush_name, sides in self.side_registry.items():
             brush_sides = [s for (_id, s) in sides]
             all_brushes.append(Brush(name=brush_name, sides=brush_sides))
-
-        # Also build a quick lookup by exact name for the common case.
-        by_name = {b.name: b for b in all_brushes if b.name}
 
         resolved_ids: list[int] = []
         for ref_str in ref_strs:
@@ -798,11 +784,10 @@ class VMFEmitter:
 
         # Import here to avoid circular imports.
         from mapdsl.midend.face_ref import (
-            parse_face_ref, resolve_face_ref,
+            resolve_face_ref,
             compute_uv_placement, compute_world_placement,
             compute_bary_placement, normal_to_angles,
         )
-        import math
 
         # Resolve the face_ref against the side_registry.
         sides = self.side_registry.get(stmt.face_ref.brush_name, [])
@@ -1067,7 +1052,8 @@ class VMFEmitter:
         Returns a list of CompileError warnings.
         """
         from mapdsl.frontend.ast_nodes import CompileError
-        import re, math
+        import re
+        import math
 
         warnings = []
         planes = re.findall(
@@ -1138,7 +1124,6 @@ class VMFEmitter:
 
         Returns a list of CompileError objects for problematic spawns.
         """
-        import math
         from mapdsl.frontend.ast_nodes import CompileError
 
         errors = []
@@ -1163,8 +1148,8 @@ class VMFEmitter:
                 errors.append(CompileError(
                     severity='warning',
                     class_name='spawn_no_origin',
-                    message=f'info_player_start has no origin keyvalue — '
-                             f'cannot validate position.',
+                    message='info_player_start has no origin keyvalue — '
+                             'cannot validate position.',
                     block_kind='entity',
                     block_name=ent.name or '',
                 ))
@@ -1194,7 +1179,6 @@ class VMFEmitter:
         INWARD (toward brush center). A point is inside if it's on the
         inward side of ALL planes.
         """
-        import math
         center = self.compute_brush_center(brush.sides)
         px, py, pz = point
 
@@ -1239,8 +1223,6 @@ class VMFEmitter:
 
         Returns (world_pos, normal).
         """
-        import math
-        import sys
 
         # Get the base brush to find the face's startposition.
         # The startposition is the bottom-left corner of the displacement grid.
@@ -1516,7 +1498,7 @@ class VMFEmitter:
         # Spec: modern VMF uses plural `cordons` block with multiple `cordon` children.
         lines = ["\tcordons"]
         lines.append("\t{")
-        lines.append(f'\t\t"active" "1"')
+        lines.append('\t\t"active" "1"')
         lines.append(f'\t\t"count" "{len(cordons)}"')
         for cordon in cordons:
             lines.append("\t\tcordon")

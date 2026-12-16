@@ -8,8 +8,7 @@ Usage:
 from __future__ import annotations
 import json
 import difflib
-from pathlib import Path
-from mapdsl.frontend.ast_nodes import MapFile, Brush, Entity
+from mapdsl.frontend.ast_nodes import MapFile
 from mapdsl.console_compat import enable_utf8_console
 
 

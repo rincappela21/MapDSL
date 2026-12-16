@@ -44,11 +44,20 @@ All notable changes to MapDSL. The format follows [Keep a Changelog](https://kee
 - README, LICENSE (MPL-2.0), CONTRIBUTING, a consolidated `docs/` tree and a cleanup plan.
 - Regression check for destructive grid snapping.
 - `arch(..., origin=...)`; `func`/`grid` attributes on multi-brush helpers.
+- Shared VMF KeyValues writer (`backend/vmf_writer.py`): value escaping and
+  `"key" "value"` line formatting, used by the VMF emitter and the
+  displacement (`dispinfo`) writer.
+- `ruff` rule set expanded one family at a time: unused imports and
+  variables (`F401`, `F841`), redefinitions (`F811`), shadowed imports
+  (`F402`), f-strings without placeholders (`F541`), plus `E401`, `E711`,
+  `E712`, `E713`, `E714`, `E731` and `E741`.
 
 ### Changed
 - Plane-key canonicalisation and 2D face projection now live once in
   `midend/map_utils.py` and are shared by scatter, face refs, displacements,
   brush dedupe and the duplicate-plane validator.
+- The VMF parser keeps `groupid` and `visgroupid` on `RichSolid` instead of
+  reading and dropping them.
 - Emit-time grid snapping no longer quantizes finished geometry: it only removes
   sub-thousandth float noise, so thin brushes can no longer collapse.
 - Static lights in the examples are unnamed (a `targetname` costs a VRAD lightmap style).

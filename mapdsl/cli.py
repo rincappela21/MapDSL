@@ -18,7 +18,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from mapdsl.console_compat import enable_utf8_console
-from mapdsl.frontend.lexer import lex
 from mapdsl.frontend.parser import parse
 from mapdsl.backend.emitter import emit_vmf
 from mapdsl.midend.brush_helpers import collapse_duplicate_planes

@@ -32,8 +32,7 @@ import math
 
 from mapdsl.backend.recog_reasons import enter
 from mapdsl.reverse.extrusion import (
-    cap_edges_congruent, clip_halfplanes_2d, profile_area,
-    profile_from_tilted_cap, profile_from_wall_planes, volumes_match,
+    clip_halfplanes_2d, profile_from_tilted_cap, profile_from_wall_planes,
 )
 
 _clip_halfplanes_2d = clip_halfplanes_2d
@@ -421,7 +420,6 @@ def _recognize_prism_sheared_simple(solid) -> Optional[PrismRec]:
     by X/Y), so we can recover the profile from the bottom cap vertices.
     """
     import math
-    import numpy as np
 
     deps = _get_deps()
     _side_normal_robust = deps['_side_normal_robust']

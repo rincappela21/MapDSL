@@ -280,7 +280,8 @@ def build_face_frame(sides, target, origin=None) -> Optional[FaceFrame]:
         i = ring.index(start)
         e_prev = _sub(ring[i - 1], start)
         e_next = _sub(ring[(i + 1) % 4], start)
-        horiz = lambda e: abs(e[0]) + abs(e[1])
+        def horiz(e):
+            return abs(e[0]) + abs(e[1])
         u_raw = e_next if horiz(e_next) >= horiz(e_prev) else e_prev
         u = _norm(u_raw)
         if u is None:

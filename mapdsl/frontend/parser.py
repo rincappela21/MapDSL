@@ -1183,7 +1183,6 @@ class Parser:
         """
         args = []
         kwargs = {}
-        from mapdsl.frontend.ast_nodes import Coord
         while self.peek().type != TokenType.RPAREN and self.peek().type != TokenType.EOF:
             t = self.peek()
 
@@ -2004,11 +2003,11 @@ class Parser:
                 side.smoothing_groups = int(float(self.parse_value()))
                 continue
 
-            # Unknown key=value — store as raw attribute
+            # Unknown key=value — consume it (not stored yet)
             if t.type == TokenType.IDENT:
-                key = self.advance().value
+                self.advance()
                 self.expect(TokenType.EQUALS)
-                val = self.parse_value()
+                self.parse_value()
                 continue
 
             self.error("expected key=value or '}' in side block", t)
@@ -2180,7 +2179,7 @@ class Parser:
             world(x y z)   — 3 floats in parens
             bary(c1 c2 c3) — 3 floats in parens (must sum to 1)
         """
-        from mapdsl.frontend.ast_nodes import FaceRef, PlaceOnStatement
+        from mapdsl.frontend.ast_nodes import PlaceOnStatement
         self.expect(TokenType.IDENT, 'place')
         self.expect(TokenType.IDENT, 'on')
 
@@ -3321,7 +3320,7 @@ class Parser:
                        | "triangle_tags", "{", { row_assign }, "}"
                        | paint_stmt
         """
-        from mapdsl.frontend.ast_nodes import Displacement, DisplacementPaint
+        from mapdsl.frontend.ast_nodes import Displacement
         self.expect(TokenType.IDENT, 'displacement')
         name = self.expect(TokenType.STRING).value
         self.expect(TokenType.LBRACE)
@@ -3564,7 +3563,6 @@ class Parser:
         """
         import os
         import re
-        from pathlib import Path
         self.expect(TokenType.IDENT, 'include')
         path = self.expect(TokenType.STRING).value
 
@@ -3852,7 +3850,6 @@ class Parser:
     def _parse_instance(self) -> 'Instance | None':
         """Parse `instance "prefab_name" at (x y z) { params { ... } }`."""
         from mapdsl.frontend.ast_nodes import Instance
-        import sys
         self.expect(TokenType.IDENT, 'instance')
         prefab_name = self.expect(TokenType.STRING).value
         self.expect(TokenType.IDENT, 'at')

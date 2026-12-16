@@ -26,39 +26,25 @@ import re
 import math
 from pathlib import Path
 from dataclasses import dataclass, field
-from typing import Optional, Union
-import bisect
+from typing import Optional
 import numpy as np
-from collections import Counter, defaultdict, deque
 
-from mapdsl.frontend.ast_nodes import Coord, Brush
-import mapdsl.midend.brush_helpers as brush_helpers
-from mapdsl.midend.brush_helpers import _halfspaces_to_brush
 from mapdsl.reverse.registry import RecognizerSpec
-from scipy.optimize import linprog
-from scipy.spatial import HalfspaceIntersection
 
 # Cylinder recognition (extracted to separate module)
 from mapdsl.reverse.cylinder_recognition import (
     CylinderRec, CylinderCutter, recognize_cylinder,
     recognize_cylinder_rotated,
     recognize_cylinder_sheared,
-    _try_cylinder_cutter, _cylinder_axis_candidates,
-    _cylinder_cluster_dedup, _cylinder_try_spacing,
-    _cylinder_remove_outliers, _cylinder_fit_subset,
-    _try_cylinder_with_center, _try_cylinder_multi_cluster,
-    _try_elliptical_cylinder_cutter,
-    CYL_MIN_SEGMENTS, CYL_MAX_SEGMENTS, CYL_ANGLE_TOL_DEG,
-    CYL_CHORD_TOL_FRAC, CYL_CHORD_TOL_ABS,
-    CYL_RADIUS_TOL_FRAC, CYL_RADIUS_TOL_ABS,
+    _try_cylinder_cutter, _try_elliptical_cylinder_cutter,
+    CYL_MIN_SEGMENTS,
 )
 # Chamfer/bevel/clip recognition (extracted to separate module)
 from mapdsl.reverse.chamfer_recognition import (
     BevelRec, ClipRec, ChamferRec,
     BevelCutter, ClipCutter,
-    recognize_bevel, recognize_clip, recognize_chamfer,
+    recognize_chamfer,
     _try_bevel_cutter, _try_clip_cutter,
-    _FACE_NAMES_BY_AXIS,
 )
 # Prism recognition (extracted to separate module)
 from mapdsl.reverse.prism_recognition import (
@@ -69,18 +55,17 @@ from mapdsl.reverse.prism_recognition import (
 # Angled-wall recognition (extracted to separate module)
 from mapdsl.reverse.angled_wall_recognition import (
     AngledWallRec, AngledWallCutter, recognize_angled_wall,
-    _try_angled_wall_cutter, _pair_opposite_faces,
-    _cluster_plane_d_values,
+    _try_angled_wall_cutter,
 )
 # Box recognition (extracted to separate module)
 from mapdsl.reverse.box_recognition import (
     BoxRec, BoxCutter, FrustumRec, recognize_box, recognize_frustum,
-    recognize_rotated_box, _boxes_face_touch,
+    recognize_rotated_box,
 )
 # Displacement recognition (extracted to separate module)
 from mapdsl.reverse.displacement_recognition import (
-    DispRec, DispSet, recognize_displacement,
-    _face_selector_for_normal, _extract_disp_rows,
+    recognize_displacement,
+    _face_selector_for_normal,
 )
 # Wedge recognition (extracted to separate module)
 from mapdsl.reverse.wedge_recognition import (
@@ -91,10 +76,7 @@ from mapdsl.reverse.wedge_recognition import (
 # Stairs and hollow recognition (extracted to separate module)
 from mapdsl.reverse.stairs_recognition import (
     StairsRec, HollowRec,
-    recognize_stairs, recognize_hollow,
     recognize_multi_brush_groups,
-    _box_dim, _boxes_are_adjacent, _connected_component,
-    GROUP_TOUCH_TOL,
 )
 
 
@@ -780,7 +762,6 @@ def _classify_gap_cutters(fragments: list, valid_gaps: list,
             boundary = _faces_adjacent_to_gap(non_axis, gmin, gmax)
             for f in boundary:
                 if hasattr(f, 'normal'):
-                    n = f.normal
                     # Check if this face matches the bevel's chamfer direction
                     # (same normal direction, within tolerance)
                     consumed_faces.add(id(f))
@@ -4774,6 +4755,8 @@ def _iter_rich_solids_in_block(block_kv: dict, classname: str,
             entity_classname=classname,
             entity_targetname=targetname,
             entity_origin=origin.copy() if origin is not None else np.zeros(3),
+            groupid=groupid,
+            visgroup_ids=visgroup_ids,
         ))
     return out
 
@@ -5093,7 +5076,7 @@ def convert_vmf_text_debug(vmf_text: str, phase: int = 6,
     """
     # Import parser + forward emitter (circular-import-safe).
     from mapdsl.frontend.parser import parse
-    from mapdsl.backend.emitter import emit_vmf, VMFEmitter
+    from mapdsl.backend.emitter import VMFEmitter
 
     # Step 1: VMF → MapDSL (existing reverse converter).
     # We bypass convert_vmf_text so we can hold onto the emitter and

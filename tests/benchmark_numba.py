@@ -156,7 +156,6 @@ def benchmark_cross_product(n_sides=10000):
     print(f"Cross Product Benchmark ({n_sides} calls)")
     print(f"{'='*60}")
     
-    centroid_np = np.array([128.0, 128.0, 128.0])
     centroid_raw = (128.0, 128.0, 128.0)
     
     # Generate test data
@@ -231,7 +230,7 @@ def benchmark_group_sides(n_solids=100, sides_per_solid=12):
 def benchmark_real_conversion():
     """Benchmark the full conversion on a TF2 map subset."""
     print(f"\n{'='*60}")
-    print(f"Real Conversion Benchmark (200-solid TF2 subset)")
+    print("Real Conversion Benchmark (200-solid TF2 subset)")
     print(f"{'='*60}")
     
     import mapdsl.reverse.converter as v
@@ -296,16 +295,16 @@ if __name__ == "__main__":
     print(f"\n{'='*60}")
     print("SUMMARY")
     print(f"{'='*60}")
-    print(f"Cross product (50k calls):")
+    print("Cross product (50k calls):")
     print(f"  numpy:       {t_np:.3f}s")
     print(f"  raw Python:  {t_raw:.3f}s ({t_np/t_raw:.1f}x faster)")
     if t_nb:
         print(f"  Numba:       {t_nb:.3f}s ({t_np/t_nb:.1f}x faster)")
     
-    print(f"\nRecommendation:")
+    print("\nRecommendation:")
     if t_nb and t_nb < t_raw:
         print(f"  Use Numba — {t_np/t_nb:.1f}x faster than numpy, {t_raw/t_nb:.1f}x faster than raw Python")
     elif t_raw < t_np:
         print(f"  Use raw Python — {t_np/t_raw:.1f}x faster than numpy, no compilation needed")
     else:
-        print(f"  numpy is fine — no speedup available")
+        print("  numpy is fine — no speedup available")

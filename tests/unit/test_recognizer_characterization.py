@@ -8,7 +8,6 @@ without waiting for the whole corpus.
 
 Known gaps are marked xfail (non-strict), so fixing one shows up as XPASS.
 """
-import pytest
 
 from mapdsl.backend.emitter import emit_vmf
 from mapdsl.frontend.parser import parse

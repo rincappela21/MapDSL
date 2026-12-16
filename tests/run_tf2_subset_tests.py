@@ -103,9 +103,7 @@ def analyze_vmf(vmf_path: str):
     file_size = len(vmf_text)
 
     # Parse full map
-    t0 = time.time()
     solids = vmf_mesh.parse_vmf(vmf_path)
-    parse_time = time.time() - t0
     root = vmf_mesh._parse_root(vmf_text)
     entities = root.get("entity", [])
     print(f"  Full map: {file_size:,} bytes ({file_size/1024/1024:.1f} MB)")
@@ -151,7 +149,7 @@ def analyze_vmf(vmf_path: str):
     recognized_count = total_recognized - raw_count
     coverage = 100 * recognized_count / total_recognized if total_recognized > 0 else 0
 
-    print(f"\n  Recognition breakdown:")
+    print("\n  Recognition breakdown:")
     for k in sorted(stats.keys()):
         print(f"    {k:20s}: {stats[k]:,}")
     print(f"\n  Coverage: {recognized_count:,}/{total_recognized:,} ({coverage:.1f}%)")
@@ -211,7 +209,7 @@ def main():
         for k, val in r['stats'].items():
             all_stats[k] = all_stats.get(k, 0) + val
 
-    print(f"\nHelper usage across all subsets:")
+    print("\nHelper usage across all subsets:")
     for k in sorted(all_stats.keys()):
         print(f"  {k:20s}: {all_stats[k]:,}")
 

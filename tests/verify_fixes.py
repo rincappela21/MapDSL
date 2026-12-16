@@ -195,7 +195,7 @@ test("cordon with mins= and active=false parses", len(ast.errors) == 0,
      f"errors={[e.message for e in ast.errors]}")
 if ast.cordons:
     c = ast.cordons[0]
-    test("active=False preserved", c.active == False, f"active={c.active}")
+    test("active=False preserved", not c.active, f"active={c.active}")
     test("mins correct", c.mins.x == -100 and c.mins.y == -100 and c.mins.z == -100,
          f"mins={c.mins}")
 
@@ -407,7 +407,6 @@ except _fgdmod.FGDParseError:
     test("missing FGD raises FGDParseError", True)
 
 print("\n=== Phase 4.3: texture system (align / scale / lock) ===")
-import math as _math
 
 from mapdsl.midend.brush_helpers import rotate_brush as _rotate, translate_brush as _translate, \
     mirror_brush as _mirror, scale_brush as _scale

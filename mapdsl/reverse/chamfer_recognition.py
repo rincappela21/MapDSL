@@ -547,7 +547,6 @@ def recognize_chamfer(solid) -> Optional[ChamferRec]:
 
     mn = [None, None, None]
     mx = [None, None, None]
-    missing_axis = None  # track which axis face was removed by clip
     for i in range(3):
         pos = [d for (s, d) in axis_face_d[i] if s > 0]
         neg = [d for (s, d) in axis_face_d[i] if s < 0]
@@ -559,13 +558,11 @@ def recognize_chamfer(solid) -> Optional[ChamferRec]:
             coords_i = [float(p[i]) for p in chamfer_face.points]
             if coords_i:
                 mn[i] = min(coords_i)
-            missing_axis = i
         elif neg:
             mn[i] = -max(neg)
             coords_i = [float(p[i]) for p in chamfer_face.points]
             if coords_i:
                 mx[i] = max(coords_i)
-            missing_axis = i
         else:
             # Both +axis and -axis faces missing (corner clip).
             coords_i = [float(p[i]) for p in chamfer_face.points]
@@ -768,17 +765,6 @@ def _try_bevel_cutter(faces: list, gap_min: tuple, gap_max: tuple,
     cutter_min = list(gap_min)
     cutter_max = list(gap_max)
 
-    # Get the chamfer face's AABB to find the cutter's full bounds
-    if face.points:
-        face_xs = [float(p[0]) for p in face.points]
-        face_ys = [float(p[1]) for p in face.points]
-        face_zs = [float(p[2]) for p in face.points]
-        face_min = [min(face_xs), min(face_ys), min(face_zs)]
-        face_max = [max(face_xs), max(face_ys), max(face_zs)]
-    else:
-        face_min = list(gap_min)
-        face_max = list(gap_max)
-
     # Axis i: chamfered — recover the cutter's actual boundary from the
     # chamfer face's vertices, NOT by extending to the parent boundary.
     # The chamfer face has 4 vertices: 2 at the cutter's full boundary
@@ -934,8 +920,6 @@ def _try_clip_cutter(faces: list, gap_min: tuple, gap_max: tuple):
         return None
     face = unique_boundary[0]
     normal = face.normal
-    abs_n = [abs(c) for c in normal]
-    non_zero = [(i, c) for i, c in enumerate(abs_n) if c > 0.1]
     # Note: 45° faces ARE accepted here. The bevel recognizer (_try_bevel_cutter)
     # is tried first and has a sanity check that rejects 45° faces with too-large
     # amounts (which are actually clip planes, not real chamfers).

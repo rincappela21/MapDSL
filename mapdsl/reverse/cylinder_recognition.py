@@ -710,7 +710,6 @@ def recognize_cylinder_sheared(solid) -> Optional[CylinderRec]:
     # Actually, for a sheared circle: A=1/(r²), C=(1+sxy²)/(r²), so
     # r² = 1/A (after normalization where A is the coefficient of x²).
     # But we have the RAW coefficients. Let's normalize by dividing by A.
-    norm_A = 1.0  # after dividing by A
     norm_B_val = raw_B / raw_A  # = B/A
     norm_C_val = raw_C / raw_A  # = C/A
     norm_D = raw_D / raw_A
@@ -817,7 +816,7 @@ def _try_rotated_elliptical_cylinder(solid, best_axis, e1, e2, math, np):
     # per triangle in the cap triangulation). We need to dedup these to a
     # single cap face per side, otherwise recognize_cylinder's "exactly 2
     # axis-aligned sides" check will fail.
-    from mapdsl.frontend.ast_nodes import Side as AstSide, Plane, Coord
+    from mapdsl.frontend.ast_nodes import Plane, Coord
 
     class _InvSide:
         """Lightweight side with p1/p2/p3 AND plane.p1/p2/p3 for all recognizers."""
@@ -1108,9 +1107,6 @@ def recognize_cylinder_rotated(solid) -> Optional[CylinderRec]:
     # Try to find a regular N-gon subset using outlier removal.
     # The face_data may include non-cylinder faces (parent box walls), so
     # we need to try different subsets and validate with LS fit.
-    # Convert face_data to (normal, plane_d) items for _cylinder_remove_outliers
-    boundary_items = [(fd[2], fd[1]) for fd in face_data]  # (normal, d)
-
     # Use perp_axes = [0, 1] since we're working in the 2D (e1, e2) basis.
     # But _cylinder_remove_outliers expects perp_axes to index into the normal
     # tuple. We need to project the normals onto e1/e2 first, then pass
@@ -1504,8 +1500,6 @@ def _try_cylinder_multi_cluster(axis_faces, axis_idx, perp_axes, axis_name,
     for cn in by_direction:
         by_direction[cn].sort(key=lambda x: -x[0])
 
-    max_entries = max(len(entries) for entries in by_direction.values())
-
     first_cn = sorted(by_direction.keys())[0]
     first_entries = by_direction[first_cn]
     possible_pairings = []
@@ -1823,7 +1817,6 @@ def _try_cylinder_cutter(non_axis_faces, gap_min, gap_max,
             cx = best_result['cx']
             cy = best_result['cy']
             s_chord = best_result['r_chord']
-            N = best_result['N']
             R = best_result['R']
             r_tol = max(CYL_CHORD_TOL_ABS, CYL_CHORD_TOL_FRAC * s_chord)
             spatial_tol = max(R * 2.0, 32.0)
@@ -2307,7 +2300,6 @@ def _try_elliptical_cylinder_cutter(non_axis_faces, gap_min, gap_max,
         return []
     # Pick the axis with the most votes (most faces have ~0 in that component)
     cap_axis_idx = axis_votes.most_common(1)[0][0]
-    axis_name = 'xyz'[cap_axis_idx]
 
     # For CSG cutters, the cutter AABB from face vertices includes parent box
     # wall vertices, so it returns the parent AABB. Instead, compute the cap
@@ -2332,10 +2324,6 @@ def _try_elliptical_cylinder_cutter(non_axis_faces, gap_min, gap_max,
     height = z_hi - z_lo
     if height < 1.0:
         return []
-
-    # Use parent box for the gap bounds too (the cylinder is inside the parent)
-    cutter_min = tuple(float(parent_min[i]) if parent_min is not None else 0.0 for i in range(3))
-    cutter_max = tuple(float(parent_max[i]) if parent_max is not None else 0.0 for i in range(3))
 
     # Compute ring vertices from the intersection of adjacent chord planes.
     # CSG fragment faces don't include actual ring vertices (all fragment face

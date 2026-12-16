@@ -24,7 +24,6 @@ Candidates are gated on cap-polygon congruence and on the *emitted* volume
 """
 from __future__ import annotations
 
-import math
 from types import SimpleNamespace
 
 import numpy as np
@@ -32,8 +31,7 @@ import numpy as np
 from mapdsl.midend.brush_helpers import (_apply_shear_to_sides,
                                             _apply_translation_to_sides,
                                             prism as _forward_prism)
-from mapdsl.reverse.extrusion import (cap_edges_congruent, profile_area,
-                                      profile_from_tilted_cap, volumes_match)
+from mapdsl.reverse.extrusion import (cap_edges_congruent, profile_from_tilted_cap, volumes_match)
 from mapdsl.reverse.roundtrip_check import _solid_volume
 
 
@@ -179,7 +177,6 @@ def fit_sheared_prism(solid, faces, cap_candidates, axis_of_normal,
         det = float(np.linalg.det(S))
         if det < 0.1:
             continue
-        S_inv = np.linalg.inv(S)
         shear = (round(float(A[0, 1]), 5), round(float(A[0, 2]), 5),
                  round(float(A[1, 0]), 5), round(float(A[1, 2]), 5),
                  round(float(A[2, 0]), 5), round(float(A[2, 1]), 5))

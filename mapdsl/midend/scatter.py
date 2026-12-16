@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from mapdsl.frontend.ast_nodes import (
-    Brush, Coord, Entity, KeyValue, MapFile, Plane, Scatter,
+    Brush, Entity, KeyValue, MapFile, Plane, Scatter,
     ScatterExclude, ScatterItem, Side,
 )
 
@@ -258,7 +258,6 @@ def is_excluded(point: tuple[float, float, float],
             # Check if the point is inside the named brush's AABB.
             if brushes is None:
                 continue
-            from mapdsl.frontend.ast_nodes import Brush
             for brush in brushes:
                 if brush.name != ex.volume_name:
                     continue

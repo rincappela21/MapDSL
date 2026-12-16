@@ -1829,9 +1829,7 @@ def _split_brush_by_plane(brush: Brush, nx: float, ny: float, nz: float,
     (or its reverse) to get each piece, then converts back to a brush
     via HalfspaceIntersection + ConvexHull.
     """
-    import math
     import numpy as np
-    from scipy.spatial import HalfspaceIntersection, ConvexHull
 
     # Get the brush's half-spaces (inward normals: n·x + d <= 0 = inside).
     halfspaces, centroid = _brush_to_halfspaces(brush)
@@ -2667,7 +2665,7 @@ def _slice_brush(brush: Brush, nx: float, ny: float, nz: float, d: float,
     elif keep == "positive":
         clip_hs = np.array([[-nx, -ny, -nz, -d]])
     else:
-        raise ValueError(f"keep must be 'positive' or 'negative'")
+        raise ValueError("keep must be 'positive' or 'negative'")
 
     all_halfspaces = np.vstack([halfspaces, clip_hs])
     centroid_arr = np.array(centroid)
@@ -2876,51 +2874,18 @@ def _bevel_impl(min_coord, max_coord, edge: str, amount: float = 16.0,
     f1 = FACE_MAP[parts[0]]
     f2 = FACE_MAP[parts[1]]
     if f1[0] == f2[0]:
-        raise ValueError(f"edge must be on two different axes")
+        raise ValueError("edge must be on two different axes")
 
     edge_axis = {'x', 'y', 'z'} - {f1[0], f2[0]}
     edge_axis = edge_axis.pop()
 
     s1, s2 = f1[1], f2[1]
-    signs = {f1[0]: s1, f2[0]: s2}
 
-    def corner_at(x_sign, y_sign, z_sign):
-        return (x2 if x_sign > 0 else x1, y2 if y_sign > 0 else y1, z2 if z_sign > 0 else z1)
-
-    signs[edge_axis] = -1
-    c1 = corner_at(signs.get('x', 0), signs.get('y', 0), signs.get('z', 0))
-    signs[edge_axis] = 1
-    c2 = corner_at(signs.get('x', 0), signs.get('y', 0), signs.get('z', 0))
-
-    def shift_corner(c):
-        cx, cy, cz = c
-        for f, s in [(f1, s1), (f2, s2)]:
-            if f[0] == 'x': cx -= s * amount
-            elif f[0] == 'y': cy -= s * amount
-            elif f[0] == 'z': cz -= s * amount
-        return (cx, cy, cz)
-
-    c1_shifted = shift_corner(c1)
-    c2_shifted = shift_corner(c2)
-
-    # The edge axis goes from c1 to c2 (or c1_shifted to c2_shifted).
     # The two face axes are f1[0] and f2[0].
     # For each of the 7 faces, we need 3-4 vertices in CCW order (viewed from outside).
 
-    # Determine the range along the edge axis
-    ea_idx = {'x': 0, 'y': 1, 'z': 2}[edge_axis]
-    ea_min = min(c1[ea_idx], c2[ea_idx])
-    ea_max = max(c1[ea_idx], c2[ea_idx])
-    # And the shifted versions
-    ea_min_s = min(c1_shifted[ea_idx], c2_shifted[ea_idx])
-    ea_max_s = max(c1_shifted[ea_idx], c2_shifted[ea_idx])
-
-    # For each axis, determine the "other" (non-edge) bounds
     # f1 axis: the face that's being trimmed (e.g. top = z=max)
     # f2 axis: the other face being trimmed (e.g. north = y=max)
-    f1_idx = {'x': 0, 'y': 1, 'z': 2}[f1[0]]
-    f2_idx = {'x': 0, 'y': 1, 'z': 2}[f2[0]]
-
     # f1 face value (original): s1>0 → max, s1<0 → min
     f1_val = x2 if f1[0] == 'x' and s1 > 0 else (x1 if f1[0] == 'x' else
              (y2 if f1[0] == 'y' and s1 > 0 else (y1 if f1[0] == 'y' else
@@ -2989,10 +2954,7 @@ def _bevel_impl(min_coord, max_coord, edge: str, amount: float = 16.0,
         p4 = [0,0,0]; p4[fa] = fixed_val; p4[v1a] = var1_lo; p4[v2a] = var2_hi
         add_quad(tuple(p1), tuple(p2), tuple(p3), tuple(p4), mat)
 
-    # The 3 axes
-    all_axes = ['x', 'y', 'z']
     # Face 1: f1 face (modified — uses shifted values near the edge)
-    f1_opp = f1_opp_val
     add_face(f1[0], f1_val, edge_axis, ea_lo, ea_hi, f2[0], f2_opp_val, f2_shifted_val)
     # Face 2: f2 face (modified — uses shifted values near the edge)
     f1_opp2 = x1 if f1[0] == 'x' and s1 > 0 else (x2 if f1[0] == 'x' else
@@ -3103,7 +3065,7 @@ def _bevel_brush_impl(brush: Brush, edge: str, amount: float = 16.0,
     f1 = FACE_MAP[parts[0]]
     f2 = FACE_MAP[parts[1]]
     if f1[0] == f2[0]:
-        raise ValueError(f"edge must be on two different axes")
+        raise ValueError("edge must be on two different axes")
 
     # Compute the brush's AABB from its sides
     xs, ys, zs = [], [], []
@@ -3289,7 +3251,7 @@ def _bevel_brush_impl_angle(brush: Brush, edge: str, amount: float = 16.0,
     f1 = FACE_MAP[parts[0]]
     f2 = FACE_MAP[parts[1]]
     if f1[0] == f2[0]:
-        raise ValueError(f"edge must be on two different axes")
+        raise ValueError("edge must be on two different axes")
 
     # Compute the brush's AABB
     xs, ys, zs = [], [], []

@@ -18,7 +18,7 @@ Movement constraints (Source engine player specs):
 Player bounding box: 32×32 HU, standing height 72 HU, crouch height 54 HU.
 """
 import math
-from mapdsl.frontend.ast_nodes import Coord, Brush, Side, Plane
+from mapdsl.frontend.ast_nodes import Brush
 
 
 # Source engine player movement constants (in Hammer Units)
@@ -57,7 +57,6 @@ def _point_in_brush(px: float, py: float, pz: float, brush: Brush) -> bool:
     A point is inside if it's on the inner side of all the brush's face planes.
     The inner side is the side opposite to the geometric normal.
     """
-    cx = (brush.bounds[0] + brush.bounds[3]) / 2 if hasattr(brush, 'bounds') else 0
     # Use the brush center to determine "inside" direction for each face.
     # Compute center from sides.
     bx_min, by_min, bz_min, bx_max, by_max, bz_max = _brush_bounds(brush)
@@ -664,7 +663,6 @@ def validate_reachability(m, emitter) -> list:
             bx_min, by_min, bz_min, bx_max, by_max, bz_max = _brush_bounds(b)
             skybox_min = [min(skybox_min[0], bx_min), min(skybox_min[1], by_min), min(skybox_min[2], bz_min)]
             skybox_max = [max(skybox_max[0], bx_max), max(skybox_max[1], by_max), max(skybox_max[2], bz_max)]
-    skybox_bounds = (tuple(skybox_min), tuple(skybox_max))
 
     # BFS from each spawn — merge reachable cells
     # Convert teleport target positions to grid cells

@@ -119,7 +119,7 @@ def analyze_vmf(vmf_path: str):
     recognized_count = total_recognized - raw_count
     coverage = 100 * recognized_count / total_recognized if total_recognized > 0 else 0
 
-    print(f"\n  Recognition breakdown:")
+    print("\n  Recognition breakdown:")
     for k in sorted(stats.keys()):
         print(f"    {k:20s}: {stats[k]}")
     print(f"\n  Coverage: {recognized_count}/{total_recognized} ({coverage:.1f}%)")
@@ -181,10 +181,10 @@ def main():
     # Helper usage across all maps
     all_stats = {}
     for r in all_results:
-        for k, v in r['stats'].items():
-            all_stats[k] = all_stats.get(k, 0) + v
+        for k, val in r['stats'].items():
+            all_stats[k] = all_stats.get(k, 0) + val
 
-    print(f"\nHelper usage across all maps:")
+    print("\nHelper usage across all maps:")
     for k in sorted(all_stats.keys()):
         print(f"  {k:20s}: {all_stats[k]}")
 

@@ -76,13 +76,13 @@ def main() -> int:
           f"of {len(doc.world_solids)}")
     print(f"reasons: {dict(reasons)}")
     print(f"size buckets: {dict(sizes)}")
-    print(f"\nfaces/axis-aligned (faces, n_axis) -> count:")
+    print("\nfaces/axis-aligned (faces, n_axis) -> count:")
     for (nfaces, naxis), n in groups.most_common(args.top):
         print(f"  ({nfaces:3d} faces, {naxis:3d} axis)  {n}")
-    print(f"\ntop materials:")
+    print("\ntop materials:")
     for mat, n in mats.most_common(args.top):
         print(f"  {n:5d}  {mat}")
-    print(f"\nexamples:")
+    print("\nexamples:")
     for name, nf, na, dims, vol, mat in examples:
         print(f"  {name}: {nf} faces ({na} axis) dims={dims} vol={vol} {mat}")
     return 0

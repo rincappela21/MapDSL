@@ -464,7 +464,7 @@ def main():
     if aabbs_match(a_raw, b_raw, eps):
         print(f"\n[PASS] Solid AABBs match ({len(a_aabbs)} solids, eps={eps} HU)")
     else:
-        print(f"\n[FAIL] Solid AABBs differ")
+        print("\n[FAIL] Solid AABBs differ")
         failures.append("solids")
         # Show first few differences
         a_set = set(a_aabbs)
@@ -482,7 +482,7 @@ def main():
     if a_e == b_e:
         print(f"[PASS] Entity count + classnames + origins match ({len(a_e)})")
     else:
-        print(f"[FAIL] Entities differ")
+        print("[FAIL] Entities differ")
         failures.append("entities")
         a_es = set(a_e)
         b_es = set(b_e)

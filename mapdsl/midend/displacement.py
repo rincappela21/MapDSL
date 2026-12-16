@@ -27,6 +27,7 @@ from __future__ import annotations
 import math
 from typing import Optional
 
+from mapdsl.backend.vmf_writer import kv_line
 from mapdsl.frontend.ast_nodes import (
     Brush, Displacement, Side,
 )
@@ -323,7 +324,7 @@ def generate_dispinfo(disp: Displacement, side: Side, brush=None) -> str:
     # Build the dispinfo block.
     lines = ["\t\t\tdispinfo"]
     lines.append("\t\t\t{")
-    lines.append(f'\t\t\t\t"power" "{disp.power}"')
+    lines.append(kv_line("power", disp.power, "\t\t\t\t"))
     # startposition must be in world (x, y, z) order — NOT (a, b, fixed).
     # The previous code emitted (min_a, min_b, fixed_value) which is wrong
     # for any face not on the +Z axis.
@@ -342,28 +343,28 @@ def generate_dispinfo(disp: Displacement, side: Side, brush=None) -> str:
         sp[fixed_axis] = sum(c[fixed_axis] for c in corners) / 4
     # `+ 0.0` turns a -0.0 into 0.0: Hammer writes "0", and "-0" in a
     # startposition is confusing to read even though it parses.
-    lines.append(f'\t\t\t\t"startposition" "[{sp[0] + 0.0:.6g} {sp[1] + 0.0:.6g} '
-                 f'{sp[2] + 0.0:.6g} 1]"')
-    lines.append(f'\t\t\t\t"elevation" "{disp.elevation:.6g}"')
-    lines.append(f'\t\t\t\t"subdiv" "{"1" if disp.subdiv else "0"}"')
+    lines.append(kv_line("startposition", f"[{sp[0] + 0.0:.6g} {sp[1] + 0.0:.6g} "
+                         f"{sp[2] + 0.0:.6g} 1]", "\t\t\t\t", escape=False))
+    lines.append(kv_line("elevation", f"{disp.elevation:.6g}", "\t\t\t\t", escape=False))
+    lines.append(kv_line("subdiv", "1" if disp.subdiv else "0", "\t\t\t\t"))
     # `flags` (2 = no physics, 4 = no hull, 8 = no ray) is accepted by the
     # parser; Hammer omits it when it is 0, so we do the same.
     if disp.flags:
-        lines.append(f'\t\t\t\t"flags" "{disp.flags}"')
-    lines.append(f'\t\t\t\t"numnormals" "{grid_n * grid_n}"')
+        lines.append(kv_line("flags", disp.flags, "\t\t\t\t"))
+    lines.append(kv_line("numnormals", grid_n * grid_n, "\t\t\t\t"))
 
     # normals block
     lines.append("\t\t\t\tnormals")
     lines.append("\t\t\t\t{")
     if disp.normals_rows:
         for i, row_str in enumerate(disp.normals_rows):
-            lines.append(f'\t\t\t\t\t"row{i}" "{row_str}"')
+            lines.append(kv_line(f"row{i}", row_str, "\t\t\t\t\t", escape=False))
     else:
         for i in range(grid_n):
             row_parts = []
             for j in range(grid_n):
                 row_parts.extend([f"{normal_vec[0]:.6g}", f"{normal_vec[1]:.6g}", f"{normal_vec[2]:.6g}"])
-            lines.append(f'\t\t\t\t\t"row{i}" "{" ".join(row_parts)}"')
+            lines.append(kv_line(f"row{i}", " ".join(row_parts), "\t\t\t\t\t", escape=False))
     lines.append("\t\t\t\t}")
 
     # distances block
@@ -371,11 +372,11 @@ def generate_dispinfo(disp: Displacement, side: Side, brush=None) -> str:
     lines.append("\t\t\t\t{")
     if disp.distances_rows:
         for i, row_str in enumerate(disp.distances_rows):
-            lines.append(f'\t\t\t\t\t"row{i}" "{row_str}"')
+            lines.append(kv_line(f"row{i}", row_str, "\t\t\t\t\t", escape=False))
     else:
         for i in range(grid_n):
             row_str = " ".join(f"{distances_grid[i][j]:.6g}" for j in range(grid_n))
-            lines.append(f'\t\t\t\t\t"row{i}" "{row_str}"')
+            lines.append(kv_line(f"row{i}", row_str, "\t\t\t\t\t", escape=False))
     lines.append("\t\t\t\t}")
 
     # offsets block. Default is all zeros: Hammer writes zeros even when the
@@ -386,11 +387,11 @@ def generate_dispinfo(disp: Displacement, side: Side, brush=None) -> str:
     lines.append("\t\t\t\t{")
     if disp.offsets_rows:
         for i, row_str in enumerate(disp.offsets_rows):
-            lines.append(f'\t\t\t\t\t"row{i}" "{row_str}"')
+            lines.append(kv_line(f"row{i}", row_str, "\t\t\t\t\t", escape=False))
     else:
         for i in range(grid_n):
             row_str = " ".join("0" for _ in range(grid_n * 3))
-            lines.append(f'\t\t\t\t\t"row{i}" "{row_str}"')
+            lines.append(kv_line(f"row{i}", row_str, "\t\t\t\t\t", escape=False))
     lines.append("\t\t\t\t}")
 
     # offset_normals block — user-supplied first, else the normals grid
@@ -399,16 +400,16 @@ def generate_dispinfo(disp: Displacement, side: Side, brush=None) -> str:
     lines.append("\t\t\t\t{")
     if disp.offset_normals_rows:
         for i, row_str in enumerate(disp.offset_normals_rows):
-            lines.append(f'\t\t\t\t\t"row{i}" "{row_str}"')
+            lines.append(kv_line(f"row{i}", row_str, "\t\t\t\t\t", escape=False))
     elif disp.normals_rows:
         for i, row_str in enumerate(disp.normals_rows):
-            lines.append(f'\t\t\t\t\t"row{i}" "{row_str}"')
+            lines.append(kv_line(f"row{i}", row_str, "\t\t\t\t\t", escape=False))
     else:
         for i in range(grid_n):
             row_parts = []
             for j in range(grid_n):
                 row_parts.extend([f"{normal_vec[0]:.6g}", f"{normal_vec[1]:.6g}", f"{normal_vec[2]:.6g}"])
-            lines.append(f'\t\t\t\t\t"row{i}" "{" ".join(row_parts)}"')
+            lines.append(kv_line(f"row{i}", " ".join(row_parts), "\t\t\t\t\t", escape=False))
     lines.append("\t\t\t\t}")
 
     # alphas block
@@ -416,11 +417,11 @@ def generate_dispinfo(disp: Displacement, side: Side, brush=None) -> str:
     lines.append("\t\t\t\t{")
     if disp.alphas_rows:
         for i, row_str in enumerate(disp.alphas_rows):
-            lines.append(f'\t\t\t\t\t"row{i}" "{row_str}"')
+            lines.append(kv_line(f"row{i}", row_str, "\t\t\t\t\t", escape=False))
     else:
         for i in range(grid_n):
             row_str = " ".join(f"{alphas_grid[i][j]}" for j in range(grid_n))
-            lines.append(f'\t\t\t\t\t"row{i}" "{row_str}"')
+            lines.append(kv_line(f"row{i}", row_str, "\t\t\t\t\t", escape=False))
     lines.append("\t\t\t\t}")
 
     # triangle_tags block (all 9s = flat & walkable)
@@ -428,7 +429,7 @@ def generate_dispinfo(disp: Displacement, side: Side, brush=None) -> str:
     lines.append("\t\t\t\t{")
     if disp.triangle_tags_rows:
         for i, row_str in enumerate(disp.triangle_tags_rows):
-            lines.append(f'\t\t\t\t\t"row{i}" "{row_str}"')
+            lines.append(kv_line(f"row{i}", row_str, "\t\t\t\t\t", escape=False))
     else:
         # BUG-ME-013: Source displacement triangle_tags has (grid_n - 1)
         # ROWS of triangles (each row has 2 * (grid_n - 1) tag entries).
@@ -437,7 +438,7 @@ def generate_dispinfo(disp: Displacement, side: Side, brush=None) -> str:
         # Verified against the Source SDK displacement spec.
         for i in range(grid_n - 1):
             row_str = " ".join("9" for _ in range(2 * (grid_n - 1)))
-            lines.append(f'\t\t\t\t\t"row{i}" "{row_str}"')
+            lines.append(kv_line(f"row{i}", row_str, "\t\t\t\t\t", escape=False))
     lines.append("\t\t\t\t}")
 
     # allowed_verts block. Source stores a count followed by up to ten
@@ -449,7 +450,7 @@ def generate_dispinfo(disp: Displacement, side: Side, brush=None) -> str:
         for entry in disp.allowed_verts_rows:
             lines.append(f'\t\t\t\t\t"{entry}"')
     else:
-        lines.append('\t\t\t\t\t"allowed_count" "0"')
+        lines.append(kv_line("allowed_count", "0", "\t\t\t\t\t"))
     lines.append("\t\t\t\t}")
 
     lines.append("\t\t\t}")
