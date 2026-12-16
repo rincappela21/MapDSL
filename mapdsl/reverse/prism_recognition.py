@@ -410,7 +410,7 @@ def recognize_prism(solid) -> Optional[PrismRec]:
 # Sheared prism recognizer (Z-shift shear via cap normal)
 # ============================================================================
 
-def recognize_prism_sheared(solid) -> Optional[PrismRec]:
+def _recognize_prism_sheared_simple(solid) -> Optional[PrismRec]:
     """Recognize a sheared prism.
 
     For Z-shift shear (szx, szy with axis=z): the caps tilt, and the
@@ -612,6 +612,44 @@ def recognize_prism_sheared(solid) -> Optional[PrismRec]:
         shear=tuple(shear_world),
         origin=float(origin) if abs(origin) > 0.001 else None,
     )
+
+def recognize_prism_sheared(solid) -> Optional[PrismRec]:
+    """Recognize a sheared prism: cheap axis-shift fit first, then a full fit.
+
+    The simple route covers the common case (tilted caps, no axis->in-plane
+    shear) and is exact there.  The general fit in ``reverse/sheared_fit.py``
+    solves all six shear components and is the fallback for wedges and other
+    oblique prisms.
+    """
+    rec = _recognize_prism_sheared_simple(solid)
+    if rec is not None:
+        return rec
+
+    deps = _get_deps()
+    group = deps.get('_group_sides_into_faces')
+    if group is None:
+        return None
+    faces = group(solid.sides)
+    cap_candidates = []
+    for i, f in enumerate(faces):
+        n = f.normal
+        nl = math.sqrt(sum(float(c) ** 2 for c in n))
+        if nl < 1e-9:
+            continue
+        n_unit = (float(n[0]) / nl, float(n[1]) / nl, float(n[2]) / nl)
+        if deps['_axis_of_normal'](n_unit) is not None:
+            continue
+        cap_candidates.append((i, n_unit, f))
+    if len(cap_candidates) < 2:
+        return None
+
+    from mapdsl.reverse.sheared_fit import fit_sheared_prism
+    fit = fit_sheared_prism(solid, faces, cap_candidates,
+                            deps['_axis_of_normal'], deps['_dominant_material'])
+    if fit is None:
+        return None
+    return PrismRec(**fit)
+
 
 def _try_prism_cutter(faces: list, gap_min: tuple, gap_max: tuple,
                       fragments: list = None,

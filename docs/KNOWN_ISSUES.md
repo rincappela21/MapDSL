@@ -22,13 +22,11 @@ A living index of what is still open. The full feature-gap list is in
 - Recognizer dispatch is first-match, not fidelity-ranked: when two fits both
   look valid, the earlier one in `reverse/registry.py` wins. The registry is
   the place to add a cheap candidate score later.
-- 4 solids on the 91-fixture corpus still fall back to `raw` (**85.4%** helper
-  coverage with the guard on, measured after the sheared-prism fix): two
-  `wedge_shear` solids that no recognizer reproduces, one chamfer near a
-  subtract cutter, and one rotated+sheared cylinder. The wedge fix needs a
-  general 3D shear fit (see `PLAN.md`); cap-selection heuristics alone
-  regressed and were reverted. Only the chamfer and cylinder now reach the
-  validation guard as rejected candidates.
+- 2 solids on the 91-fixture corpus still fall back to `raw` (**88.5%** helper
+  coverage with the guard on): one chamfer adjacent to a subtract cutter and
+  one rotated+sheared cylinder. The sheared wedges are recovered by the general
+  fit in `reverse/sheared_fit.py`; the remaining two need new fitting paths
+  (multi-brush interaction and combined rotation+shear).
 - Per-face `uaxis`/`vaxis` are not carried through recognized helper forms, so
   they are re-derived on emission.
 - Large real-map fixtures live in the ignored `tests/out/`; a clean clone cannot

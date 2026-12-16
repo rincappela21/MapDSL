@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 
 
-def clip_halfplanes_2d(planes: list, pts: list):
+def clip_halfplanes_2d(planes: list, pts: list, require_points_inside: bool = True):
     """Intersect 2D half-spaces (a x + b y <= d) and return the polygon.
 
     `pts` are points known to lie on the boundary; every one must remain
@@ -51,10 +51,11 @@ def clip_halfplanes_2d(planes: list, pts: list):
     # Every wall point must lie inside the intersection.  A point outside means
     # another wall clipped this one away -- the solid is not a convex extrusion
     # of these walls (non-convex profile) and prism() would invent a shape.
-    for x, y in pts:
-        for a, b, d in planes:
-            if a * x + b * y - d > 0.5:
-                return None
+    if require_points_inside:
+        for x, y in pts:
+            for a, b, d in planes:
+                if a * x + b * y - d > 0.5:
+                    return None
 
     # Snap to the 1/16 HU grid: decompiled points carry ~1e-2 noise, and this is
     # well inside the guard's 0.25 HU plane-offset quantum.
@@ -151,7 +152,9 @@ def profile_from_tilted_cap(wall_faces, cap_axis_idx, shear_perp,
         planes.append((a, b, d0 - na * cap_plane_const))
         for p in w.points:
             pts.append((float(p[perp[0]]), float(p[perp[1]])))
-    return clip_halfplanes_2d(planes, pts)
+    # A wall point projected onto a TILTED cap is not a cross-section point,
+    # so the boundary-point check only makes sense for axis-aligned caps.
+    return clip_halfplanes_2d(planes, pts, require_points_inside=False)
 
 
 def profile_area(profile: list) -> float:

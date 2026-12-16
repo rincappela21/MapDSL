@@ -51,7 +51,6 @@ def test_sheared_scaled_cylinder_recovers_as_prism():
     assert "prism" in _helpers(em)
 
 
-@pytest.mark.xfail(reason="sheared wedge: no recognizer reproduces it yet")
 def test_sheared_wedge():
     _text, em = _reverse(
         'brush "w" { wedge((-128 -128 0) (128 128 128) "e" "dev/dev_measurewall01a" '
