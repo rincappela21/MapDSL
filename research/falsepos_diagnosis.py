@@ -38,8 +38,8 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 for _p in (str(_REPO_ROOT / "src"), str(_REPO_ROOT / "src" / "preview")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
-import vmf_to_mapdsl as v   # noqa: E402
-from console_compat import enable_utf8_console   # noqa: E402
+import mapdsl.reverse.converter as v   # noqa: E402
+from mapdsl.console_compat import enable_utf8_console   # noqa: E402
 
 
 # ============================================================================

@@ -29,9 +29,9 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 for _p in (str(_REPO_ROOT / "src"), str(_REPO_ROOT / "src" / "preview")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
-import vmf_to_mapdsl as v
+import mapdsl.reverse.converter as v
 import vmf_mesh
-from console_compat import enable_utf8_console
+from mapdsl.console_compat import enable_utf8_console
 
 # Decompiled TF2 maps are not bundled; point MAPDSL_TF2_DIR at them.
 _TF2_DIR = Path(os.environ.get("MAPDSL_TF2_DIR", str(Path(tempfile.gettempdir()) / "tf2maps")))

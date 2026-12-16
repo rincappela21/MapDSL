@@ -20,15 +20,15 @@ from pathlib import Path
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
-SRC_DIR = REPO_ROOT / "src"
+SRC_DIR = REPO_ROOT
 sys.path.insert(0, str(SRC_DIR))
 sys.path.insert(0, str(SRC_DIR / "preview"))
 
-from console_compat import enable_utf8_console  # noqa: E402
+from mapdsl.console_compat import enable_utf8_console  # noqa: E402
 
 enable_utf8_console()
 
-import vmf_to_mapdsl as v  # noqa: E402
+import mapdsl.reverse.converter as v  # noqa: E402
 
 
 def tally(vmf_text: str, validate: bool) -> tuple[Counter, int, int]:

@@ -6,7 +6,7 @@ Generates random brush soups in MapDSL, runs the whole pipeline
     compile  ->  reverse  ->  recompile
 
 **in-process** (subprocess startup would dominate the runtime), and compares the
-first and last VMF with the Phase 0 oracle (`src/vmf_roundtrip_check.py`).
+first and last VMF with the Phase 0 oracle (`mapdsl/reverse/roundtrip_check.py`).
 
 Why this exists
 ---------------
@@ -52,19 +52,19 @@ from pathlib import Path
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
-SRC_DIR = REPO_ROOT / "src"
+SRC_DIR = REPO_ROOT
 for _p in (str(SRC_DIR), str(SRC_DIR / "preview")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from console_compat import enable_utf8_console  # noqa: E402
+from mapdsl.console_compat import enable_utf8_console  # noqa: E402
 
 enable_utf8_console()
 
-from parser import parse  # noqa: E402
-from emitter import emit_vmf  # noqa: E402
-import vmf_to_mapdsl as v2m  # noqa: E402
-import vmf_roundtrip_check as oracle  # noqa: E402
+from mapdsl.frontend.parser import parse  # noqa: E402
+from mapdsl.backend.emitter import emit_vmf  # noqa: E402
+import mapdsl.reverse.converter as v2m  # noqa: E402
+import mapdsl.reverse.roundtrip_check as oracle  # noqa: E402
 
 FAILURES_DIR = TESTS_DIR / "fuzz_failures"
 

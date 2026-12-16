@@ -33,46 +33,17 @@ dependencies = [
 dev = ["pytest>=8", "pytest-cov>=5", "ruff>=0.5"]
 
 [project.scripts]
-mapdsl = "mapdsl:main"
-vmf-to-mapdsl = "vmf_to_mapdsl:main"
+mapdsl = "mapdsl.cli:main"
+vmf-to-mapdsl = "mapdsl.reverse.converter:main"
 
-[tool.setuptools]
-package-dir = { "" = "src" }
-packages = ["preview"]
-py-modules = [
-    "angled_wall_recognition",
-    "asset_validator",
-    "ast_nodes",
-    "box_recognition",
-    "brush_helpers",
-    "chamfer_recognition",
-    "console_compat",
-    "cylinder_recognition",
-    "displacement",
-    "displacement_recognition",
-    "emitter",
-    "face_frame",
-    "face_ref",
-    "fgd",
-    "lexer",
-    "map_utils",
-    "mapdsl",
-    "parser",
-    "prism_recognition",
-    "reachability",
-    "recog_reasons",
-    "render_smart",
-    "scatter",
-    "stairs_recognition",
-    "vmf_roundtrip_check",
-    "vmf_to_mapdsl",
-    "wedge_recognition",
-]
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["mapdsl*"]
 
 [tool.ruff]
 line-length = 100
 target-version = "py310"
-exclude = ["src/preview", "tests/out", "research"]
+exclude = ["mapdsl/preview", "tests/out", "research"]
 
 # Start with correctness rules only (syntax errors, undefined names, broken
 # comparisons).  The default rule set reports ~500 issues in the legacy code;
@@ -88,9 +59,9 @@ markers = [
 ]
 
 [tool.coverage.run]
-source = ["src"]
+source = ["mapdsl"]
 relative_files = true
-omit = ["src/preview/*", "*/__pycache__/*"]
+omit = ["mapdsl/preview/*", "*/__pycache__/*"]
 
 [tool.coverage.report]
 skip_covered = true

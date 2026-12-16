@@ -20,14 +20,14 @@ from pathlib import Path
 # Repo-relative module discovery (works on any OS and cwd).
 _TESTS_DIR = Path(__file__).resolve().parent
 _REPO_ROOT = _TESTS_DIR.parent
-_SRC_DIR = _REPO_ROOT / "src"
+_SRC_DIR = _REPO_ROOT
 for _p in (str(_SRC_DIR), str(_SRC_DIR / "preview")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-import vmf_to_mapdsl as v
-import vmf_mesh
-from console_compat import enable_utf8_console
+import mapdsl.reverse.converter as v
+from mapdsl.preview import vmf_mesh
+from mapdsl.console_compat import enable_utf8_console
 
 enable_utf8_console()
 

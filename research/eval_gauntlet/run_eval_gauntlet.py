@@ -68,7 +68,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(_REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT / "src"))
 try:
-    from console_compat import enable_utf8_console
+    from mapdsl.console_compat import enable_utf8_console
 except ImportError:      # pragma: no cover - defensive
     def enable_utf8_console():
         pass

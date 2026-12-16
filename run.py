@@ -24,7 +24,6 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-SRC = ROOT / "src"
 TESTS = ROOT / "tests"
 VENV = ROOT / ".venv"
 REQUIREMENTS = ROOT / "requirements.txt"
@@ -38,19 +37,16 @@ BASELINE_FILE = TESTS / "roundtrip_baseline.txt"
 # Fixtures that are expected to fail to compile (intentionally malformed).
 EXPECTED_COMPILE_FAILURES = {"broken_test.vmdsl"}
 
-# Make the src/ modules (including console_compat) importable.
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-from console_compat import enable_utf8_console  # noqa: E402
+from mapdsl.console_compat import enable_utf8_console  # noqa: E402
 
 # Commands the launcher knows how to run.
-#   name -> (script under src/, drop the command word before passing args)
+#   name -> (module, drop the command word before passing args)
 _COMMANDS = {
-    "compile": ("mapdsl.py", False),
-    "check": ("mapdsl.py", False),
-    "preview": ("mapdsl.py", False),
-    "vmf_to_mapdsl": ("vmf_to_mapdsl.py", True),
-    "convert": ("vmf_to_mapdsl.py", True),
+    "compile": ("mapdsl", False),
+    "check": ("mapdsl", False),
+    "preview": ("mapdsl", False),
+    "vmf_to_mapdsl": ("mapdsl.reverse.converter", True),
+    "convert": ("mapdsl.reverse.converter", True),
 }
 
 # Modules the compiler/previewer need. Used to decide the venv is usable.
@@ -197,16 +193,16 @@ def _read_baseline() -> int | None:
 
 
 def _stage_compileall(py: Path) -> bool:
-    rc, out = _run([str(py), "-m", "compileall", "-q", "src", "tests", "research"], cwd=ROOT)
+    rc, out = _run([str(py), "-m", "compileall", "-q", "mapdsl", "tests", "research"], cwd=ROOT)
     ok = rc == 0
-    print(f"  compileall (src, tests, research) .......... {'PASS' if ok else 'FAIL'}")
+    print(f"  compileall (mapdsl, tests, research) ....... {'PASS' if ok else 'FAIL'}")
     if not ok:
         print(out[-1500:])
     return ok
 
 
 def _stage_verify_fixes(py: Path) -> bool:
-    rc, out = _run([str(py), str(SRC / "verify_fixes.py")], cwd=ROOT)
+    rc, out = _run([str(py), str(TESTS / "verify_fixes.py")], cwd=ROOT)
     summary = next((ln.strip() for ln in reversed(out.splitlines()) if "SUMMARY" in ln), "")
     ok = rc == 0 and "0 failed" in summary
     print(f"  verify_fixes ({summary or 'no summary'}) ... {'PASS' if ok else 'FAIL'}")
@@ -241,7 +237,7 @@ def _stage_examples(py: Path) -> bool:
     with tempfile.TemporaryDirectory(prefix="mapdsl_runpy_") as tmp:
         out_vmf = Path(tmp) / "example.vmf"
         for f in examples:
-            rc, out = _run([str(py), str(SRC / "mapdsl.py"), "compile", str(f),
+            rc, out = _run([str(py), "-m", "mapdsl", "compile", str(f),
                             "-o", str(out_vmf)], cwd=ROOT)
             if rc != 0 and f.name not in EXPECTED_COMPILE_FAILURES:
                 unexpected.append(f.name)
@@ -366,16 +362,15 @@ def main(argv: list[str]) -> int:
         print(_usage(), file=sys.stderr)
         return 1
 
-    script_name, drop_first = _COMMANDS[cmd]
-    script = SRC / script_name
+    module, drop_first = _COMMANDS[cmd]
     interpreter, _ = _choose_interpreter()
     args = argv[1:] if drop_first else argv
 
     # Pass through output, exit code, and stdin so this is a transparent wrapper.
     try:
-        return subprocess.call([str(interpreter), str(script), *args])
+        return subprocess.call([str(interpreter), "-m", module, *args], cwd=str(ROOT))
     except FileNotFoundError:
-        print(f"error: could not find {script}", file=sys.stderr)
+        print(f"error: could not find module {module}", file=sys.stderr)
         return 1
 
 

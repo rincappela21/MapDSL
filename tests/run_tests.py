@@ -25,12 +25,12 @@ from pathlib import Path
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
-SRC_DIR = REPO_ROOT / "src"
+SRC_DIR = REPO_ROOT
 
 # Shared console helper (keeps Unicode output working on Windows).
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
-from console_compat import enable_utf8_console  # noqa: E402
+from mapdsl.console_compat import enable_utf8_console  # noqa: E402
 
 enable_utf8_console()
 
@@ -41,9 +41,9 @@ REV_DIR = _OUT / "rev"
 REV_VMF_DIR = _OUT / "rev_vmf"
 REPORTS_DIR = _OUT / "reports"
 
-MAPDSL_PY = SRC_DIR / "mapdsl.py"
-REVERSE_PY = SRC_DIR / "vmf_to_mapdsl.py"
-ROUNDTRIP_CHECK_PY = SRC_DIR / "vmf_roundtrip_check.py"
+MAPDSL_MODULE = "mapdsl"
+REVERSE_MODULE = "mapdsl.reverse.converter"
+ROUNDTRIP_CHECK_MODULE = "mapdsl.reverse.roundtrip_check"
 
 for d in [VMF_DIR, REV_DIR, REV_VMF_DIR, REPORTS_DIR]:
     d.mkdir(parents=True, exist_ok=True)
@@ -65,28 +65,28 @@ def run_cmd(cmd: list[str], timeout: float = 30.0) -> tuple[bool, str]:
 
 def compile_vmdsl(vmdsl_path: Path, vmf_path: Path) -> tuple[bool, str]:
     """Compile .vmdsl to .vmf."""
-    cmd = [sys.executable, str(MAPDSL_PY), "compile",
+    cmd = [sys.executable, "-m", MAPDSL_MODULE, "compile",
            str(vmdsl_path), "-o", str(vmf_path)]
     return run_cmd(cmd, timeout=60.0)
 
 
 def reverse_vmf(vmf_path: Path, rev_vmdsl_path: Path) -> tuple[bool, str]:
     """Reverse-convert .vmf to .vmdsl."""
-    cmd = [sys.executable, str(REVERSE_PY), str(vmf_path), "--phase", "6",
+    cmd = [sys.executable, "-m", REVERSE_MODULE, str(vmf_path), "--phase", "6",
            "-o", str(rev_vmdsl_path)]
     return run_cmd(cmd, timeout=60.0)
 
 
 def recompile_vmdsl(vmdsl_path: Path, vmf_path: Path) -> tuple[bool, str]:
     """Recompile the reversed .vmdsl to .vmf."""
-    cmd = [sys.executable, str(MAPDSL_PY), "compile",
+    cmd = [sys.executable, "-m", MAPDSL_MODULE, "compile",
            str(vmdsl_path), "-o", str(vmf_path)]
     return run_cmd(cmd, timeout=60.0)
 
 
 def compare_vmfs(vmf_a: Path, vmf_b: Path) -> tuple[bool, str]:
     """Compare two VMFs using the roundtrip checker."""
-    cmd = [sys.executable, str(ROUNDTRIP_CHECK_PY), str(vmf_a), str(vmf_b)]
+    cmd = [sys.executable, "-m", ROUNDTRIP_CHECK_MODULE, str(vmf_a), str(vmf_b)]
     success, output = run_cmd(cmd, timeout=30.0)
     # The roundtrip checker prints [PASS] or [FAIL]
     aabb_pass = "[PASS] Solid AABBs match" in output

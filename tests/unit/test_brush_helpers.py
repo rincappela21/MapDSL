@@ -1,6 +1,6 @@
 """Geometry helpers: shape construction and coplanar-side collapsing."""
-from ast_nodes import Brush, Coord
-from brush_helpers import (box, cylinder, revolve, subtract_brushes,
+from mapdsl.frontend.ast_nodes import Brush, Coord
+from mapdsl.midend.brush_helpers import (box, cylinder, revolve, subtract_brushes,
                            collapse_duplicate_planes)
 
 

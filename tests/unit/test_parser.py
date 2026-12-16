@@ -1,5 +1,5 @@
 """Parser behaviour: valid constructs build the AST, invalid ones report errors."""
-from parser import parse
+from mapdsl.frontend.parser import parse
 
 
 def test_minimal_map():

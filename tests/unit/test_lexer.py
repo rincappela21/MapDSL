@@ -1,5 +1,5 @@
 """Lexer behaviour: token shapes, comments, strings and coordinates."""
-from lexer import lex, TokenType
+from mapdsl.frontend.lexer import lex, TokenType
 
 
 def types(source):

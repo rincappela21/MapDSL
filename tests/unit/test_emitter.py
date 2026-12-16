@@ -1,7 +1,7 @@
 """Emitter behaviour: winding convention, plane formatting and output validation."""
-from ast_nodes import Coord
-from parser import parse
-from emitter import VMFEmitter, emit_vmf
+from mapdsl.frontend.ast_nodes import Coord
+from mapdsl.frontend.parser import parse
+from mapdsl.backend.emitter import VMFEmitter, emit_vmf
 
 
 def test_box_emits_six_sides():

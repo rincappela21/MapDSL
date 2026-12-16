@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "src" / "verify_fixes.py"
+SCRIPT = ROOT / "tests" / "verify_fixes.py"
 
 
 @pytest.mark.slow

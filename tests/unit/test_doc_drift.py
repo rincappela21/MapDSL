@@ -7,8 +7,8 @@ updated, or when the guide documents a helper the code does not have.
 import pathlib
 import re
 
-import brush_helpers
-from parser import MULTI_HELPER_STATEMENTS
+import mapdsl.midend.brush_helpers as brush_helpers
+from mapdsl.frontend.parser import MULTI_HELPER_STATEMENTS
 
 GUIDE = pathlib.Path(__file__).resolve().parents[2] / "docs" / "MAPDSL_GUIDE.md"
 

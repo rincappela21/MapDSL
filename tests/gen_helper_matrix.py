@@ -13,10 +13,10 @@ import sys
 from pathlib import Path
 
 # Shared console helper (keeps Unicode output working on Windows).
-_SRC = Path(__file__).resolve().parent.parent / "src"
+_SRC = Path(__file__).resolve().parent.parent
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
-from console_compat import enable_utf8_console  # noqa: E402
+from mapdsl.console_compat import enable_utf8_console  # noqa: E402
 
 enable_utf8_console()
 

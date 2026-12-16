@@ -21,11 +21,11 @@ from pathlib import Path
 
 # Repo-relative module discovery (works on any OS and cwd).
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-for _p in (str(_REPO_ROOT / "src"), str(_REPO_ROOT / "src" / "preview")):
+for _p in (str(_REPO_ROOT), str(_REPO_ROOT / "preview")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from console_compat import enable_utf8_console
+from mapdsl.console_compat import enable_utf8_console
 
 enable_utf8_console()
 
@@ -200,10 +200,10 @@ def benchmark_group_sides(n_solids=100, sides_per_solid=12):
     print(f"Group Sides Benchmark ({n_solids} solids × {sides_per_solid} sides)")
     print(f"{'='*60}")
     
-    import vmf_to_mapdsl as v
+    import mapdsl.reverse.converter as v
     
     # Generate fake solids with random sides
-    from preview.vmf_mesh import Side
+    from mapdsl.preview.vmf_mesh import Side
     import random
     random.seed(42)
     
@@ -234,8 +234,8 @@ def benchmark_real_conversion():
     print(f"Real Conversion Benchmark (200-solid TF2 subset)")
     print(f"{'='*60}")
     
-    import vmf_to_mapdsl as v
-    import vmf_mesh
+    import mapdsl.reverse.converter as v
+    from mapdsl.preview import vmf_mesh
     from pathlib import Path
     
     # Point MAPDSL_TF2_DIR at a folder of decompiled maps to run this benchmark.
