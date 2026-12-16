@@ -34,6 +34,7 @@ from mapdsl.frontend.ast_nodes import Brush, FaceRef, Side
 # Source convention: normal points OUTWARD from the brush.
 # Shared via map_utils.AXIS_ALIASES to avoid triplication.
 from mapdsl.midend.map_utils import AXIS_ALIASES as _AXIS_ALIASES
+from mapdsl.midend.map_utils import project_points
 
 
 # Helper-aliases (spec §14.5) — return LISTS of faces.
@@ -362,25 +363,12 @@ def compute_uv_placement(side: Side, u: float, v: float
     pts = [(side.plane.p1.x, side.plane.p1.y, side.plane.p1.z),
            (side.plane.p2.x, side.plane.p2.y, side.plane.p2.z),
            (side.plane.p3.x, side.plane.p3.y, side.plane.p3.z)]
-    # Find dominant axis of normal — that's the "fixed" axis.
+    # The dominant axis of the normal is the "fixed" axis; project onto the
+    # other two (shared with scatter and displacement via map_utils).
     normal = compute_plane_normal(side)
-    abs_n = (abs(normal[0]), abs(normal[1]), abs(normal[2]))
-    if abs_n[0] >= abs_n[1] and abs_n[0] >= abs_n[2]:
-        fixed_axis = 0
-        axis_a, axis_b = 1, 2
-    elif abs_n[1] >= abs_n[2]:
-        fixed_axis = 1
-        axis_a, axis_b = 0, 2
-    else:
-        fixed_axis = 2
-        axis_a, axis_b = 0, 1
-
-    a_vals = [p[axis_a] for p in pts]
-    b_vals = [p[axis_b] for p in pts]
-    fixed_vals = [p[fixed_axis] for p in pts]
-    min_a, max_a = min(a_vals), max(a_vals)
-    min_b, max_b = min(b_vals), max(b_vals)
-    fixed_value = sum(fixed_vals) / len(fixed_vals)
+    (min_a, min_b), (max_a, max_b), (_axis_a, _axis_b, fixed_axis), fixed_value = \
+        project_points(pts, normal)
+    axis_a, axis_b = _axis_a, _axis_b
 
     # Interpolate.
     a = min_a + u * (max_a - min_a)

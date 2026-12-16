@@ -890,7 +890,8 @@ class VMFEmitter:
         write a VMF that VBSP would warn about.
         """
         from mapdsl.frontend.ast_nodes import CompileError
-        import re, math
+        from mapdsl.midend.map_utils import plane_key_from_points
+        import re
 
         starts = [m.start() for m in re.finditer(r'(?m)^[ \t]*solid\s*$', vmf_text)]
         errors = []
@@ -907,25 +908,9 @@ class VMFEmitter:
                     p1, p2, p3 = pt(p1s), pt(p2s), pt(p3s)
                 except (ValueError, IndexError):
                     continue
-                u = (p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2])
-                v = (p3[0] - p1[0], p3[1] - p1[1], p3[2] - p1[2])
-                n = (u[1] * v[2] - u[2] * v[1],
-                     u[2] * v[0] - u[0] * v[2],
-                     u[0] * v[1] - u[1] * v[0])
-                length = math.sqrt(sum(c * c for c in n))
-                if length < 1e-9:
+                key = plane_key_from_points(p1, p2, p3)
+                if key is None:
                     continue
-                n = tuple(c / length for c in n)
-                d = -(n[0] * p1[0] + n[1] * p1[1] + n[2] * p1[2])
-                # Same unsigned-plane canonicalisation as _side_plane_key().
-                for component in n:
-                    if abs(component) > 5e-5:
-                        if component < 0:
-                            n = tuple(-c for c in n)
-                            d = -d
-                        break
-                key = (tuple(0.0 if abs(c) < 5e-5 else round(c, 4) for c in n),
-                       round(d, 3))
                 if key in seen:
                     errors.append(CompileError(
                         severity="error",

@@ -30,6 +30,7 @@ from typing import Optional
 from mapdsl.frontend.ast_nodes import (
     Brush, Displacement, Side,
 )
+from mapdsl.midend.map_utils import project_points
 
 
 # ---------------------------------------------------------------------------
@@ -112,25 +113,9 @@ def _project_and_aabb(corners: tuple) -> tuple[tuple, tuple, tuple]:
     nx = v1[1] * v2[2] - v1[2] * v2[1]
     ny = v1[2] * v2[0] - v1[0] * v2[2]
     nz = v1[0] * v2[1] - v1[1] * v2[0]
-    abs_n = (abs(nx), abs(ny), abs(nz))
-    if abs_n[0] >= abs_n[1] and abs_n[0] >= abs_n[2]:
-        # X face — project onto YZ
-        a_axis, b_axis, fixed_axis = 1, 2, 0
-    elif abs_n[1] >= abs_n[2]:
-        # Y face — project onto XZ
-        a_axis, b_axis, fixed_axis = 0, 2, 1
-    else:
-        # Z face — project onto XY
-        a_axis, b_axis, fixed_axis = 0, 1, 2
-
-    a_vals = [c[a_axis] for c in corners]
-    b_vals = [c[b_axis] for c in corners]
-    fixed_vals = [c[fixed_axis] for c in corners]
-    min_a, max_a = min(a_vals), max(a_vals)
-    min_b, max_b = min(b_vals), max(b_vals)
-    _fixed_value = sum(fixed_vals) / len(fixed_vals)
-
-    return (min_a, min_b), (max_a, max_b), (a_axis, b_axis, fixed_axis)
+    (min_a, min_b), (max_a, max_b), axes, _fixed_value = \
+        project_points(corners, (nx, ny, nz))
+    return (min_a, min_b), (max_a, max_b), axes
 
 
 # ---------------------------------------------------------------------------

@@ -28,6 +28,7 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING
 from mapdsl.frontend.ast_nodes import Coord, Plane, Side, Brush
+from mapdsl.midend.map_utils import plane_key_from_points
 
 if TYPE_CHECKING:  # numpy is imported locally where it is actually used
     import numpy as np
@@ -1471,34 +1472,11 @@ def _side_plane_key(side: Side):
 
     Source stores a brush face as a plane, so two triangles of the same
     quad are the *same face* to VBSP and one of them must be dropped.  The
-    key rounds below any real geometry tolerance (0.0001 in the normal,
-    0.001 HU in distance) while keeping distinct grid-snapped planes apart.
+    shared implementation lives in map_utils.plane_key_from_points().
     """
     if side.plane is None:
         return None
-    p1, p2, p3 = side.plane.p1, side.plane.p2, side.plane.p3
-    ux, uy, uz = p2.x - p1.x, p2.y - p1.y, p2.z - p1.z
-    vx, vy, vz = p3.x - p1.x, p3.y - p1.y, p3.z - p1.z
-    nx = uy * vz - uz * vy
-    ny = uz * vx - ux * vz
-    nz = ux * vy - uy * vx
-    length = math.sqrt(nx * nx + ny * ny + nz * nz)
-    if length < 1e-9:
-        return None
-    nx, ny, nz = nx / length, ny / length, nz / length
-    d = -(nx * p1.x + ny * p1.y + nz * p1.z)
-    # Canonicalise the plane's sign.  ConvexHull triangles are not guaranteed
-    # to wind consistently, so two triangles of one face can arrive with
-    # opposite winding; they are still the same plane, and fix_winding() later
-    # orients the survivor.  A genuinely opposite face has a different
-    # distance (a brush through the origin is degenerate anyway).
-    for component in (nx, ny, nz):
-        if abs(component) > 5e-5:
-            if component < 0:
-                nx, ny, nz, d = -nx, -ny, -nz, -d
-            break
-    return (tuple(0.0 if abs(v) < 5e-5 else round(v, 4) for v in (nx, ny, nz)),
-            round(d, 3))
+    return plane_key_from_points(side.plane.p1, side.plane.p2, side.plane.p3)
 
 
 def _side_attrs(side: Side) -> tuple:

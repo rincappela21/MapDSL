@@ -52,6 +52,7 @@ from mapdsl.frontend.ast_nodes import (
 # Source convention: normal points OUTWARD from the brush.
 # Shared via map_utils.AXIS_ALIASES to avoid triplication.
 from mapdsl.midend.map_utils import AXIS_ALIASES as _FACE_SELECTORS
+from mapdsl.midend.map_utils import project_points
 
 
 def parse_face_ref(ref: str) -> tuple[str, tuple[float, float, float]]:
@@ -186,28 +187,17 @@ def compute_face_aabb(side: Side, normal: tuple[float, float, float]) -> FaceAAB
     # actual face may be larger), but it's correct for box brushes where
     # the 3 points are 3 corners of a rectangle.
 
-    # Find dominant axis of the normal — that's the "fixed" axis.
-    abs_n = (abs(normal[0]), abs(normal[1]), abs(normal[2]))
-    if abs_n[0] >= abs_n[1] and abs_n[0] >= abs_n[2]:
-        fixed_axis = 0
-        axis_a, axis_b = 1, 2
-    elif abs_n[1] >= abs_n[2]:
-        fixed_axis = 1
-        axis_a, axis_b = 0, 2
-    else:
-        fixed_axis = 2
-        axis_a, axis_b = 0, 1
-
-    a_vals = [p[axis_a] for p in pts]
-    b_vals = [p[axis_b] for p in pts]
-    fixed_vals = [p[fixed_axis] for p in pts]
+    # The dominant axis of the normal is the "fixed" axis; project onto the
+    # other two (shared with face_ref and displacement via map_utils).
+    (min_a, min_b), (max_a, max_b), (axis_a, axis_b, fixed_axis), fixed_value = \
+        project_points(pts, normal)
 
     return FaceAABB(
         axis_a=axis_a, axis_b=axis_b,
-        min_a=min(a_vals), max_a=max(a_vals),
-        min_b=min(b_vals), max_b=max(b_vals),
+        min_a=min_a, max_a=max_a,
+        min_b=min_b, max_b=max_b,
         fixed_axis=fixed_axis,
-        fixed_value=sum(fixed_vals) / len(fixed_vals),
+        fixed_value=fixed_value,
         normal=normal,
     )
 

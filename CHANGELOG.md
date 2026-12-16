@@ -21,6 +21,9 @@ All notable changes to MapDSL. The format follows [Keep a Changelog](https://kee
 - `arch(..., origin=...)`; `func`/`grid` attributes on multi-brush helpers.
 
 ### Changed
+- Plane-key canonicalisation and 2D face projection now live once in
+  `midend/map_utils.py` and are shared by scatter, face refs, displacements,
+  brush dedupe and the duplicate-plane validator.
 - Emit-time grid snapping no longer quantizes finished geometry: it only removes
   sub-thousandth float noise, so thin brushes can no longer collapse.
 - Static lights in the examples are unnamed (a `targetname` costs a VRAD lightmap style).

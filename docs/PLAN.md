@@ -74,8 +74,12 @@ asset tables remain hand-maintained and are tracked in `KNOWN_ISSUES.md`.
       `reverse/`, `preview/`, and `cli.py`
 - [x] Delete duplicate wrappers and dead code (root converter shim,
       `src/run_tests.py`, old preview backend)
-- [ ] Extract shared modules: geometry (plane/axis math), VMF key-value
-      writing, error helpers
+- [x] Extract shared geometry primitives into `midend/map_utils.py`:
+      axis aliases, plane normal, unsigned plane key, 2D projection/AABB
+      (now used by scatter, face_ref, displacement, brush_helpers and the
+      emitter's duplicate-plane validator)
+- [ ] Extract the remaining shared modules: VMF key-value writing and error
+      helpers
 - [ ] Unify overlapping helper implementations (cylinder -> prism, wedge,
       frustum, chamfer/clip) behind the intent-named wrappers
 - [ ] Refactor the worst functions (>120 lines) only as they are touched,
@@ -112,6 +116,25 @@ are internal consolidation, not layout.
 
 - [ ] Tag `v0.1.0`, release notes, demo map + preview, clear
       "what works / what doesn't" section
+
+---
+
+## Backlog (deferred Phase 4 cleanup)
+
+Return to these after the high-value work; none block other phases.
+
+- [ ] Extract the remaining shared modules: VMF key-value writer, error helpers
+- [ ] Unify the remaining overlapping helper implementations behind the
+      intent-named wrappers (full `cylinder -> prism` and `wedge`/`frustum`
+      consolidation; needs a shared extrusion core that preserves face
+      structure because face refs resolve before plane collapsing)
+- [ ] Refactor the 59 functions that are still >= 120 lines (worst:
+      `_try_cylinder_rotated`, `_try_elliptical_cylinder_cutter`,
+      `recognize_rotated_box`)
+- [ ] Remove dead re-export imports flagged by `F401` in the converter
+- [ ] Expand the `ruff` rule set beyond correctness rules, one rule family at
+      a time
+- [ ] Generate the guide's material/model tables from `asset_db.json`
 
 ---
 
