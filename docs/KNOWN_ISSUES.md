@@ -77,3 +77,7 @@ are implemented.
   stay curated (the database has no physics flag).
 - The design specification is long and partly historical; the guide is the
   practical reference.
+
+## Misc
+
+- Currently, VMF visualization also include the skybox, which covers the entire map unless it is removed before compilation. Which might cause some friction when visually verifying maps! The whole feature in general is a little messy.

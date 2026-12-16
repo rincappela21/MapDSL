@@ -1,9 +1,7 @@
 # MapDSL
 
-An LLM-friendly DSL for Source engine maps. Write a compact `.vmdsl` file, compile it to a
+An LLM and Human friendly DSL for Source engine maps. Write a compact `.vmdsl` file, compile it to a
 Valve Map Format (`.vmf`) file, and open it in Hammer or run it through VBSP/VVIS/VRAD.
-
-![A MapDSL showcase map](docs/images/showcase_perspective.png)
 
 MapDSL is a write-side authoring format: it compiles 1:1 onto the VMF KeyValues tree, so
 anything Hammer can open can be produced. It also ships a reverse converter (`vmf-to-mapdsl`)
@@ -151,6 +149,10 @@ lint job.
 - [Maintenance plan](docs/PLAN.md) -- cleanup phases and the post-1.0 list
 - [Reverse converter design](docs/vmf_to_mapdsl_design.md)
 - Historical audits: [docs/history/](docs/history/)
+
+## Credits
+
+See [CREDITS.md](CREDITS.md) for the models that worked on MapDSL.
 
 ## Contributing
 
