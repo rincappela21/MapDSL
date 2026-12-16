@@ -56,7 +56,7 @@ python tests/run_map_coverage.py --dir "<vmf dir>" \
     --maps de_dust2_d,de_inferno_d --out tests/out/coverage/real --csv tests/out/coverage/real.csv
 ```
 
-Reference numbers on decompiled CSS maps: ~63% helper coverage (raw is lossless,
+Reference numbers on decompiled CSS maps: ~95% helper coverage (raw is lossless,
 so geometry is never lost). MapDSL-authored maps measure ~99.7%.
 
 ## Style

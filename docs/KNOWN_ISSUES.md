@@ -33,8 +33,9 @@ A living index of what is still open. The full feature-gap list is in
 - Large real-map fixtures live in the ignored `tests/out/`; a clean clone cannot
   reproduce those runs. Small committed fixtures are needed. Measured helper
   coverage: 94.8% on the stress fixtures, 99.7% on MapDSL-authored maps, and
-  ~63.2% on decompiled Counter-Strike Source maps (de_dust2_d, de_inferno_d,
-  cs_office_d) -- the latter are dominated by CSG fragments and brush entities.
+  94.8% on decompiled Counter-Strike Source maps (cs_office 96.5%, de_dust2
+  96.2%, de_inferno 93.3%). The raw residue there is mostly CSG fragments and
+  brush entities.
 
 ## Language gaps
 

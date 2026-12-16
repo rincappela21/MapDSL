@@ -3142,7 +3142,11 @@ class MapDSLEmitter:
             from mapdsl.preview.vmf_mesh import parse_vmf
             # grid = "1": the comparison must not be fooled by grid snapping.
             ast = parse('mapversion = "1"\ngrid = "1"\n' + text)
-            if not getattr(ast, 'errors', None):
+            # Only errors invalidate the candidate.  Warnings (e.g. a no-op
+            # face override) do not change the geometry, and treating them as
+            # fatal rejected hundreds of otherwise-exact recognitions.
+            if not any(getattr(e, 'severity', 'error') == 'error'
+                       for e in (getattr(ast, 'errors', None) or ())):
                 # Judge the VMF this candidate would actually become, not the
                 # AST: writing the VMF rounds to 6 significant digits and snaps
                 # to the grid, and it is the written file the suite measures.
@@ -3890,7 +3894,7 @@ class MapDSLEmitter:
             if rotation:
                 body.append(f"        rotate_texture = {_fmt_float(rotation)}")
             if body:
-                blocks.append("\\n".join([f"    face {alias} {{"] + body + ["    }"]))
+                blocks.append("\n".join([f"    face {alias} {{"] + body + ["    }"]))
         return blocks
 
     def _maybe_texture_overrides(self, text, recognized, kind, solid) -> str:
@@ -3900,11 +3904,11 @@ class MapDSLEmitter:
         blocks = self._texture_overrides(solid)
         if not blocks:
             return text
-        lines = text.rstrip("\\n").splitlines()
+        lines = text.rstrip("\n").splitlines()
         if not lines or lines[-1].strip() != "}":
             return text
         lines[-1:-1] = blocks
-        return "\\n".join(lines) + "\\n"
+        return "\n".join(lines) + "\n"
 
     def _emit_raw_brush(self, solid, name: Optional[str], indent: str,
                           is_detail: bool = False) -> str:

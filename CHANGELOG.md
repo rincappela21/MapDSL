@@ -77,6 +77,11 @@ All notable changes to MapDSL. The format follows [Keep a Changelog](https://kee
 - Sheared-prism cap detection now requires the cap planes to be parallel
   within one degree, so a wedge's bottom/slope pair is no longer falsely
   claimed (two fewer wasted recompiles per corpus run).
+- The recognition guard no longer treats parser *warnings* as a failed
+  candidate -- only errors. A no-op face override (a warning) was rejecting
+  hundreds of otherwise-exact recognitions on decompiled maps; real-map helper
+  coverage rose from 63.2% to 94.8% (cs_office 96.5%, de_dust2 96.2%,
+  de_inferno 93.3%).
 - The round-trip oracle and the recognition guard compare AABBs with a real
   1 HU tolerance instead of discontinuous bucketing, which used to reject
   geometrically identical solids straddling a .5 boundary.
