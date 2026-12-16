@@ -616,9 +616,12 @@ def recognize_prism_sheared(solid) -> Optional[PrismRec]:
                 best_dot = abs(dot + 1.0)
                 best_pair = (cap_candidates[i], cap_candidates[j])
 
-    if best_pair is None or best_dot > 0.1:
-        # No antiparallel cap pair.
-        return miss("no near-antiparallel tilted cap pair")
+    # Caps are exactly parallel planes.  The old 0.1 threshold also accepted
+    # faces that only happen to be ~0.93 opposed (a wedge's bottom and slope),
+    # which then cost a full recompile proving them wrong.  One degree is
+    # still far looser than decompiler noise.
+    if best_pair is None or best_dot > 0.02:
+        return miss(f"no parallel cap pair (best |dot+1| = {best_dot:.3f})")
 
     cap1 = best_pair[0]
     cap2 = best_pair[1]

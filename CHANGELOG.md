@@ -44,6 +44,9 @@ All notable changes to MapDSL. The format follows [Keep a Changelog](https://kee
   plane (correct height and shear-pivot-compensated origin) instead of a single
   cap triangle. Helper coverage on the fixture corpus rose from 77.1% to 85.4%
   and rejections fell from 12 to 4.
+- Sheared-prism cap detection now requires the cap planes to be parallel
+  within one degree, so a wedge's bottom/slope pair is no longer falsely
+  claimed (two fewer wasted recompiles per corpus run).
 - The round-trip oracle and the recognition guard compare AABBs with a real
   1 HU tolerance instead of discontinuous bucketing, which used to reject
   geometrically identical solids straddling a .5 boundary.

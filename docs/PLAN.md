@@ -108,14 +108,17 @@ are internal consolidation, not layout.
       (rejections 12 -> 4)
 - [x] Replace the discontinuous AABB bucketing in the oracle and guard with a
       real 1 HU tolerance
-- [ ] Two `wedge_shear` solids are still claimed by `prism_shear` and
-      rejected (the cap pair is not the triangular end).  General cap-pair
-      selection alone regressed (12 rejections: it claimed more wedges it could
-      not reproduce) and was reverted.  The next attempt needs a real 3D shear
-      fit: with the cap normal `N`, the extrusion vector `V` and `H = V . N`,
-      solve a unit-diagonal `S` from `S e = V/H` and `S^T N = (N . V/H) e`,
-      then emit `prism(S^-1 P_proj, H, axis, shear=S)` and reject candidates
-      whose profile area x height does not match the solid volume.
+- [ ] Two `wedge_shear` solids still fall back to `raw`.  `prism_shear` no
+      longer makes a false claim on them (cap-pair parallelism is now required
+      to within one degree), but no recognizer reproduces them yet.  A general
+      3D shear fit was attempted and reverted: it recovered cylinders but
+      over-claimed wedges (19 rejections vs 4).  Notes for the next attempt:
+      recover `N`, the extrusion vector `V` and `H = e . V`; solve a
+      unit-diagonal `S` from `S e = V/H` and `S^T N = (N . V/H) e`; emit
+      `prism(S^-1 P_proj, H, axis, shear=S)`; gate candidates on the *emitted*
+      volume (`area x H x |det S|`), not the cap area times perpendicular
+      height, and on cap-plane orientation (`S^-T e` must equal `N`, not just
+      be parallel to it).
 - [ ] `interact_bevel_near_subtract` (chamfer) and
       `transform_shear_cyl_1` (rotated+sheared cylinder) remain
 - [ ] Small committed real-world fixtures; large-map runs stay opt-in
