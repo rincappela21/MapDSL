@@ -34,8 +34,14 @@ A living index of what is still open. The full feature-gap list is in
   reproduce those runs. Small committed fixtures are needed. Measured helper
   coverage: 94.8% on the stress fixtures, 99.7% on MapDSL-authored maps, and
   94.8% on decompiled Counter-Strike Source maps (cs_office 96.5%, de_dust2
-  96.2%, de_inferno 93.3%). The raw residue there is mostly CSG fragments and
-  brush entities.
+  96.2%, de_inferno 93.3%).
+- Raw residue census (`tests/analyze_raw_residue.py cs_office_d.vmf`): 102 raw
+  world solids, 99 never claimed and 3 guard-rejected. The dominant group is
+  5-face solids with only 2 axis-aligned faces -- general convex fragments
+  (often exactly half a box) that are not extrusions, so no prism/wedge/box
+  can model them. `raw` is the faithful representation (per-face material and
+  UVs survive); a `polyhedron()` fallback would lose textures. Reducing this
+  needs CSG-group re-merging or general face selectors, not recognizer tuning.
 
 ## Language gaps
 
