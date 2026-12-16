@@ -610,13 +610,17 @@ def _parse_displacement_part8(self, key):
 
 
 def _parse_include_part9(_expand_env, path, self, os, namespace, m):
-    path, env_ok = _expand_env(path, 'include')
+    path, env_ok, env_expanded = _expand_env(path, 'include')
     if not env_ok:
         # The path cannot resolve without the variable — a second
         # "file not found" for the mangled path helps nobody.
         return (1, None)
 
-    if path.startswith('/'):
+    # A leading `/` means "project root" for AUTHORED paths (spec 9.4.1).  An
+    # environment variable may expand to a real absolute path - on POSIX that
+    # also starts with `/` - and must be used as-is, not joined to the project
+    # root (which produced /root/tmp/... on Linux).
+    if path.startswith('/') and not env_expanded:
         base = self._root_dir or os.getcwd()
         path = os.path.join(base, path.lstrip('/'))
     elif not os.path.isabs(path):
@@ -3737,11 +3741,12 @@ class Parser:
         #   "prefabs/x.mapdsl"       relative to the including file
         #   "/prefabs/x.mapdsl"      relative to the project root
         #   "${LIB}/x.mapdsl"        environment variable expansion
-        def _expand_env(text: str, where: str) -> tuple[str, bool]:
+        def _expand_env(text: str, where: str) -> tuple[str, bool, bool]:
             env_ok = True
+            env_expanded = False
 
             def repl(mo):
-                nonlocal env_ok
+                nonlocal env_ok, env_expanded
                 var = mo.group(1)
                 if var not in os.environ:
                     env_ok = False
@@ -3751,8 +3756,10 @@ class Parser:
                                 "not set",
                     )
                     return ""
+                env_expanded = True
                 return os.environ[var]
-            return re.sub(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}', repl, text), env_ok
+            expanded = re.sub(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}', repl, text)
+            return expanded, env_ok, env_expanded
 
         _extract_result7 = _parse_include_part9(_expand_env, path, self, os, namespace, m)
         if _extract_result7[0] == 1:
