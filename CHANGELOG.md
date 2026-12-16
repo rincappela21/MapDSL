@@ -24,6 +24,10 @@ All notable changes to MapDSL. The format follows [Keep a Changelog](https://kee
 - Per-shape characterization tests for the reverse recognizers, with known
   gaps marked as non-strict xfails.
 - `requirements-dev.txt`.
+- VBSP-style leak check: `mapdsl check map.vmdsl --leak` floods the void around
+  the world brushes and reports a coarse path when it reaches an entity (or the
+  interior). `func_detail` does not seal, and `skybox = auto` is reported as
+  sealing at compile time.
 - README, LICENSE (MPL-2.0), CONTRIBUTING, a consolidated `docs/` tree and a cleanup plan.
 - Regression check for destructive grid snapping.
 - `arch(..., origin=...)`; `func`/`grid` attributes on multi-brush helpers.

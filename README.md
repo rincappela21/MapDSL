@@ -82,7 +82,7 @@ See [docs/MAPDSL_GUIDE.md](docs/MAPDSL_GUIDE.md) for the full language reference
 | Entities | Full VMF entities, keyvalues, outputs, brush entities, `func_detail`, spawnflags, FGD-driven validation |
 | Surfaces | Per-face materials, `align = world/face/fit`, texture scale/lock, face references, place-on |
 | Extras | Displacements with real vertex grids, scatter, prefabs/includes, presets, visgroups, camera, cordon |
-| Validation | Auto-skybox, spawn-inside-brush checks, reachability, duplicate-plane and degenerate-face checks, asset DB |
+| Validation | Auto-skybox, spawn-inside-brush checks, reachability, VBSP-style leak check (`check --leak`), duplicate-plane and degenerate-face checks, asset DB |
 | Tooling | Preview renderer, reverse converter (VMF -> MapDSL), seeded round-trip fuzzer, round-trip oracle |
 
 More screenshots: [courtyard](docs/images/courtyard.png),

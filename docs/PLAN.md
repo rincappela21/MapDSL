@@ -137,6 +137,11 @@ are internal consolidation, not layout.
 ## Phase 6 — Feature gaps, by value
 
 1. BSP-aware leak/vis validation (the killer feature for AI map generation)
+   - [x] Leak check on the AST (`check --leak`, `midend/leak_check.py`): grid
+         flood fill from outside, exact convex-brush tests, coarse leak path,
+         func_detail does not seal, auto-skybox is noted. Unit-tested.
+   - [ ] Visleaf estimate and func_detail suggestions
+   - [ ] Optional `--bsp`: shell out to vbsp/vvis/vrad when a game dir exists
 2. Texture justify/rotate, `group`/`hidden` blocks, multi-face displacements
 3. Asset/preview gaps and the missing `vmfdsl` subcommands
 
@@ -165,12 +170,20 @@ Return to these after the high-value work; none block other phases.
 - [ ] Expand the `ruff` rule set beyond correctness rules, one rule family at
       a time
 - [ ] Generate the guide's material/model tables from `asset_db.json`
+- [ ] Placement snapping: snap the object position/transform to the declared
+      grid instead of quantizing geometry (author's intended semantics)
+- [ ] Face-local grids: position things on a box face using a grid in the
+      face's own frame (builds on the face-ref / place-on system)
 
 ---
 
 ## Open design questions
 
-- Grid semantics: the spec says coordinates round to the declared grid, but
-  that silently corrupts thin geometry. Current behaviour is noise-only
-  snapping at emit time. If rounding is wanted, apply it when helpers
-  *construct* geometry.
+- Grid semantics (clarified by the author): the grid is meant to snap an
+  object's *placement / transform* (where a brush, prop or entity sits), not
+  the vertices of finished geometry. Current behaviour: helpers use the grid
+  while constructing, and emit-time snapping is noise-only (so it cannot move
+  or collapse a plane). Placement snapping is NOT implemented yet. A related
+  idea: a face-local grid for `place on`/`at` so things can be positioned
+  exactly on a face. The face-ref/place-on infrastructure already exists, so
+  that is still open, not sailed.

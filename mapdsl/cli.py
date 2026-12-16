@@ -135,6 +135,9 @@ def main():
     check_p.add_argument('--assets', help='Path to asset_db.json', default='asset_db.json')
     check_p.add_argument('--fgd', default=argparse.SUPPRESS,
                          help='FGD file (overrides the global --fgd)')
+    check_p.add_argument('--leak', action='store_true',
+                         help='Also run a VBSP-style leak check (world brushes '
+                              'must seal the entities / interior)')
 
     preview_p = sub.add_parser('preview',
                                 help='Render .vmf to flat-shaded PNG (Phase 5)')
@@ -184,7 +187,8 @@ def main():
         ok = compile_file(args.input, output, config, fgd=fgd)
         sys.exit(0 if ok else 1)
     elif args.command == 'check':
-        ok = validate_file(args.input, getattr(args, 'assets', None), config, fgd=fgd)
+        ok = validate_file(args.input, getattr(args, 'assets', None), config,
+                           fgd=fgd, leak=getattr(args, 'leak', False))
         sys.exit(0 if ok else 1)
     elif args.command == 'preview':
         _run_preview(args)
@@ -281,12 +285,13 @@ def _run_preview(args) -> None:
 
 
 def validate_file(input_path: str, asset_db_path: str = None, config=None,
-                  fgd=None):
+                  fgd=None, leak: bool = False):
     """Parse and validate a .vmdsl file against the asset database.
 
     `config` controls which diagnostics are shown / treated as fatal, and
     `fgd` (an ``fgd.FGD``) enables entity-class validation.  Without `config`
-    only errors are shown and only errors are fatal.
+    only errors are shown and only errors are fatal.  `leak` additionally runs
+    the VBSP-style leak check.
     """
     from pathlib import Path
 
@@ -310,7 +315,18 @@ def validate_file(input_path: str, asset_db_path: str = None, config=None,
     print(f"  Brushes: {len(ast.brushes)}", file=sys.stderr)
     print(f"  Entities: {len(ast.entities)}", file=sys.stderr)
     print(f"  Variables: {len(ast.variables)}", file=sys.stderr)
-    
+
+    if leak:
+        from mapdsl.midend.leak_check import check_leaks, format_leak
+        if ast.header.get('skybox') == 'auto':
+            print("Leak check skipped: skybox = auto seals the map at compile time.",
+                  file=sys.stderr)
+        else:
+            result = check_leaks(ast.brushes, ast.entities)
+            print(format_leak(result, input_path), file=sys.stderr)
+            if result.leaked:
+                return False
+
     # Run asset validation if DB is available
     if asset_db_path and Path(asset_db_path).exists():
         from mapdsl.backend.asset_validator import AssetValidator

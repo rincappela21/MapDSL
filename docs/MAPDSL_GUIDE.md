@@ -593,6 +593,23 @@ The skybox wraps ALL brush geometry + entity origins. No leaks.
 
 The compiler checks every `info_player_start` against world brushes. If a spawn is inside a brush, it emits a `spawn_inside_brush` warning.
 
+### Leak Check
+
+`check --leak` mirrors VBSP's leak test before you compile: it floods the void
+around the world brushes and reports a leak if the void reaches an entity (or,
+in a map with no entities, the interior).
+
+```
+python run.py check mymap.vmdsl --leak
+```
+
+- Only world brushes seal. `func_detail` is ignored, exactly as VBSP does.
+- The report includes a coarse path from outside to the leak, so it points at
+  a wall gap instead of just saying "leaked".
+- `skybox = auto` seals the map at compile time, so the check notes it and skips.
+- The grid is adaptive (16 HU minimum, bounded to a few million cells), so it
+  is a fast pre-compile check, not a replacement for VBSP.
+
 ---
 
 ## 13. Texture Alignment
@@ -725,7 +742,7 @@ preview {
 
 ```
 python run.py compile input.vmdsl [-o output.vmf] [--fgd base.fgd]
-python run.py check input.vmdsl [--assets asset_db.json] [--fgd base.fgd]
+python run.py check input.vmdsl [--assets asset_db.json] [--fgd base.fgd] [--leak]
 python run.py preview input.vmf [-o output.png] [--size N] [--views ...] [--cutaway]
 python run.py vmf_to_mapdsl input.vmf -o output.vmdsl [--fgd base.fgd]
 ```
