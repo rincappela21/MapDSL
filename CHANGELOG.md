@@ -40,6 +40,13 @@ All notable changes to MapDSL. The format follows [Keep a Changelog](https://kee
 - Displacements survive winding correction.
 - Malformed brush-helper arguments (wrong arity, impossible shape) are compile
   errors instead of Python tracebacks.
+- Sheared prisms/cylinders are recovered from the wall planes on the tilted cap
+  plane (correct height and shear-pivot-compensated origin) instead of a single
+  cap triangle. Helper coverage on the fixture corpus rose from 77.1% to 85.4%
+  and rejections fell from 12 to 4.
+- The round-trip oracle and the recognition guard compare AABBs with a real
+  1 HU tolerance instead of discontinuous bucketing, which used to reject
+  geometrically identical solids straddling a .5 boundary.
 
 ### Removed
 - Dead `mapdsl.py.bak.*`, the old matplotlib preview backend and generated fixtures in `src/`.

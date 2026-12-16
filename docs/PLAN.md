@@ -99,9 +99,20 @@ are internal consolidation, not layout.
 
 ## Phase 5 — Reverse-conversion fidelity
 
-- [ ] Canonical R·S factorization for sheared boxes (recovers ~7 of 27
-      rejected solids)
-- [ ] Sheared-cylinder recognition path (~11 more)
+- [x] Canonical R·S factorization for sheared boxes (was already implemented
+      as a no-rotation split + QR fallback)
+- [x] Recover sheared cylinders/tilted-cap prisms from wall planes on the
+      actual (tilted) cap plane instead of a cap triangle; fix the height,
+      origin (shear pivot compensation) and share the 2D half-plane clipper.
+      Measured helper coverage on the fixture corpus: **77.1% -> 85.4%**
+      (rejections 12 -> 4)
+- [x] Replace the discontinuous AABB bucketing in the oracle and guard with a
+      real 1 HU tolerance
+- [ ] Two `wedge_shear` solids are still claimed by `prism_shear` and
+      rejected (the cap pair is not the triangular end); fix the cap
+      selection or let the wedge path win first
+- [ ] `interact_bevel_near_subtract` (chamfer) and
+      `transform_shear_cyl_1` (rotated+sheared cylinder) remain
 - [ ] Small committed real-world fixtures; large-map runs stay opt-in
 - [ ] Expand the fuzzer; track volume-delta severity, not just pass/fail
 

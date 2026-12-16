@@ -116,43 +116,16 @@ def _convex_hull_2d(points: list) -> Optional[list]:
     return hull
 
 
-def _profile_from_wall_planes(wall_faces, cap_axis_idx, cap_plane):
-    """Recover the cross-section polygon from the wall half-spaces.
+def _clip_halfplanes_2d(planes: list, pts: list):
+    """Intersect 2D half-spaces (a x + b y <= d) and return the polygon.
 
-    The profile's vertices are where adjacent wall planes meet, so intersecting
-    the walls is exact while the walls' stored points are not: a decompiled
-    brush carries three arbitrary points per face, and on an axis-aligned
-    profile those happen to be corners but on a *rotated* profile they sit
-    mid-edge.  The old point-hull route therefore produced a smaller polygon
-    and its "every projected point is a hull corner" test refused a solid that
-    `prism()` reproduces exactly (ROADMAP 5.5 item 3).
+    `pts` are points known to lie on the boundary; every one must remain
+    inside the intersection, otherwise the solid is not a convex extrusion of
+    these walls and a prism() emission would invent a shape.
 
-    Returns CCW vertices starting at the lexicographically smallest corner (the
-    order `_convex_hull_2d` produced, so an axis-aligned profile comes out
-    exactly as before), or None when the half-spaces do not bound a convex
-    polygon containing every wall point.
+    Returns CCW vertices starting at the lexicographically smallest corner,
+    snapped to the 1/16 HU write grid, or None.
     """
-    perp = [i for i in range(3) if i != cap_axis_idx]
-    planes = []
-    pts = []
-    for w in wall_faces:
-        n = w.normal
-        nl = math.sqrt(sum(float(c) ** 2 for c in n))
-        if nl < 1e-9 or not w.points:
-            return None
-        a = float(n[perp[0]]) / nl
-        b = float(n[perp[1]]) / nl
-        na = float(n[cap_axis_idx]) / nl
-        if abs(a) < 1e-6 and abs(b) < 1e-6:
-            return None
-        # The wall's plane is n.p = d.  Slice it at the cross-section plane
-        # (axis = cap_plane) so a small residual axis component is projected
-        # exactly instead of being folded into the offset.
-        d = sum(a * float(p[perp[0]]) + b * float(p[perp[1]])
-                + na * float(p[cap_axis_idx]) for p in w.points) / len(w.points)
-        planes.append((a, b, d - na * cap_plane))
-        for p in w.points:
-            pts.append((float(p[perp[0]]), float(p[perp[1]])))
     if len(planes) < 3 or not pts:
         return None
 
@@ -210,6 +183,81 @@ def _profile_from_wall_planes(wall_faces, cap_axis_idx, cap_plane):
         profile.reverse()
     start = profile.index(min(profile))
     return profile[start:] + profile[:start]
+
+
+def _profile_from_wall_planes(wall_faces, cap_axis_idx, cap_plane):
+    """Recover the cross-section polygon from the wall half-spaces.
+
+    The profile's vertices are where adjacent wall planes meet, so intersecting
+    the walls is exact while the walls' stored points are not: a decompiled
+    brush carries three arbitrary points per face, and on an axis-aligned
+    profile those happen to be corners but on a *rotated* profile they sit
+    mid-edge.  The old point-hull route therefore produced a smaller polygon
+    and its "every projected point is a hull corner" test refused a solid that
+    `prism()` reproduces exactly (ROADMAP 5.5 item 3).
+
+    Returns CCW vertices starting at the lexicographically smallest corner (the
+    order `_convex_hull_2d` produced, so an axis-aligned profile comes out
+    exactly as before), or None when the half-spaces do not bound a convex
+    polygon containing every wall point.
+    """
+    perp = [i for i in range(3) if i != cap_axis_idx]
+    planes = []
+    pts = []
+    for w in wall_faces:
+        n = w.normal
+        nl = math.sqrt(sum(float(c) ** 2 for c in n))
+        if nl < 1e-9 or not w.points:
+            return None
+        a = float(n[perp[0]]) / nl
+        b = float(n[perp[1]]) / nl
+        na = float(n[cap_axis_idx]) / nl
+        if abs(a) < 1e-6 and abs(b) < 1e-6:
+            return None
+        # The wall's plane is n.p = d.  Slice it at the cross-section plane
+        # (axis = cap_plane) so a small residual axis component is projected
+        # exactly instead of being folded into the offset.
+        d = sum(a * float(p[perp[0]]) + b * float(p[perp[1]])
+                + na * float(p[cap_axis_idx]) for p in w.points) / len(w.points)
+        planes.append((a, b, d - na * cap_plane))
+        for p in w.points:
+            pts.append((float(p[perp[0]]), float(p[perp[1]])))
+    return _clip_halfplanes_2d(planes, pts)
+
+
+def _profile_from_tilted_cap(wall_faces, cap_axis_idx, shear_perp,
+                             cap_plane_const):
+    """Recover the cross-section on a TILTED cap plane.
+
+    The cap plane is ``axis = r . (u, v) + c`` (``r`` is the recovered
+    axis-shift shear).  A wall plane ``n . p = d`` intersects it in the 2D line
+
+        (n_u + n_axis * r_u) u + (n_v + n_axis * r_v) v = d - n_axis * c
+
+    which is the exact wall/cap intersection.  Returns the same polygon
+    format as `_profile_from_wall_planes`, or None.
+    """
+    perp = [i for i in range(3) if i != cap_axis_idx]
+    planes = []
+    pts = []
+    for w in wall_faces:
+        n = w.normal
+        nl = math.sqrt(sum(float(c) ** 2 for c in n))
+        if nl < 1e-9 or not w.points:
+            return None
+        na = float(n[cap_axis_idx]) / nl
+        a0 = float(n[perp[0]]) / nl
+        b0 = float(n[perp[1]]) / nl
+        a = a0 + na * shear_perp[0]
+        b = b0 + na * shear_perp[1]
+        if abs(a) < 1e-6 and abs(b) < 1e-6:
+            return None
+        d0 = sum(a0 * float(p[perp[0]]) + b0 * float(p[perp[1]])
+                 + na * float(p[cap_axis_idx]) for p in w.points) / len(w.points)
+        planes.append((a, b, d0 - na * cap_plane_const))
+        for p in w.points:
+            pts.append((float(p[perp[0]]), float(p[perp[1]])))
+    return _clip_halfplanes_2d(planes, pts)
 
 
 def _order_polygon_ccw(points: list) -> list:
@@ -604,11 +652,15 @@ def recognize_prism_sheared(solid) -> Optional[PrismRec]:
             return miss("candidate caps are walls: another face is not "
                         "parallel to the extrusion axis")
 
-    # The shear parameters are: szx = -n_x/n_z, szy = -n_y/n_z
-    # (for axis=z). For other axes, the formula is analogous.
+    # The cap planes are n . p = d.  Orient the normal to positive axis so a
+    # cap plane can be written  axis = r . (u, v) + c.  That r is exactly the
+    # axis-shift shear the forward path applies (z' = z + szx*x + szy*y).
     n_axis = n1[axis_idx]
     if abs(n_axis) < 0.01:
         return miss(f"cap normal has only {abs(n_axis):.3f} on its own axis")
+    if n_axis < 0:
+        n1 = tuple(-c for c in n1)
+        n_axis = -n_axis
     sz_axis_0 = -n1[perp_axes[0]] / n_axis
     sz_axis_1 = -n1[perp_axes[1]] / n_axis
 
@@ -623,50 +675,26 @@ def recognize_prism_sheared(solid) -> Optional[PrismRec]:
 
     if abs(sz_axis_0) > 2.0 or abs(sz_axis_1) > 2.0:
         return miss(f"implausible shear ({sz_axis_0:.2f}, {sz_axis_1:.2f})")
+    r_perp = (sz_axis_0, sz_axis_1)
 
-    # Recover the bottom profile by inverse-shearing the bottom cap vertices.
-    # The bottom cap is the one with the lower axis-coordinate.
-    cap1_pts = list(cap1[2].points)
-    cap2_pts = list(cap2[2].points)
-    cap1_axis_vals = [float(p[axis_idx]) for p in cap1_pts]
-    cap2_axis_vals = [float(p[axis_idx]) for p in cap2_pts]
-    cap1_avg = sum(cap1_axis_vals) / len(cap1_axis_vals)
-    cap2_avg = sum(cap2_axis_vals) / len(cap2_axis_vals)
-    if cap1_avg < cap2_avg:
-        bottom_pts = cap1_pts
-    else:
-        bottom_pts = cap2_pts
-        n1 = cap2[1]
-        n_axis = n1[axis_idx]
-        sz_axis_0 = -n1[perp_axes[0]] / n_axis
-        sz_axis_1 = -n1[perp_axes[1]] / n_axis
-
-    # Compute height (along the axis direction, accounting for tilt)
-    z_vals = [float(p[axis_idx]) for p in cap1_pts + cap2_pts]
-    height = max(z_vals) - min(z_vals)
+    # Cap plane constants along the oriented normal.  Every stored cap point
+    # lies on its plane, so min/max are the two planes exactly.
+    cap_vals = [sum(n1[i] * float(p[i]) for i in range(3))
+                for cap in (cap1, cap2) for p in cap[2].points]
+    c_lo = min(cap_vals) / n_axis
+    c_hi = max(cap_vals) / n_axis
+    height = c_hi - c_lo
     if height < 1.0:
         return miss(f"height {height:.2f} < 1.0")
 
-    # Recover bottom profile (inverse-shear the bottom vertices)
-    # For Z-shift shear: z' = z + szx*x + szy*y
-    # To recover the original (unsheared) bottom profile, we just take the
-    # (perp_0, perp_1) coordinates — they are NOT affected by Z-shift shear.
-    profile = []
-    for p in bottom_pts:
-        x = float(p[perp_axes[0]])
-        y = float(p[perp_axes[1]])
-        profile.append((x, y))
-
-    # Deduplicate profile points (preserve order)
-    seen = set()
-    unique_profile = []
-    for pt in profile:
-        key = (round(pt[0], 2), round(pt[1], 2))
-        if key not in seen:
-            seen.add(key)
-            unique_profile.append(pt)
-    if len(unique_profile) < 3:
-        return miss(f"{len(unique_profile)} distinct profile points < 3")
+    # Recover the profile from the WALL planes on the tilted bottom cap.  The
+    # cap's stored points are just three arbitrary points on its plane (a cap
+    # is one side, even for a 12-gon cylinder), so they cannot describe the
+    # cross-section; the walls can.
+    wall_faces = [f for i, f in enumerate(faces) if i not in cap_ids]
+    profile = _profile_from_tilted_cap(wall_faces, axis_idx, r_perp, c_lo)
+    if profile is None:
+        return miss("tilted-cap profile did not bound a convex polygon")
 
     # Build shear tuple (6-element form)
     shear_world = [0.0] * 6
@@ -682,12 +710,40 @@ def recognize_prism_sheared(solid) -> Optional[PrismRec]:
 
     mat = _dominant_material(solid.sides)
 
+    # The forward prism applies shear about the geometric center of the sides
+    # it built (mean of all plane points), not about the world origin.  That
+    # center is triangulation-weighted, so derive it from the same helper
+    # instead of assuming the profile centroid: origin must cancel the pivot
+    # term  r . center  for the cap plane to land on c_lo.
+    from types import SimpleNamespace
+    from mapdsl.midend.brush_helpers import prism as _forward_prism
+    _prof3d = []
+    for _u, _v in profile:
+        _vals = [0.0, 0.0, 0.0]
+        _vals[perp_axes[0]] = _u
+        _vals[perp_axes[1]] = _v
+        _prof3d.append(SimpleNamespace(x=_vals[0], y=_vals[1], z=_vals[2]))
+    _base = _forward_prism(_prof3d, height, axis_name, mat)
+    _n = 0
+    _sum = [0.0, 0.0]
+    for _side in _base:
+        for _pt in (_side.plane.p1, _side.plane.p2, _side.plane.p3):
+            _vals = (float(_pt.x), float(_pt.y), float(_pt.z))
+            _sum[0] += _vals[perp_axes[0]]
+            _sum[1] += _vals[perp_axes[1]]
+            _n += 1
+    if _n == 0:
+        return miss("forward prism produced no sides to locate the shear pivot")
+    pivot_u, pivot_v = _sum[0] / _n, _sum[1] / _n
+    origin = c_lo + sz_axis_0 * pivot_u + sz_axis_1 * pivot_v
+
     return PrismRec(
-        profile=unique_profile,
+        profile=profile,
         height=height,
         axis=axis_name,
         material=mat,
         shear=tuple(shear_world),
+        origin=float(origin) if abs(origin) > 0.001 else None,
     )
 
 def _try_prism_cutter(faces: list, gap_min: tuple, gap_max: tuple,

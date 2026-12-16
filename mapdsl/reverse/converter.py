@@ -2630,22 +2630,19 @@ def _aabb(sides):
 
 
 def _aabb_matches(sides_a, sides_b, eps: float = 1.0) -> bool:
-    """True if the two brushes have the same AABB *as the harness compares it*.
+    """True if the two brushes have AABBs within `eps` HU on every axis.
 
-    `tests/run_tests.py` decides PASS/FAIL from `vmf_roundtrip_check.py` by
-    rounding each AABB coordinate to the nearest `eps` (1 HU) and requiring
-    equality, so an error of 0.13 HU fails whenever it straddles a .5 boundary
-    (`shear_wedge`: 166.40 vs 166.53 -> 166 vs 167).  A guard tolerance cannot
-    express that, so the guard applies the rule itself; otherwise it can accept
-    a fit that the suite then reports as a regression, which is exactly what
-    happened to `rotbox_z_15` and `shear_wedge`.
+    This mirrors `mapdsl.reverse.roundtrip_check.aabbs_match`, which the
+    round-trip harness uses: an actual tolerance, not bucketing to the nearest
+    eps.  Bucketing is discontinuous at .5 boundaries and rejected
+    geometrically identical conversions (a 0.001 HU difference flipping a
+    bucket), which is a false negative, not a safety property.
     """
     a = _aabb(sides_a)
     b = _aabb(sides_b)
     if a is None or b is None:
         return False
-    return all((lambda va, vb: (round(va / eps) * eps) == (round(vb / eps) * eps))(a[i], b[i])
-               for i in range(6))
+    return all(abs(a[i] - b[i]) <= eps for i in range(6))
 
 
 def _volumes_match(sides_a, sides_b,
@@ -3029,6 +3026,9 @@ class MapDSLEmitter:
         self.validate_recognitions = validate_recognitions
         self.n_validated = 0
         self.n_rejected = 0
+        # (brush name, rejected kind) for every candidate the guard refused.
+        # Used by tests/diagnose_rejections.py to drive recognition work.
+        self.rejected_candidates: list = []
         # Memoise by the solid's plane set — maps repeat identical geometry.
         self._validation_cache: dict = {}
         # Recognition strategies to skip for the solid currently being emitted.
@@ -3100,6 +3100,7 @@ class MapDSLEmitter:
                 if self.stats.get(stat_key):
                     self.stats[stat_key] -= 1
                 self.n_rejected += 1
+                self.rejected_candidates.append((name, kind))
                 suppressed.add(kind)
                 if len(suppressed) >= self._MAX_REJECTIONS:
                     break

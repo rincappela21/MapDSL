@@ -406,8 +406,31 @@ def compare_attributes(a_path: str, b_path: str) -> list:
 
 
 def fmt_pt(p, eps=0.5):
-    """Round to grid for stable comparison."""
+    """Round to grid for stable display."""
     return tuple(round(v / eps) * eps for v in p)
+
+
+def aabbs_match(a: list, b: list, eps: float = 1.0) -> bool:
+    """True if two lists of 6-tuples (min + max) agree within *eps*.
+
+    Comparison used to bucket each coordinate to the nearest eps.  That is
+    discontinuous: two solids 0.001 HU apart can land in different buckets
+    whenever a bound sits on a .5 boundary, so a geometrically identical
+    conversion was reported as different.  Comparing the coordinates
+    directly is what "within epsilon" was always meant to mean.
+    """
+    if len(a) != len(b):
+        return False
+
+    def _order_key(aabb):
+        # Sort on a canonical form: a -7e-14 coordinate reorders the list
+        # against a 0.0 one even though the solids are identical.
+        return tuple(0.0 if abs(v) < 1e-6 else v for v in aabb)
+
+    for aa, bb in zip(sorted(a, key=_order_key), sorted(b, key=_order_key)):
+        if any(abs(x - y) > eps for x, y in zip(aa, bb)):
+            return False
+    return True
 
 
 def main():
@@ -431,12 +454,14 @@ def main():
     print(f"  solids: {len(b_solids)}")
     print(f"  entities: {len(b_ents)}")
 
-    # Compare solid AABBs (rounded).
+    # Compare solid AABBs within a real tolerance.
     eps = 1.0
+    a_raw = [tuple(s[0]) + tuple(s[1]) for s in a_solids]
+    b_raw = [tuple(s[0]) + tuple(s[1]) for s in b_solids]
     a_aabbs = sorted([fmt_pt(s[0], eps) + fmt_pt(s[1], eps) for s in a_solids])
     b_aabbs = sorted([fmt_pt(s[0], eps) + fmt_pt(s[1], eps) for s in b_solids])
 
-    if a_aabbs == b_aabbs:
+    if aabbs_match(a_raw, b_raw, eps):
         print(f"\n[PASS] Solid AABBs match ({len(a_aabbs)} solids, eps={eps} HU)")
     else:
         print(f"\n[FAIL] Solid AABBs differ")

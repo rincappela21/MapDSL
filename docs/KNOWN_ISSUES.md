@@ -22,9 +22,11 @@ A living index of what is still open. The full feature-gap list is in
 - Recognizer dispatch is first-match, not fidelity-ranked: when two fits both
   look valid, the earlier one in `reverse/registry.py` wins. The registry is
   the place to add a cheap candidate score later.
-- 27 solids on the 91-fixture corpus are rejected by the self-validation guard
-  and fall back to `raw` (~75% helper coverage). Highest-value fix: canonical
-  R·S factorization for sheared boxes.
+- 4 solids on the 91-fixture corpus are still rejected by the self-validation
+  guard and fall back to `raw` (**85.4%** helper coverage with the guard on,
+  measured after the sheared-prism fix). Remaining: two `wedge_shear` solids
+  mis-claimed by `prism_shear`, one chamfer near a subtract cutter, and one
+  rotated+sheared cylinder.
 - Per-face `uaxis`/`vaxis` are not carried through recognized helper forms, so
   they are re-derived on emission.
 - Large real-map fixtures live in the ignored `tests/out/`; a clean clone cannot

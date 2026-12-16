@@ -354,6 +354,10 @@ What was actually wrong, in the order it was found:
 
 ### Remaining rejections (27 solids, documented rather than hidden)
 
+> **Update:** the sheared-prism recovery in Phase 5 cut this to **4 rejections**
+> (85.4% helper coverage with the guard on). The current list is in
+> [KNOWN_ISSUES.md](KNOWN_ISSUES.md); the table below is the original snapshot.
+
 | Claim that was rejected | Count | Fixtures | Measured cause |
 |---|---|---|---|
 | `prism_shear` | 18 | `cyl_shear3_*`, `cyl_shear6_*`, `cyl_shear_scale_*`, `transform_shear_cyl_1`, `prism_shear_1/3/5`, `wedge_shear_0/1/3`, `cyl_ellip_rot30_x2_x` | The sheared-prism fit reaches these first and models them as an extruded polygon with tilted caps; re-compiled, the cap normals/offsets differ from the original. Sheared **cylinders** would need the cylinder recognizer's own `shear=` path to win here — it currently returns `None` for these, so a prism guess is tried instead and rejected. |
