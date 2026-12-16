@@ -58,7 +58,6 @@ def test_sheared_wedge():
     assert em.stats["raw"] == 0
 
 
-@pytest.mark.xfail(reason="rotated + sheared cylinder: no combined fit yet")
 def test_rotated_and_sheared_cylinder():
     _text, em = _reverse(
         'brush "src" { cylinder((128 128 0) 64 256 12 "z" "dev/dev_measurewall01a") }\n'

@@ -114,12 +114,18 @@ are internal consolidation, not layout.
       real 1 HU tolerance
 - [x] General sheared-prism fit (`reverse/sheared_fit.py`) as a fallback: solve
       the six shear components from `S e = V/H` and `S^T N = (N . V/H) e`,
-      measure `origin` by simulating the forward helper, and gate candidates on
-      cap congruence, emitted volume and AABB. The two `wedge_shear` solids are
-      recovered. Helper coverage: **85.4% -> 88.5%**; rejected candidates
-      **4 -> 2**.
-- [ ] `interact_bevel_near_subtract` (chamfer adjacent to a subtract cutter)
-      and `transform_shear_cyl_1` (rotated+sheared cylinder) remain
+      pre-compensate the profile for the forward helper's shear pivot, measure
+      `origin` by simulating the helper, and gate candidates on cap congruence,
+      emitted volume and AABB. Sheared wedges and the rotated+sheared cylinder
+      are recovered. Helper coverage with the guard on: **75% -> 94.8%**,
+      now equal to coverage with the guard off (validation costs no fidelity).
+- [x] Chamfer edge form is verified by construction (build the edge form and
+      compare half-spaces) instead of demoting large amounts to a clip.
+- [ ] 5 solids still fall back to `raw`, but none because the guard rejected a
+      good fit: they have no recognizer candidate at all (complex CSG groups
+      and shapes outside the current families). The one remaining rejected
+      candidate (`cylinder_rot` on a rotated+sheared cylinder) is recovered by
+      the prism fallback, so it costs no fidelity.
 - [x] Per-shape characterization tests (`tests/unit/test_recognizer_characterization.py`):
       compile a small shape, reverse it, assert the surviving helper family;
       known gaps are non-strict xfails

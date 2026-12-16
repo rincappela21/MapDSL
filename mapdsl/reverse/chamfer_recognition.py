@@ -642,20 +642,34 @@ def recognize_chamfer(solid) -> Optional[ChamferRec]:
         amount = (d_corner - chamfer_face.plane_d) / divisor
         if amount < 0.5:
             return miss(f"bevel amount {amount:.2f} < 0.5")
-        min_dim = min(mx[i] - mn[i] for i in range(3))
-        if amount > min_dim / 2 + 1.0:
-            # Amount too large for a bevel — this is actually a 45° clip
-            # that cuts through the full face. Treat as clip, not bevel.
-            is_bevel = False  # Fall through to clip path
-        else:
-            return ChamferRec(
-                min=tuple(float(c) for c in mn),
-                max=tuple(float(c) for c in mx),
-                material=mat,
-                is_bevel=True,
-                edge=edge,
-                amount=float(amount),
-            )
+        # Verify the edge form by construction instead of guessing from the
+        # amount: a genuine chamfer can exceed half the smallest dimension (a
+        # 32-HU chamfer on a 24-HU-thick slab), while a 45-degree clip that
+        # removes a whole face cannot be reproduced by it.  Build the helper
+        # output and compare oriented half-spaces.
+        from mapdsl.midend.brush_helpers import chamfer as _forward_chamfer
+        from mapdsl.frontend.ast_nodes import Coord
+        try:
+            _edge_sides = _forward_chamfer(Coord(*mn), Coord(*mx), edge,
+                                          float(amount), mat)
+        except Exception:
+            _edge_sides = None
+        if _edge_sides is not None:
+            from mapdsl.reverse.converter import (_halfspace_set,
+                                                  _halfspace_sets_match_within)
+            _hs_solid = _halfspace_set(solid.sides)
+            _hs_edge = _halfspace_set(_edge_sides)
+            if (_hs_edge == _hs_solid
+                    or _halfspace_sets_match_within(_hs_solid, _hs_edge)):
+                return ChamferRec(
+                    min=tuple(float(c) for c in mn),
+                    max=tuple(float(c) for c in mx),
+                    material=mat,
+                    is_bevel=True,
+                    edge=edge,
+                    amount=float(amount),
+                )
+        is_bevel = False  # Fall through to the clip path
 
     if not is_bevel:
         # --- Clip path (arbitrary angle or 45° corner clip) ---

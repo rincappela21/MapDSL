@@ -180,12 +180,37 @@ def fit_sheared_prism(solid, faces, cap_candidates, axis_of_normal,
         if det < 0.1:
             continue
         S_inv = np.linalg.inv(S)
+        shear = (round(float(A[0, 1]), 5), round(float(A[0, 2]), 5),
+                 round(float(A[1, 0]), 5), round(float(A[1, 2]), 5),
+                 round(float(A[2, 0]), 5), round(float(A[2, 1]), 5))
+        mat = dominant_material(solid.sides)
 
-        profile = []
-        for pt in lo3:
-            q = S_inv @ pt
-            profile.append((round(float(q[perp[0]]) * 16) / 16,
-                            round(float(q[perp[1]]) * 16) / 16))
+        # The forward shear pivots about C, the mean of the sides' plane
+        # points, so the emitted bottom polygon is S(P - C) + C, not S.P.
+        # Pre-compensate the profile for that pivot (C depends on the profile,
+        # so iterate; it converges in a couple of passes).
+        def _pivot(profile2d):
+            base = _forward_prism(_as_profile(profile2d, perp), H, axis_name, mat)
+            acc = np.zeros(3)
+            n = 0
+            for side in base:
+                for pt in (side.plane.p1, side.plane.p2, side.plane.p3):
+                    acc += np.array([float(pt.x), float(pt.y), float(pt.z)])
+                    n += 1
+            return acc / max(n, 1)
+
+        eye_minus_s = np.eye(3) - S
+        L = S[np.ix_(perp, perp)]
+        L_inv = np.linalg.inv(L)
+        lo2 = [np.array((float(pt[perp[0]]), float(pt[perp[1]]))) for pt in lo3]
+        prof2d = [tuple(L_inv @ q) for q in lo2]
+        for _ in range(3):
+            C = _pivot(prof2d)
+            shift = (eye_minus_s @ C)[perp]
+            prof2d = [tuple(L_inv @ (q - shift)) for q in lo2]
+
+        profile = [(round(float(u) * 16) / 16, round(float(vv) * 16) / 16)
+                   for u, vv in prof2d]
         dedup = []
         for pt in profile:
             if not dedup or pt != dedup[-1]:
@@ -194,17 +219,11 @@ def fit_sheared_prism(solid, faces, cap_candidates, axis_of_normal,
             dedup.pop()
         if len(dedup) < 3:
             continue
-
         if not volumes_match(dedup, H, solid_vol, shear_det=abs(det)):
             continue
 
-        shear = (round(float(A[0, 1]), 5), round(float(A[0, 2]), 5),
-                 round(float(A[1, 0]), 5), round(float(A[1, 2]), 5),
-                 round(float(A[2, 0]), 5), round(float(A[2, 1]), 5))
-        mat = dominant_material(solid.sides)
-
-        # Measure the origin: run the helper without shear to get its pivot,
-        # then with shear to get the bottom cap plane, and offset to d_lo.
+        # Measure the origin: shear the real sides and offset the bottom cap
+        # plane onto the original one.
         base = _forward_prism(_as_profile(dedup, perp), H, axis_name, mat)
         sheared = _apply_shear_to_sides(base, shear)
         min_np = min(float(np.dot(N, [float(p.x), float(p.y), float(p.z)]))

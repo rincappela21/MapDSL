@@ -50,9 +50,13 @@ All notable changes to MapDSL. The format follows [Keep a Changelog](https://kee
   cap triangle. Helper coverage on the fixture corpus rose from 77.1% to 85.4%
   and rejections fell from 12 to 4.
 - General sheared-prism fallback (`reverse/sheared_fit.py`): solves all six
-  shear components and measures the origin by simulating the forward helper,
-  gated on cap congruence, emitted volume and AABB. Helper coverage is now
-  88.5% with 2 rejected candidates (down from 4).
+  shear components, pre-compensates the profile for the forward helper's shear
+  pivot and measures the origin by simulation, gated on cap congruence, emitted
+  volume and AABB. Helper coverage with the guard on is now **94.8%**, equal to
+  the no-guard number.
+- Chamfer recognition verifies the edge form by construction instead of
+  demoting large chamfers to clips, so a 32-HU chamfer on a 24-HU slab is
+  emitted as the edge form that reproduces it.
 - Sheared-prism cap detection now requires the cap planes to be parallel
   within one degree, so a wedge's bottom/slope pair is no longer falsely
   claimed (two fewer wasted recompiles per corpus run).
