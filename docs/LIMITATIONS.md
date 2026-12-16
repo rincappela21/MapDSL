@@ -26,7 +26,7 @@ operation — `A = (0 0 0)-(128 128 128)`, `B = (64 64 0)-(192 192 128)`.*
   overlap). It used to emit *nothing*: the parser marks a CSG helper's `ref()`
   arguments `_csg_consumed` after the helper returns, and `union_brushes`
   returned those same brush objects, so consuming the inputs consumed the
-  result. `union_brushes` now returns detached copies; `src/verify_fixes.py`
+  result. `union_brushes` now returns detached copies; `tests/verify_fixes.py`
   checks that the emitted VMF contains both boxes and that `subtract` /
   `intersect` still consume their inputs.
 - Clipping is implemented with `scipy.spatial` (`HalfspaceIntersection` /

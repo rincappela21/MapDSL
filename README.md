@@ -97,7 +97,7 @@ geometry even when it is not pretty MapDSL.
 
 - Round-trip harness: **91/91 fixtures** compile -> reverse -> recompile with matching geometry.
 - Seeded fuzzer: **200/200** iterations clean in CI (1000+ locally).
-- Regression checks: **162** in `src/verify_fixes.py`.
+- Regression checks: **162** in `tests/verify_fixes.py`.
 
 Known gaps are tracked in [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 
@@ -105,7 +105,7 @@ Known gaps are tracked in [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 
 | Path | Contents |
 |---|---|
-| `src/` | Compiler, reverse converter, recognizers, preview renderer |
+| `mapdsl/` | Package: `frontend/` (lexer, parser, AST), `midend/` (geometry, CSG, displacements), `backend/` (VMF emitter, FGD), `reverse/` (VMF -> MapDSL + recognizers), `preview/` |
 | `tests/` | Round-trip fixtures, fuzzer, coverage scripts, test drivers |
 | `examples/` | Small maps covering the language features |
 | `docs/` | Language guide, spec, limitations, roadmap, audits, cleanup plan |
@@ -126,7 +126,7 @@ python tests/run_tests.py --filter cylinder
 ```
 
 The pytest layer holds the unit tests plus a wrapper around the legacy
-regression script (`src/verify_fixes.py`, 160+ checks). Coverage is measured but
+regression script (`tests/verify_fixes.py`, 160+ checks). Coverage is measured but
 still low while the script is ported:
 
 ```bash

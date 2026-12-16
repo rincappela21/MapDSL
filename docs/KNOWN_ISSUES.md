@@ -35,7 +35,7 @@ preview features, and the remaining error-recovery classes.
 
 ## Tooling and tests
 
-- The pytest layer covers ~10% of `src/`; the round-trip and fuzz suites run in
+- The pytest layer covers ~10% of `mapdsl/`; the round-trip and fuzz suites run in
   subprocesses and are not counted. The 160+ legacy checks are wrapped, not yet
   ported to individual pytest tests.
 - `ruff` runs correctness rules only; the default rule set still reports

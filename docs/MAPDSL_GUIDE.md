@@ -724,11 +724,15 @@ preview {
 ## 18. CLI Reference
 
 ```
-python3 mapdsl.py [global flags] compile input.vmdsl [-o output.vmf] [--fgd base.fgd]
-python3 mapdsl.py [global flags] check input.vmdsl [--assets asset_db.json] [--fgd base.fgd]
-python3 mapdsl.py preview input.vmf [-o output.png] [--size N] [--views ...] [--cutaway]
-python3 vmf_to_mapdsl.py input.vmf -o output.vmdsl [--fgd base.fgd]
+python run.py compile input.vmdsl [-o output.vmf] [--fgd base.fgd]
+python run.py check input.vmdsl [--assets asset_db.json] [--fgd base.fgd]
+python run.py preview input.vmf [-o output.png] [--size N] [--views ...] [--cutaway]
+python run.py vmf_to_mapdsl input.vmf -o output.vmdsl [--fgd base.fgd]
 ```
+
+After `pip install -e .` the same commands are available as `mapdsl ...`
+and `vmf-to-mapdsl ...`, or as `python -m mapdsl ...` /
+`python -m mapdsl.reverse.converter ...` without installing.
 
 Global flags: `--strict`, `--no-warn <class>`, `-v`, `--validate-only`, `--fgd <file>`
 

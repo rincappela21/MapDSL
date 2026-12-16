@@ -70,15 +70,23 @@ asset tables remain hand-maintained and are tracked in `KNOWN_ISSUES.md`.
 
 ## Phase 4 — Code consolidation
 
-- [ ] Package layout: `mapdsl/` with `frontend/`, `midend/`, `backend/`,
-      `reverse/`, `preview/`, `cli/`
-- [ ] Extract shared modules: `geometry.py`, `vmf_kv.py`, `errors.py`
-- [ ] Delete duplicate wrappers and dead code
+- [x] Package layout: `mapdsl/` with `frontend/`, `midend/`, `backend/`,
+      `reverse/`, `preview/`, and `cli.py`
+- [x] Delete duplicate wrappers and dead code (root converter shim,
+      `src/run_tests.py`, old preview backend)
+- [ ] Extract shared modules: geometry (plane/axis math), VMF key-value
+      writing, error helpers
+- [ ] Unify overlapping helper implementations (cylinder -> prism, wedge,
+      frustum, chamfer/clip) behind the intent-named wrappers
 - [ ] Refactor the worst functions (>120 lines) only as they are touched,
       with regression tests first (59 functions are >= 120 lines today)
 
 **Exit:** no file over ~1.5k lines, one copy of each shared routine, real
 package imports (no `sys.path` bootstraps).
+
+The package move is done: every module now imports through `mapdsl.*`, there
+are no `sys.path` bootstraps, and the suite stays green. The remaining items
+are internal consolidation, not layout.
 
 ---
 

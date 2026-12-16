@@ -33,14 +33,14 @@ A map that fails to round-trip is worth more than a description. Attach:
 - the command you ran,
 - the expected and actual output (a preview PNG helps for geometry bugs).
 
-The round-trip oracle is `src/vmf_roundtrip_check.py`; it compares solid AABBs, entity
+The round-trip oracle is `mapdsl/reverse/roundtrip_check.py`; it compares solid AABBs, entity
 counts and a decomposition-insensitive volume, so a failure means the geometry really is
 different -- not that the compiler chose a different brush decomposition.
 
 ## Adding a test
 
 - Language/compiler bugs: add a fixture under `tests/vmdsl/<area>/` and, for a specific
-  regression, a check in `src/verify_fixes.py`.
+  regression, a check in `tests/verify_fixes.py`.
 - Reverse-converter bugs: add the source `.vmf` and a case to `tests/run_realworld_tests.py`
   or the relevant matrix generator.
 - Fuzzer findings: keep the minimized repro written to `tests/fuzz_failures/` and mention

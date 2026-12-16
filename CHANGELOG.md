@@ -6,6 +6,11 @@ All notable changes to MapDSL. The format follows [Keep a Changelog](https://kee
 
 ### Added
 - `pyproject.toml` with `mapdsl` and `vmf-to-mapdsl` console scripts.
+- Restructured `src/` into the `mapdsl` package: `frontend/` (lexer, parser,
+  AST), `midend/` (geometry, CSG, displacements, scatter, face refs),
+  `backend/` (emitter, FGD, assets), `reverse/` (VMF -> MapDSL converter and
+  recognizers) and `preview/`. Imports are real package imports; the
+  `sys.path` bootstraps are gone.
 - pytest scaffolding (`tests/unit/`, `tests/conftest.py`) with unit tests for the
   lexer, parser, brush helpers and emitter, plus a wrapper around the legacy
   regression script; coverage configuration.
@@ -32,6 +37,8 @@ All notable changes to MapDSL. The format follows [Keep a Changelog](https://kee
 
 ### Removed
 - Dead `mapdsl.py.bak.*`, the old matplotlib preview backend and generated fixtures in `src/`.
+- The root `vmf_to_mapdsl.py` shim and the stale `src/run_tests.py` smoke runner;
+  `python -m mapdsl` / `python -m mapdsl.reverse.converter` replace them.
 
 ## [0.1.0] - unreleased
 

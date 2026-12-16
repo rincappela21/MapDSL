@@ -31,11 +31,11 @@ find_python() {
 }
 
 if ! PYTHON="$(find_python)"; then
-    echo "ERROR: no Python interpreter found. Install Python 3.8+ first." >&2
+    echo "ERROR: no Python interpreter found. Install Python 3.10+ first." >&2
     exit 1
 fi
 
-"$PYTHON" -c 'import sys; assert sys.version_info >= (3, 8), "Python 3.8+ required"'
+"$PYTHON" -c 'import sys; assert sys.version_info >= (3, 10), "Python 3.10+ required"'
 
 echo "=== MapDSL Virtual Environment Setup ==="
 echo "Project root: $MAPDSL_ROOT"

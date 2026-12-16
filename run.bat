@@ -23,7 +23,7 @@ REM Last resort: an interpreter inside the venv (Windows layout, then POSIX).
 if not defined PYTHON call :try_file "%MAPDSL_ROOT%.venv\Scripts\python.exe"
 if not defined PYTHON call :try_file "%MAPDSL_ROOT%.venv\bin\python3"
 if not defined PYTHON (
-    echo ERROR: no Python interpreter found. Install Python 3.8+ first.
+    echo ERROR: no Python interpreter found. Install Python 3.10+ first.
     exit /b 1
 )
 
