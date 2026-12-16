@@ -697,7 +697,7 @@ def _chebyshev_center(halfspaces: np.ndarray) -> np.ndarray:
     return None  # caller falls back to centroid
 
 
-def _solid_to_mesh_part1(halfspaces, centroid, solid, hs, hull):
+def _solid_to_mesh_part1(halfspaces, centroid, solid):
     interior = _chebyshev_center(halfspaces)
     if interior is None:
         # The centroid may be ON a plane; nudge it inward by averaging with
@@ -769,8 +769,7 @@ def _solid_to_mesh_part1(halfspaces, centroid, solid, hs, hull):
         "materials": [s.material for s in solid.sides],
     })
 
-    return (1, mesh)
-    return (0, None)
+    return mesh
 
 
 def solid_to_mesh(solid: Solid) -> trimesh.Trimesh:
@@ -836,9 +835,7 @@ def solid_to_mesh(solid: Solid) -> trimesh.Trimesh:
     halfspaces, centroid = _sides_to_halfspaces(solid.sides)
 
     # Try the Chebyshev center first; fall back to the centroid if LP fails.
-    _extract_result = _solid_to_mesh_part1(halfspaces, centroid, solid, hs, hull)
-    if _extract_result[0] == 1:
-        return _extract_result[1]
+    return _solid_to_mesh_part1(halfspaces, centroid, solid)
 
 
 def parse_vmf_to_meshes(path: str) -> list[trimesh.Trimesh]:

@@ -377,7 +377,7 @@ def render_preview(
     meshes, light_dir, center, extent, stuck_mesh_ids, mesh_tints, bg_rgb, n_views, panel_width, panel_height, panels, panel_meta = _render_preview_part2(meshes, cutaway, light_environment, light_azdeg, light_altdeg, stuck_lights, background, views, panel_width, size, panel_height)
 
     _extract_result = _render_preview_part1(views, cameras, center, extent, meshes, light_dir, panel_width, panel_height, bg_rgb, mesh_tints, light_environment, lights, stuck_lights, prop_entities, panels, panel_meta)
-    font = _extract_result[0]
+    font = _extract_result
 
     # Concatenate panels horizontally.
     final = np.concatenate(panels, axis=1)

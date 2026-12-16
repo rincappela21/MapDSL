@@ -9,6 +9,8 @@ scipy>=1.7,<3.0
 # Preview renderer
 Pillow>=9.0
 trimesh>=3.12
+# trimesh.repair (winding/normal fixes) uses networkx
+networkx>=2.6
 
 # Note: matplotlib is NOT required — the preview renderer uses numpy + PIL only.
 # The references to "matplotlib" in the code are for the LightSource azdeg/altdeg

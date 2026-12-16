@@ -4,6 +4,13 @@ All notable changes to MapDSL. The format follows [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+### Fixed
+- Preview: `solid_to_mesh` referenced `hs`/`hull` before they existed (both
+  were unused parameters of the extracted helper).
+- Preview: the extracted render helper returns the font directly, so the
+  caller no longer indexes it.
+- `networkx` is declared as a preview dependency (`trimesh.repair` needs it).
+
 ## [0.1.1] - 2026-12-16
 
 ### Fixed
