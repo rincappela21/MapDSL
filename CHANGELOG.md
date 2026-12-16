@@ -4,6 +4,14 @@ All notable changes to MapDSL. The format follows [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-16
+
+### Fixed
+- An include path expanded from an environment variable to an absolute POSIX
+  path (`/tmp/...`) is no longer joined to the project root, which doubled the
+  path on Linux and macOS. Windows was unaffected because drive paths are
+  already absolute.
+
 ## [0.1.0] - 2026-12-16
 
 First public snapshot of the compiler, reverse converter and preview renderer.
