@@ -33,6 +33,10 @@ from mapdsl.frontend.ast_nodes import (
 )
 from mapdsl.midend.map_utils import project_points
 
+_EXTRACT_UNBOUND = object()
+
+
+
 
 # ---------------------------------------------------------------------------
 # Grid generation
@@ -242,21 +246,7 @@ def compute_alpha_grid(disp: Displacement, corners: tuple,
 # dispinfo block generation
 # ---------------------------------------------------------------------------
 
-def generate_dispinfo(disp: Displacement, side: Side, brush=None) -> str:
-    """Generate the `dispinfo { ... }` VMF block for a displacement.
-
-    Args:
-        disp: the Displacement AST node.
-        side: the Side of the base brush that this displacement lives on.
-        brush: the base brush, when known.  It lets the grid be built in the
-            face's real coordinate system instead of a world-axis projection,
-            which is the difference between correct and wrong on a slanted
-            displacement face.
-
-    Returns:
-        VMF text for the `dispinfo` block (to be appended inside the `side`
-        block in the emitter).
-    """
+def _generate_dispinfo_part1(disp, brush, side):
     grid_n = grid_size(disp.power)
     frame = None
     if brush is not None:
@@ -329,20 +319,12 @@ def generate_dispinfo(disp: Displacement, side: Side, brush=None) -> str:
     # The previous code emitted (min_a, min_b, fixed_value) which is wrong
     # for any face not on the +Z axis.
     sp = [0.0, 0.0, 0.0]
-    if disp.startposition is not None:
-        # Verbatim override: the source grid may be addressed from a different
-        # corner than our derived one (u/v axis choice), and using the source
-        # value keeps the row data pointing at the same vertices.
-        sp = [float(c) for c in disp.startposition]
-    elif frame is not None:
-        # The face's own bottom-left corner, in the basis the grid uses.
-        sp = list(frame.origin)
-    else:
-        sp[a_axis] = min_a
-        sp[b_axis] = min_b
-        sp[fixed_axis] = sum(c[fixed_axis] for c in corners) / 4
-    # `+ 0.0` turns a -0.0 into 0.0: Hammer writes "0", and "-0" in a
-    # startposition is confusing to read even though it parses.
+    return grid_n, frame, corners, distances_grid, alphas_grid, min_a, min_b, a_axis, b_axis, fixed_axis, normal_vec, lines, sp
+
+
+def _generate_dispinfo_part2(lines, sp, disp, grid_n, normal_vec, distances_grid):
+    i = _EXTRACT_UNBOUND
+    row_str = _EXTRACT_UNBOUND
     lines.append(kv_line("startposition", f"[{sp[0] + 0.0:.6g} {sp[1] + 0.0:.6g} "
                          f"{sp[2] + 0.0:.6g} 1]", "\t\t\t\t", escape=False))
     lines.append(kv_line("elevation", f"{disp.elevation:.6g}", "\t\t\t\t", escape=False))
@@ -415,6 +397,42 @@ def generate_dispinfo(disp: Displacement, side: Side, brush=None) -> str:
     # alphas block
     lines.append("\t\t\t\talphas")
     lines.append("\t\t\t\t{")
+    return i, row_str
+
+
+def generate_dispinfo(disp: Displacement, side: Side, brush=None) -> str:
+    """Generate the `dispinfo { ... }` VMF block for a displacement.
+
+    Args:
+        disp: the Displacement AST node.
+        side: the Side of the base brush that this displacement lives on.
+        brush: the base brush, when known.  It lets the grid be built in the
+            face's real coordinate system instead of a world-axis projection,
+            which is the difference between correct and wrong on a slanted
+            displacement face.
+
+    Returns:
+        VMF text for the `dispinfo` block (to be appended inside the `side`
+        block in the emitter).
+    """
+    grid_n, frame, corners, distances_grid, alphas_grid, min_a, min_b, a_axis, b_axis, fixed_axis, normal_vec, lines, sp = _generate_dispinfo_part1(disp, brush, side)
+    if disp.startposition is not None:
+        # Verbatim override: the source grid may be addressed from a different
+        # corner than our derived one (u/v axis choice), and using the source
+        # value keeps the row data pointing at the same vertices.
+        sp = [float(c) for c in disp.startposition]
+    elif frame is not None:
+        # The face's own bottom-left corner, in the basis the grid uses.
+        sp = list(frame.origin)
+    else:
+        sp[a_axis] = min_a
+        sp[b_axis] = min_b
+        sp[fixed_axis] = sum(c[fixed_axis] for c in corners) / 4
+    # `+ 0.0` turns a -0.0 into 0.0: Hammer writes "0", and "-0" in a
+    # startposition is confusing to read even though it parses.
+    _extract_result = _generate_dispinfo_part2(lines, sp, disp, grid_n, normal_vec, distances_grid)
+    i = _extract_result[0]
+    row_str = _extract_result[1]
     if disp.alphas_rows:
         for i, row_str in enumerate(disp.alphas_rows):
             lines.append(kv_line(f"row{i}", row_str, "\t\t\t\t\t", escape=False))
@@ -687,6 +705,81 @@ def _brush_aabb(brush: Brush):
 # Validation (§11.6 steps 1, 2, 3, 4, 5)
 # ---------------------------------------------------------------------------
 
+def _validate_part3(disp, err, world, in_entity, _Brush):
+    if disp.power not in (2, 3, 4):
+        err(disp, "displacement_power_invalid",
+            f"power must be 2, 3 or 4, got {disp.power}")
+        return (3, None)
+    if disp.power == 4:
+        err(disp, "displacement_power4_physics",
+            "power = 4 displacements (17x17) are prone to physics "
+            "crashes in Source; prefer power = 3 unless you need the "
+            "extra detail", severity="warning")
+
+    # --- base brush ----------------------------------------------
+    if disp.base_brush_name:
+        brush = world.get(disp.base_brush_name)
+        if brush is None:
+            if disp.base_brush_name in in_entity:
+                ent = in_entity[disp.base_brush_name]
+                err(disp, "displacement_on_brush_entity",
+                    f"base brush {disp.base_brush_name!r} belongs to "
+                    f"entity {ent.classname!r}; displacements must be on "
+                    "world brushes (mark the brush as func_detail "
+                    "instead of wrapping it in an entity)")
+            else:
+                err(disp, "displacement_base_missing",
+                    f"base brush {disp.base_brush_name!r} is not defined")
+            return (3, None)
+    elif disp.base_inline_sides:
+        brush = _Brush(name=disp.name, sides=disp.base_inline_sides)
+    else:
+        err(disp, "displacement_base_missing",
+            "displacement has no `base`")
+        return (3, None)
+
+    # --- non-zero volume ------------------------------------------
+    box = _brush_aabb(brush)
+    if box is None:
+        err(disp, "displacement_base_degenerate",
+            "base brush has no usable planes")
+        return (3, None)
+    (minv, maxv) = box
+    extents = [maxv[i] - minv[i] for i in range(3)]
+    if min(extents) < 1e-6:
+        err(disp, "displacement_base_degenerate",
+            f"base brush has zero volume (extents "
+            f"{extents[0]:g} x {extents[1]:g} x {extents[2]:g}); use a "
+            "thin slab whose face is the displacement surface")
+        return (3, None)
+
+    # --- face resolution ------------------------------------------
+    if not disp.face_explicit:
+        # Default +z is only allowed when it names exactly one quad.
+        top_quads = [s for s in brush.sides
+                     if s.plane and _is_axis_face(brush, s, (0, 0, 1))
+                     and face_vertex_count(brush, s) == 4]
+        if len(top_quads) != 1:
+            err(disp, "displacement_face_ambiguous",
+                f"base has {len(top_quads)} +Z quadrilateral faces; add "
+                "`face = ...` to say which one is the displacement "
+                "surface")
+            return (3, None)
+
+    target = find_displacement_face(brush, disp.face_selector)
+    if target is None:
+        err(disp, "displacement_face_not_found",
+            f"no face of the base matches face = {disp.face_selector!r}")
+        return (3, None)
+    n_verts = face_vertex_count(brush, target)
+    if n_verts != 4:
+        err(disp, "displacement_face_not_quad",
+            f"selected face has {n_verts} corners; a displacement "
+            "surface must be a quadrilateral")
+        return (3, None)
+    return (0, None)
+
+
 def validate(m) -> list:
     """Validate every displacement in `m`; return CompileError objects.
 
@@ -700,11 +793,12 @@ def validate(m) -> list:
       4. the selected face must resolve and be a quadrilateral;
       5. `power` must be 2, 3 or 4 (4 warns: physics crash risk).
     """
-    from mapdsl.frontend.ast_nodes import CompileError, Brush as _Brush
+    from mapdsl.frontend.ast_nodes import Brush as _Brush
+    from mapdsl.frontend.diagnostics import diagnostic
     errors = []
 
     def err(disp, class_name, message, severity="error"):
-        errors.append(CompileError(
+        errors.append(diagnostic(
             severity=severity, class_name=class_name, message=message,
             block_kind="displacement", block_name=disp.name,
         ))
@@ -722,76 +816,8 @@ def validate(m) -> list:
 
     for disp in m.displacements:
         # --- power ---------------------------------------------------
-        if disp.power not in (2, 3, 4):
-            err(disp, "displacement_power_invalid",
-                f"power must be 2, 3 or 4, got {disp.power}")
-            continue
-        if disp.power == 4:
-            err(disp, "displacement_power4_physics",
-                "power = 4 displacements (17x17) are prone to physics "
-                "crashes in Source; prefer power = 3 unless you need the "
-                "extra detail", severity="warning")
-
-        # --- base brush ----------------------------------------------
-        if disp.base_brush_name:
-            brush = world.get(disp.base_brush_name)
-            if brush is None:
-                if disp.base_brush_name in in_entity:
-                    ent = in_entity[disp.base_brush_name]
-                    err(disp, "displacement_on_brush_entity",
-                        f"base brush {disp.base_brush_name!r} belongs to "
-                        f"entity {ent.classname!r}; displacements must be on "
-                        "world brushes (mark the brush as func_detail "
-                        "instead of wrapping it in an entity)")
-                else:
-                    err(disp, "displacement_base_missing",
-                        f"base brush {disp.base_brush_name!r} is not defined")
-                continue
-        elif disp.base_inline_sides:
-            brush = _Brush(name=disp.name, sides=disp.base_inline_sides)
-        else:
-            err(disp, "displacement_base_missing",
-                "displacement has no `base`")
-            continue
-
-        # --- non-zero volume ------------------------------------------
-        box = _brush_aabb(brush)
-        if box is None:
-            err(disp, "displacement_base_degenerate",
-                "base brush has no usable planes")
-            continue
-        (minv, maxv) = box
-        extents = [maxv[i] - minv[i] for i in range(3)]
-        if min(extents) < 1e-6:
-            err(disp, "displacement_base_degenerate",
-                f"base brush has zero volume (extents "
-                f"{extents[0]:g} x {extents[1]:g} x {extents[2]:g}); use a "
-                "thin slab whose face is the displacement surface")
-            continue
-
-        # --- face resolution ------------------------------------------
-        if not disp.face_explicit:
-            # Default +z is only allowed when it names exactly one quad.
-            top_quads = [s for s in brush.sides
-                         if s.plane and _is_axis_face(brush, s, (0, 0, 1))
-                         and face_vertex_count(brush, s) == 4]
-            if len(top_quads) != 1:
-                err(disp, "displacement_face_ambiguous",
-                    f"base has {len(top_quads)} +Z quadrilateral faces; add "
-                    "`face = ...` to say which one is the displacement "
-                    "surface")
-                continue
-
-        target = find_displacement_face(brush, disp.face_selector)
-        if target is None:
-            err(disp, "displacement_face_not_found",
-                f"no face of the base matches face = {disp.face_selector!r}")
-            continue
-        n_verts = face_vertex_count(brush, target)
-        if n_verts != 4:
-            err(disp, "displacement_face_not_quad",
-                f"selected face has {n_verts} corners; a displacement "
-                "surface must be a quadrilateral")
+        _extract_result2 = _validate_part3(disp, err, world, in_entity, _Brush)
+        if _extract_result2[0] == 3:
             continue
 
         # --- grid sizes ------------------------------------------------

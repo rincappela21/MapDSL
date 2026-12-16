@@ -141,6 +141,138 @@ def analyze_vis(brushes, entities=()) -> VisReport:
     return report
 
 
+# ---------------------------------------------------------------------------
+# BSP leaf estimate
+# ---------------------------------------------------------------------------
+
+@dataclass
+class LeafEstimate:
+    """How many empty BSP leaves the structural brushes produce."""
+
+    leaves: int = 0
+    solid_leaves: int = 0
+    nodes: int = 0
+    max_depth: int = 0
+    capped: bool = False
+
+
+def _feasible(halfspaces):
+    """A point strictly inside the half-space region, or None if empty."""
+    from scipy.optimize import linprog
+
+    n = len(halfspaces)
+    A = np.hstack([np.array([hs[0] for hs in halfspaces]),
+                   np.ones((n, 1))])
+    b = np.array([hs[1] for hs in halfspaces])
+    c = np.array([0.0, 0.0, 0.0, -1.0])
+    try:
+        res = linprog(c, A_ub=A, b_ub=b,
+                      bounds=[(None, None)] * 3 + [(None, None)],
+                      method="highs")
+    except Exception:
+        return None
+    if not res.success or res.x[3] < -1e-4:
+        return None
+    return np.array(res.x[:3], dtype=float)
+
+
+def estimate_leaves(brushes, max_leaves: int = 2000,
+                    max_nodes: int = 20000) -> LeafEstimate:
+    """Estimate the number of empty BSP leaves (visleaves) of the world.
+
+    Mirrors the shape of VBSP's tree: repeatedly split the remaining space by a
+    structural brush plane; when no plane splits the region any more it is one
+    leaf, counted only if it is empty (a cell whose interior point lies inside a
+    brush is solid space, not a visleaf).  ``func_detail`` brushes do not split.
+    The walk is capped, so on a large map the result is a lower bound with
+    ``capped = True``.
+    """
+    shapes = []
+    for brush in brushes:
+        if getattr(brush, "func", None) == "detail":
+            continue
+        shape = _brush_planes(brush)
+        if shape is not None:
+            shapes.append(shape)
+    if not shapes:
+        return LeafEstimate()
+
+    lo = np.min([s[1] for s in shapes], axis=0) - 16.0
+    hi = np.max([s[2] for s in shapes], axis=0) + 16.0
+    box = [(np.array([-1.0, 0.0, 0.0]), float(-lo[0])),
+           (np.array([1.0, 0.0, 0.0]), float(hi[0])),
+           (np.array([0.0, -1.0, 0.0]), float(-lo[1])),
+           (np.array([0.0, 1.0, 0.0]), float(hi[1])),
+           (np.array([0.0, 0.0, -1.0]), float(-lo[2])),
+           (np.array([0.0, 0.0, 1.0]), float(hi[2]))]
+
+    planes = []
+    seen = set()
+    for brush_planes, _blo, _bhi in shapes:
+        for nx, ny, nz, d in brush_planes:
+            n = np.array([nx, ny, nz], dtype=float)
+            d = float(d)
+            # Canonical sign: first nonzero normal component positive.
+            for c in n:
+                if abs(c) > 1e-6:
+                    if c < 0:
+                        n, d = -n, -d
+                    break
+            key = (round(float(n[0]), 4), round(float(n[1]), 4),
+                   round(float(n[2]), 4), round(d, 3))
+            if key in seen:
+                continue
+            seen.add(key)
+            planes.append((n, d))
+
+    est = LeafEstimate()
+    stack = [(box, 0, 0)]          # (halfspaces, next plane, depth)
+    while stack:
+        halfspaces, next_idx, depth = stack.pop()
+        est.nodes += 1
+        est.max_depth = max(est.max_depth, depth)
+        if est.nodes > max_nodes:
+            est.capped = True
+            break
+
+        split = None
+        while next_idx < len(planes):
+            n, d = planes[next_idx]
+            next_idx += 1
+            front = (n, d)
+            back = (-n, -d)
+            if _feasible(halfspaces + [front]) is not None \
+                    and _feasible(halfspaces + [back]) is not None:
+                split = (front, back, next_idx)
+                break
+
+        if split is None:
+            point = _feasible(halfspaces)
+            if point is None:
+                continue
+            if any(_point_inside(point, s[0]) for s in shapes):
+                est.solid_leaves += 1
+            else:
+                est.leaves += 1
+                if est.leaves >= max_leaves:
+                    est.capped = True
+            continue
+
+        front, back, ni = split
+        stack.append((halfspaces + [back], ni, depth + 1))
+        stack.append((halfspaces + [front], ni, depth + 1))
+
+    return est
+
+
+def format_leaf_estimate(est: LeafEstimate) -> str:
+    """Human-readable BSP leaf estimate."""
+    suffix = " (capped: lower bound)" if est.capped else ""
+    return (f"  estimated visleaves: {est.leaves}{suffix} "
+            f"[{est.nodes} BSP nodes, {est.solid_leaves} solid leaves, "
+            f"depth {est.max_depth}]")
+
+
 def format_vis_report(report: VisReport) -> str:
     """Human-readable report for `check --vis`."""
     lines = [

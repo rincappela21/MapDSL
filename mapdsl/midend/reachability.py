@@ -19,6 +19,11 @@ Player bounding box: 32×32 HU, standing height 72 HU, crouch height 54 HU.
 """
 import math
 from mapdsl.frontend.ast_nodes import Brush
+from mapdsl.frontend.diagnostics import diagnostic
+
+_EXTRACT_UNBOUND = object()
+
+
 
 
 # Source engine player movement constants (in Hammer Units)
@@ -96,65 +101,20 @@ def _point_in_brush(px: float, py: float, pz: float, brush: Brush) -> bool:
     return True
 
 
-def _build_voxel_grid(brushes: list[Brush], bounds: tuple, cell_size: float = CELL_SIZE,
-                      ladder_brushes: list = None):
-    """Build a 3D voxel grid marking SOLID cells.
-
-    Uses finer vertical resolution (cell_size/2) to catch thin floors/ceilings.
-
-    Returns:
-        (solid_grid, ladder_grid, grid_origin, grid_dims, cell_sizes, grid_info)
-        - solid_grid: 3D numpy bool array (True = solid)
-        - ladder_grid: 3D numpy bool array (True = inside a func_ladder brush)
-        - grid_origin: (min_x, min_y, min_z) world coords of grid[0,0,0]
-        - grid_dims: (nx, ny, nz) number of cells in each axis
-        - cell_sizes: (cs_x, cs_y, cs_z) — may be larger than requested if coarsened
-        - grid_info: dict with 'coarsened' (bool), 'cell_size_used' (float),
-                    'original_cell_size' (float), 'reason' (str or None)
-    """
-    import numpy as np
-
-    original_cell_size = cell_size
-    coarsened = False
-    coarsen_reason = None
-
-    min_x, min_y, min_z, max_x, max_y, max_z = bounds
-    # Use finer vertical resolution to catch thin floors (8 HU) and stairs (8 HU steps).
-    # Horizontal can be coarser (32 = player width) but vertical needs 8 HU to catch
-    # 8-HU-thick floor slabs and 8-HU-tall stair steps.
-    cell_size_z = cell_size / 4  # 8 HU vertical
-    # Pad by a few cells on each side
-    pad = 2
-    origin_x = min_x - pad * cell_size
-    origin_y = min_y - pad * cell_size
-    origin_z = min_z - pad * cell_size_z
-    nx = int((max_x - min_x) / cell_size) + 2 * pad + 1
-    ny = int((max_y - min_y) / cell_size) + 2 * pad + 1
-    nz = int((max_z - min_z) / cell_size_z) + 2 * pad + 1
-
-    # Cap grid size to avoid memory issues on huge maps
-    MAX_CELLS = 200  # per axis
-    if nx > MAX_CELLS or ny > MAX_CELLS or nz > MAX_CELLS:
-        scale = max(nx, ny, nz) / MAX_CELLS
-        cell_size = cell_size * scale
-        cell_size_z = cell_size_z * scale
-        origin_x = min_x - 2 * cell_size
-        origin_y = min_y - 2 * cell_size
-        origin_z = min_z - 2 * cell_size_z
-        nx = int((max_x - min_x) / cell_size) + 5
-        ny = int((max_y - min_y) / cell_size) + 5
-        nz = int((max_z - min_z) / cell_size_z) + 5
-        coarsened = True
-        coarsen_reason = (f"map bounds ({max_x-min_x:.0f}×{max_y-min_y:.0f}×{max_z-min_z:.0f} HU) "
-                          f"exceed {MAX_CELLS} cells per axis at {original_cell_size} HU resolution")
-
-    grid_info = {
-        'coarsened': coarsened,
-        'cell_size_used': cell_size,
-        'original_cell_size': original_cell_size,
-        'reason': coarsen_reason,
-    }
-
+def _build_voxel_grid_part1(
+    np,
+    nx,
+    ny,
+    nz,
+    brushes,
+    origin_x,
+    cell_size,
+    origin_y,
+    origin_z,
+    cell_size_z,
+    ladder_brushes,
+    grid_info,
+):
     solid = np.zeros((nx, ny, nz), dtype=bool)
     ladder = np.zeros((nx, ny, nz), dtype=bool)
 
@@ -224,7 +184,72 @@ def _build_voxel_grid(brushes: list[Brush], bounds: tuple, cell_size: float = CE
                                 solid[ix, iy, iz] = False
                                 break
 
-    return solid, ladder, (origin_x, origin_y, origin_z), (nx, ny, nz), (cell_size, cell_size, cell_size_z), grid_info
+    return (1, solid, ladder, (origin_x, origin_y, origin_z), (nx, ny, nz), (cell_size, cell_size, cell_size_z), grid_info)
+    return (0, None)
+
+
+def _build_voxel_grid(brushes: list[Brush], bounds: tuple, cell_size: float = CELL_SIZE,
+                      ladder_brushes: list = None):
+    """Build a 3D voxel grid marking SOLID cells.
+
+    Uses finer vertical resolution (cell_size/2) to catch thin floors/ceilings.
+
+    Returns:
+        (solid_grid, ladder_grid, grid_origin, grid_dims, cell_sizes, grid_info)
+        - solid_grid: 3D numpy bool array (True = solid)
+        - ladder_grid: 3D numpy bool array (True = inside a func_ladder brush)
+        - grid_origin: (min_x, min_y, min_z) world coords of grid[0,0,0]
+        - grid_dims: (nx, ny, nz) number of cells in each axis
+        - cell_sizes: (cs_x, cs_y, cs_z) — may be larger than requested if coarsened
+        - grid_info: dict with 'coarsened' (bool), 'cell_size_used' (float),
+                    'original_cell_size' (float), 'reason' (str or None)
+    """
+    import numpy as np
+
+    original_cell_size = cell_size
+    coarsened = False
+    coarsen_reason = None
+
+    min_x, min_y, min_z, max_x, max_y, max_z = bounds
+    # Use finer vertical resolution to catch thin floors (8 HU) and stairs (8 HU steps).
+    # Horizontal can be coarser (32 = player width) but vertical needs 8 HU to catch
+    # 8-HU-thick floor slabs and 8-HU-tall stair steps.
+    cell_size_z = cell_size / 4  # 8 HU vertical
+    # Pad by a few cells on each side
+    pad = 2
+    origin_x = min_x - pad * cell_size
+    origin_y = min_y - pad * cell_size
+    origin_z = min_z - pad * cell_size_z
+    nx = int((max_x - min_x) / cell_size) + 2 * pad + 1
+    ny = int((max_y - min_y) / cell_size) + 2 * pad + 1
+    nz = int((max_z - min_z) / cell_size_z) + 2 * pad + 1
+
+    # Cap grid size to avoid memory issues on huge maps
+    MAX_CELLS = 200  # per axis
+    if nx > MAX_CELLS or ny > MAX_CELLS or nz > MAX_CELLS:
+        scale = max(nx, ny, nz) / MAX_CELLS
+        cell_size = cell_size * scale
+        cell_size_z = cell_size_z * scale
+        origin_x = min_x - 2 * cell_size
+        origin_y = min_y - 2 * cell_size
+        origin_z = min_z - 2 * cell_size_z
+        nx = int((max_x - min_x) / cell_size) + 5
+        ny = int((max_y - min_y) / cell_size) + 5
+        nz = int((max_z - min_z) / cell_size_z) + 5
+        coarsened = True
+        coarsen_reason = (f"map bounds ({max_x-min_x:.0f}×{max_y-min_y:.0f}×{max_z-min_z:.0f} HU) "
+                          f"exceed {MAX_CELLS} cells per axis at {original_cell_size} HU resolution")
+
+    grid_info = {
+        'coarsened': coarsened,
+        'cell_size_used': cell_size,
+        'original_cell_size': original_cell_size,
+        'reason': coarsen_reason,
+    }
+
+    _extract_result = _build_voxel_grid_part1(np, nx, ny, nz, brushes, origin_x, cell_size, origin_y, origin_z, cell_size_z, ladder_brushes, grid_info)
+    if _extract_result[0] == 1:
+        return _extract_result[1]
 
 
 def _world_to_grid(wx: float, wy: float, wz: float,
@@ -453,35 +478,108 @@ def _bfs_reachable(solid_grid, start: tuple, grid_dims: tuple, cell_sizes: tuple
     return visited
 
 
-def validate_reachability(m, emitter) -> list:
-    """Validate that all reach_points are reachable from info_player_start entities.
+def _validate_reachability_part2(
+    cell_sizes,
+    cs_x,
+    filtered,
+    ladder_brushes,
+    validator_warnings,
+    min_x,
+    min_y,
+    min_z,
+    max_x,
+    max_y,
+    max_z,
+    m,
+):
+    dz = _EXTRACT_UNBOUND
+    cs_z = cell_sizes[2]  # 8 HU vertical
+    # Multi-sample offset is 25% of cell size; brushes thinner than this can
+    # fall between sample points if they're at a cell boundary.
+    min_detectable_xy = cs_x * 0.25  # 8 HU
+    min_detectable_z = cs_z * 0.25   # 2 HU
+    checked_brushes = filtered + ladder_brushes
+    for b in checked_brushes:
+        if not b.sides:
+            continue
+        bx_min, by_min, bz_min, bx_max, by_max, bz_max = _brush_bounds(b)
+        dx = bx_max - bx_min
+        dy = by_max - by_min
+        dz = bz_max - bz_min
 
-    Returns a list of CompileError warnings/errors.
-    """
-    from mapdsl.frontend.ast_nodes import CompileError
+        # Skip skybox brushes — they're always thin by design and never block movement
+        is_skybox = (hasattr(b, 'helper_params') and b.helper_params.get('_is_skybox'))
+        if not is_skybox:
+            is_skybox = any(hasattr(s, 'material') and s.material and 'skybox' in s.material.lower()
+                           for s in b.sides)
+        if is_skybox:
+            continue
 
-    # Collect spawn positions
-    spawn_positions = []
-    for ent in m.entities:
-        if ent.classname in ('info_player_start', 'info_player_deathmatch'):
-            for kv in ent.keyvalues:
-                if kv.key == 'origin':
-                    parts = kv.value.split()
-                    if len(parts) == 3:
-                        spawn_positions.append((float(parts[0]), float(parts[1]), float(parts[2])))
-                    break
+        is_ladder = b in ladder_brushes
 
+        thin_dims = []
+        if is_ladder:
+            # For ladders: warn if thinner than the cell size in any dimension
+            if dx < cs_x: thin_dims.append(("X", dx, cs_x))
+            if dy < cs_x: thin_dims.append(("Y", dy, cs_x))
+            if dz < cs_z: thin_dims.append(("Z", dz, cs_z))
+        else:
+            # For other brushes: only warn if below multi-sample resolution
+            if dx < min_detectable_xy: thin_dims.append(("X", dx, min_detectable_xy))
+            if dy < min_detectable_xy: thin_dims.append(("Y", dy, min_detectable_xy))
+            if dz < min_detectable_z: thin_dims.append(("Z", dz, min_detectable_z))
+
+        if not thin_dims:
+            continue
+
+        brush_kind = "func_ladder brush" if is_ladder else "brush"
+        name_str = f" \"{b.name}\"" if b.name else ""
+        thin_desc = ", ".join(f"{axis}={dim:.0f} HU (threshold {thresh:.0f})"
+                             for axis, dim, thresh in thin_dims)
+        ladder_hint = (" Ladders are especially affected — the player's climb path "
+                      "depends on ladder cells being detected. Consider making the "
+                      f"brush at least {cs_x:.0f} HU thick in X/Y."
+                      if is_ladder else
+                      " This brush is below the multi-sample resolution and likely "
+                      "to be missed by the voxelizer. Consider making it thicker.")
+        validator_warnings.append(diagnostic(
+            severity="warning",
+            class_name="thin_brush_in_reachability",
+            message=(f"{brush_kind}{name_str} is thin ({thin_desc}) — "
+                    f"bounds {bx_min:.0f},{by_min:.0f},{bz_min:.0f} to "
+                    f"{bx_max:.0f},{by_max:.0f},{bz_max:.0f}. "
+                    f"It may be missed by the voxelizer, causing paths through/on it "
+                    f"to read as unreachable.{ladder_hint}"),
+        ))
+
+    # Find skybox bounds — the player can't walk outside the skybox.
+    # If there's no skybox, use the map bounds + a small margin.
+    skybox_min = [min_x, min_y, min_z]
+    skybox_max = [max_x, max_y, max_z]
+    for b in m.brushes:
+        is_sky = (hasattr(b, 'helper_params') and b.helper_params.get('_is_skybox'))
+        if not is_sky:
+            is_sky = any(hasattr(s, 'material') and s.material and 'skybox' in s.material.lower()
+                         for s in b.sides)
+        if is_sky:
+            bx_min, by_min, bz_min, bx_max, by_max, bz_max = _brush_bounds(b)
+            skybox_min = [min(skybox_min[0], bx_min), min(skybox_min[1], by_min), min(skybox_min[2], bz_min)]
+            skybox_max = [max(skybox_max[0], bx_max), max(skybox_max[1], by_max), max(skybox_max[2], bz_max)]
+    return dz
+
+
+def _validate_reachability_part3(spawn_positions, m):
     if not spawn_positions:
         if m.reach_points:
-            return [CompileError(
+            return (1, [diagnostic(
                 severity="warning",
                 class_name="reachability_no_spawns",
                 message="reach_point declarations exist but no info_player_start found — cannot validate reachability",
-            )]
-        return []
+            )])
+        return (1, [])
 
     if not m.reach_points:
-        return []
+        return (1, [])
 
     # Collect all world brushes (including instance-expanded ones, CSG outputs, etc.)
     # We INCLUDE skybox brushes because they form the player's movement boundary.
@@ -542,148 +640,20 @@ def validate_reachability(m, emitter) -> list:
 
     # Compute map bounds
     all_bounds = [_brush_bounds(b) for b in filtered if b.sides]
-    if not all_bounds:
-        return []
+    return (0, None, filtered, ladder_brushes, teleport_target_positions, all_bounds)
 
-    min_x = min(b[0] for b in all_bounds)
-    min_y = min(b[1] for b in all_bounds)
-    min_z = min(b[2] for b in all_bounds)
-    max_x = max(b[3] for b in all_bounds)
-    max_y = max(b[4] for b in all_bounds)
-    max_z = max(b[5] for b in all_bounds)
 
-    bounds = (min_x, min_y, min_z, max_x, max_y, max_z)
-
-    # Build voxel grid (including ladder grid)
-    try:
-        solid_grid, ladder_grid, origin, grid_dims, cell_sizes, grid_info = _build_voxel_grid(
-            filtered, bounds, ladder_brushes=ladder_brushes
-        )
-    except Exception as e:
-        return [CompileError(
-            severity="warning",
-            class_name="reachability_grid_failed",
-            message=f"could not build voxel grid for reachability check: {e}",
-        )]
-
-    # Collect validator warnings (thin brushes, grid coarsening)
-    validator_warnings = []
-
-    # Warn if the grid was coarsened (cell size increased to fit map bounds)
-    if grid_info.get('coarsened'):
-        validator_warnings.append(CompileError(
-            severity="warning",
-            class_name="reachability_grid_coarsened",
-            message=(f"reachability grid cell size increased from "
-                     f"{grid_info['original_cell_size']:.1f} HU to "
-                     f"{grid_info['cell_size_used']:.1f} HU to fit map bounds — "
-                     f"{grid_info['reason']}. Thin brushes (<{grid_info['cell_size_used']:.0f} HU) "
-                     f"or narrow gaps may be missed, causing false 'unreachable' warnings. "
-                     f"Consider reducing the map size or splitting into smaller regions."),
-        ))
-
-    # Warn about thin brushes that might be missed by the voxelizer.
-    # The multi-sample approach (9 samples per cell at ±25% offsets) reliably
-    # catches brushes down to ~8 HU thick (cell_size * 0.25). We warn for:
-    #   1. func_ladder brushes thinner than the cell size (32 HU) — these are
-    #      critical: a missed ladder means the player's climb path is invisible
-    #   2. ANY brush thinner than the multi-sample resolution (~8 HU for X/Y,
-    #      ~2 HU for Z) — critically thin, likely missed even with multi-sampling
-    # Standard 8-16 HU walls and floors are NOT warned (multi-sampling handles them).
-    cs_x = cell_sizes[0]  # 32 HU horizontal
-    cs_z = cell_sizes[2]  # 8 HU vertical
-    # Multi-sample offset is 25% of cell size; brushes thinner than this can
-    # fall between sample points if they're at a cell boundary.
-    min_detectable_xy = cs_x * 0.25  # 8 HU
-    min_detectable_z = cs_z * 0.25   # 2 HU
-    checked_brushes = filtered + ladder_brushes
-    for b in checked_brushes:
-        if not b.sides:
-            continue
-        bx_min, by_min, bz_min, bx_max, by_max, bz_max = _brush_bounds(b)
-        dx = bx_max - bx_min
-        dy = by_max - by_min
-        dz = bz_max - bz_min
-
-        # Skip skybox brushes — they're always thin by design and never block movement
-        is_skybox = (hasattr(b, 'helper_params') and b.helper_params.get('_is_skybox'))
-        if not is_skybox:
-            is_skybox = any(hasattr(s, 'material') and s.material and 'skybox' in s.material.lower()
-                           for s in b.sides)
-        if is_skybox:
-            continue
-
-        is_ladder = b in ladder_brushes
-
-        thin_dims = []
-        if is_ladder:
-            # For ladders: warn if thinner than the cell size in any dimension
-            if dx < cs_x: thin_dims.append(("X", dx, cs_x))
-            if dy < cs_x: thin_dims.append(("Y", dy, cs_x))
-            if dz < cs_z: thin_dims.append(("Z", dz, cs_z))
-        else:
-            # For other brushes: only warn if below multi-sample resolution
-            if dx < min_detectable_xy: thin_dims.append(("X", dx, min_detectable_xy))
-            if dy < min_detectable_xy: thin_dims.append(("Y", dy, min_detectable_xy))
-            if dz < min_detectable_z: thin_dims.append(("Z", dz, min_detectable_z))
-
-        if not thin_dims:
-            continue
-
-        brush_kind = "func_ladder brush" if is_ladder else "brush"
-        name_str = f" \"{b.name}\"" if b.name else ""
-        thin_desc = ", ".join(f"{axis}={dim:.0f} HU (threshold {thresh:.0f})"
-                             for axis, dim, thresh in thin_dims)
-        ladder_hint = (" Ladders are especially affected — the player's climb path "
-                      "depends on ladder cells being detected. Consider making the "
-                      f"brush at least {cs_x:.0f} HU thick in X/Y."
-                      if is_ladder else
-                      " This brush is below the multi-sample resolution and likely "
-                      "to be missed by the voxelizer. Consider making it thicker.")
-        validator_warnings.append(CompileError(
-            severity="warning",
-            class_name="thin_brush_in_reachability",
-            message=(f"{brush_kind}{name_str} is thin ({thin_desc}) — "
-                    f"bounds {bx_min:.0f},{by_min:.0f},{bz_min:.0f} to "
-                    f"{bx_max:.0f},{by_max:.0f},{bz_max:.0f}. "
-                    f"It may be missed by the voxelizer, causing paths through/on it "
-                    f"to read as unreachable.{ladder_hint}"),
-        ))
-
-    # Find skybox bounds — the player can't walk outside the skybox.
-    # If there's no skybox, use the map bounds + a small margin.
-    skybox_min = [min_x, min_y, min_z]
-    skybox_max = [max_x, max_y, max_z]
-    for b in m.brushes:
-        is_sky = (hasattr(b, 'helper_params') and b.helper_params.get('_is_skybox'))
-        if not is_sky:
-            is_sky = any(hasattr(s, 'material') and s.material and 'skybox' in s.material.lower()
-                         for s in b.sides)
-        if is_sky:
-            bx_min, by_min, bz_min, bx_max, by_max, bz_max = _brush_bounds(b)
-            skybox_min = [min(skybox_min[0], bx_min), min(skybox_min[1], by_min), min(skybox_min[2], bz_min)]
-            skybox_max = [max(skybox_max[0], bx_max), max(skybox_max[1], by_max), max(skybox_max[2], bz_max)]
-
-    # BFS from each spawn — merge reachable cells
-    # Convert teleport target positions to grid cells
-    teleport_target_cells = []
-    for tx, ty, tz in teleport_target_positions:
-        tc = _world_to_grid(tx, ty, tz, origin, cell_sizes)
-        nx, ny, nz = grid_dims
-        if 0 <= tc[0] < nx and 0 <= tc[1] < ny and 0 <= tc[2] < nz:
-            # Find nearest walkable cell to the teleport target
-            for ring in range(10):
-                for dz in ([0] if ring == 0 else list(range(-ring, ring + 1))):
-                    if abs(dz) != ring and ring > 0:
-                        continue
-                    check = (tc[0], tc[1], tc[2] + dz)
-                    if 0 <= check[2] < nz and _is_walkable(solid_grid, *check, grid_dims, ladder_grid):
-                        teleport_target_cells.append(check)
-                        break
-                else:
-                    continue
-                break
-
+def _validate_reachability_part4(
+    spawn_positions,
+    origin,
+    cell_sizes,
+    grid_dims,
+    solid_grid,
+    ladder_grid,
+    teleport_target_cells,
+    m,
+    validator_warnings,
+):
     all_reachable = set()
     for sx, sy, sz in spawn_positions:
         start_cell = _world_to_grid(sx, sy, sz, origin, cell_sizes)
@@ -738,20 +708,122 @@ def validate_reachability(m, emitter) -> list:
         if not found:
             # Check if the reach_point itself is in solid
             if 0 <= ix < nx and 0 <= iy < ny and 0 <= iz < nz and solid_grid[ix, iy, iz]:
-                errors.append(CompileError(
+                errors.append(diagnostic(
                     severity="warning",
                     class_name="reach_point_inside_solid",
                     message=f"reach_point \"{rp.name}\" at ({rp.pos.x:.0f} {rp.pos.y:.0f} {rp.pos.z:.0f}) is inside a solid brush — player cannot stand here",
                     line=rp.line,
                 ))
             else:
-                errors.append(CompileError(
+                errors.append(diagnostic(
                     severity="warning",
                     class_name="reach_point_unreachable",
                     message=f"reach_point \"{rp.name}\" at ({rp.pos.x:.0f} {rp.pos.y:.0f} {rp.pos.z:.0f}) is not reachable from any info_player_start — no plausible path exists (check for walls blocking the path, ledges too high to jump, gaps too wide to cross, or holes too small to walk through)",
                     line=rp.line,
                 ))
-    return validator_warnings + errors
+    return (1, validator_warnings + errors)
+    return (0, None)
+
+
+def validate_reachability(m, emitter) -> list:
+    """Validate that all reach_points are reachable from info_player_start entities.
+
+    Returns a list of CompileError warnings/errors.
+    """
+
+    # Collect spawn positions
+    spawn_positions = []
+    for ent in m.entities:
+        if ent.classname in ('info_player_start', 'info_player_deathmatch'):
+            for kv in ent.keyvalues:
+                if kv.key == 'origin':
+                    parts = kv.value.split()
+                    if len(parts) == 3:
+                        spawn_positions.append((float(parts[0]), float(parts[1]), float(parts[2])))
+                    break
+
+    _extract_result3 = _validate_reachability_part3(spawn_positions, m)
+    if _extract_result3[0] == 1:
+        return _extract_result3[1]
+    filtered = _extract_result3[2]
+    ladder_brushes = _extract_result3[3]
+    teleport_target_positions = _extract_result3[4]
+    all_bounds = _extract_result3[5]
+    if not all_bounds:
+        return []
+
+    min_x = min(b[0] for b in all_bounds)
+    min_y = min(b[1] for b in all_bounds)
+    min_z = min(b[2] for b in all_bounds)
+    max_x = max(b[3] for b in all_bounds)
+    max_y = max(b[4] for b in all_bounds)
+    max_z = max(b[5] for b in all_bounds)
+
+    bounds = (min_x, min_y, min_z, max_x, max_y, max_z)
+
+    # Build voxel grid (including ladder grid)
+    try:
+        solid_grid, ladder_grid, origin, grid_dims, cell_sizes, grid_info = _build_voxel_grid(
+            filtered, bounds, ladder_brushes=ladder_brushes
+        )
+    except Exception as e:
+        return [diagnostic(
+            severity="warning",
+            class_name="reachability_grid_failed",
+            message=f"could not build voxel grid for reachability check: {e}",
+        )]
+
+    # Collect validator warnings (thin brushes, grid coarsening)
+    validator_warnings = []
+
+    # Warn if the grid was coarsened (cell size increased to fit map bounds)
+    if grid_info.get('coarsened'):
+        validator_warnings.append(diagnostic(
+            severity="warning",
+            class_name="reachability_grid_coarsened",
+            message=(f"reachability grid cell size increased from "
+                     f"{grid_info['original_cell_size']:.1f} HU to "
+                     f"{grid_info['cell_size_used']:.1f} HU to fit map bounds — "
+                     f"{grid_info['reason']}. Thin brushes (<{grid_info['cell_size_used']:.0f} HU) "
+                     f"or narrow gaps may be missed, causing false 'unreachable' warnings. "
+                     f"Consider reducing the map size or splitting into smaller regions."),
+        ))
+
+    # Warn about thin brushes that might be missed by the voxelizer.
+    # The multi-sample approach (9 samples per cell at ±25% offsets) reliably
+    # catches brushes down to ~8 HU thick (cell_size * 0.25). We warn for:
+    #   1. func_ladder brushes thinner than the cell size (32 HU) — these are
+    #      critical: a missed ladder means the player's climb path is invisible
+    #   2. ANY brush thinner than the multi-sample resolution (~8 HU for X/Y,
+    #      ~2 HU for Z) — critically thin, likely missed even with multi-sampling
+    # Standard 8-16 HU walls and floors are NOT warned (multi-sampling handles them).
+    cs_x = cell_sizes[0]  # 32 HU horizontal
+    _extract_result2 = _validate_reachability_part2(cell_sizes, cs_x, filtered, ladder_brushes, validator_warnings, min_x, min_y, min_z, max_x, max_y, max_z, m)
+    dz = _extract_result2[0]
+
+    # BFS from each spawn — merge reachable cells
+    # Convert teleport target positions to grid cells
+    teleport_target_cells = []
+    for tx, ty, tz in teleport_target_positions:
+        tc = _world_to_grid(tx, ty, tz, origin, cell_sizes)
+        nx, ny, nz = grid_dims
+        if 0 <= tc[0] < nx and 0 <= tc[1] < ny and 0 <= tc[2] < nz:
+            # Find nearest walkable cell to the teleport target
+            for ring in range(10):
+                for dz in ([0] if ring == 0 else list(range(-ring, ring + 1))):
+                    if abs(dz) != ring and ring > 0:
+                        continue
+                    check = (tc[0], tc[1], tc[2] + dz)
+                    if 0 <= check[2] < nz and _is_walkable(solid_grid, *check, grid_dims, ladder_grid):
+                        teleport_target_cells.append(check)
+                        break
+                else:
+                    continue
+                break
+
+    _extract_result4 = _validate_reachability_part4(spawn_positions, origin, cell_sizes, grid_dims, solid_grid, ladder_grid, teleport_target_cells, m, validator_warnings)
+    if _extract_result4[0] == 1:
+        return _extract_result4[1]
 
 
 def validate_outputs(m) -> list:
@@ -759,7 +831,6 @@ def validate_outputs(m) -> list:
 
     Returns a list of CompileError warnings for dangling outputs.
     """
-    from mapdsl.frontend.ast_nodes import CompileError
 
     # Collect all named entities
     named_entities = set()
@@ -776,7 +847,7 @@ def validate_outputs(m) -> list:
         for conn in ent.connections:
             if conn.target.startswith('!'):
                 if conn.target not in SPECIAL_TARGETS:
-                    errors.append(CompileError(
+                    errors.append(diagnostic(
                         severity="warning",
                         class_name="unknown_special_target",
                         message=f"output target {conn.target!r} is not one of "
@@ -786,7 +857,7 @@ def validate_outputs(m) -> list:
             if conn.target and conn.target not in named_entities:
                 # Find the entity's line for error reporting
                 line = 0
-                errors.append(CompileError(
+                errors.append(diagnostic(
                     severity="warning",
                     class_name="dangling_output",
                     message=f"entity \"{ent.name or ent.classname}\" output \"{conn.output} -> {conn.target}.{conn.input_name}()\" targets nonexistent entity \"{conn.target}\" — no entity with that name exists in the map",
@@ -804,7 +875,6 @@ def validate_spawn_facing(m) -> list:
 
     Returns a list of CompileError warnings.
     """
-    from mapdsl.frontend.ast_nodes import CompileError
 
     # Collect spawn positions + angles
     spawns = []
@@ -856,7 +926,7 @@ def validate_spawn_facing(m) -> list:
             pz = origin[2]  # eye level
             for b in filtered:
                 if _point_in_brush(px, py, pz, b):
-                    errors.append(CompileError(
+                    errors.append(diagnostic(
                         severity="warning",
                         class_name="spawn_faces_wall",
                         message=f"player_spawn at ({origin[0]:.0f} {origin[1]:.0f} {origin[2]:.0f}) faces a wall {dist} HU away (yaw {angles[1]:.0f}°) — player will spawn looking at a wall",

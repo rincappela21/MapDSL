@@ -43,6 +43,15 @@ A living index of what is still open. The full feature-gap list is in
   UVs survive); a `polyhedron()` fallback would lose textures. Reducing this
   needs CSG-group re-merging or general face selectors, not recognizer tuning.
 
+## Parser
+
+- **Unknown `key = value` in side blocks is read and discarded.** The parser
+  accepts any identifier key in a `side { ... }` block and drops it without a
+  diagnostic, so a typo or a key the AST does not model (for example a
+  misnamed `lightmapscale`, or a key copied from a raw VMF side) disappears
+  silently. Parsing still succeeds, which makes the loss easy to miss. Follow-up:
+  either store unknown keys or emit an `unknown_side_key` warning.
+
 ## Language gaps
 
 See [LIMITATIONS.md](LIMITATIONS.md): prefab output connections, full asset
@@ -61,7 +70,9 @@ are implemented.
 
 ## Docs
 
-- The material/model tables in the guide are curated by hand, not generated
-  from `asset_db.json`. Only the helper/CLI references have a drift test.
+- The material/model tables in the guide are generated from `asset_db.json`
+  by `tools/generate_asset_tables.py`, and a drift test checks them plus the
+  literal asset paths the guide names. The prop_static compatibility notes
+  stay curated (the database has no physics flag).
 - The design specification is long and partly historical; the guide is the
   practical reference.

@@ -20,6 +20,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
+_EXTRACT_UNBOUND = object()
+
+
+
 
 # ============================================================================
 # Constants
@@ -182,6 +186,87 @@ def _connected_component(start_idx: int, solids: list, boxes: list,
 # Stairs recognizer
 # ============================================================================
 
+def _recognize_stairs_part1(boxes, n, step_axis_idx, width_axis_idx):
+    avg_step_height = _EXTRACT_UNBOUND
+    avg_width = _EXTRACT_UNBOUND
+    recovered_step_depth = _EXTRACT_UNBOUND
+    width_matches_default = _EXTRACT_UNBOUND
+    direction = _EXTRACT_UNBOUND
+    rise_axis_idx = 2
+
+    # Sort by Z (rise axis) ascending so step 0 (lowest Z) is first.
+    # For "n"/"e" direction, the step axis also increases monotonically;
+    # for "s"/"w", the step axis DEcreases monotonically — both are valid
+    # (a staircase ascends in +Z while moving in either + or -horizontal).
+    sorted_boxes = sorted(boxes, key=lambda b: b.min[rise_axis_idx])
+
+    # Check Z rises by a constant amount (step_height) — must be POSITIVE
+    # since we sorted ascending.
+    step_heights = []
+    for i in range(1, n):
+        d = sorted_boxes[i].min[rise_axis_idx] - sorted_boxes[i - 1].min[rise_axis_idx]
+        step_heights.append(d)
+    if not step_heights:
+        return (3, None, avg_step_height, avg_width, recovered_step_depth, width_matches_default, direction)
+    avg_step_height = sum(step_heights) / len(step_heights)
+    if avg_step_height < 0.5:
+        return (3, None, avg_step_height, avg_width, recovered_step_depth, width_matches_default, direction)  # not ascending
+    if any(abs(d - avg_step_height) > max(0.5, 0.01 * avg_step_height)
+           for d in step_heights):
+        return (3, None, avg_step_height, avg_width, recovered_step_depth, width_matches_default, direction)
+
+    # Strict check: each box's Z dimension == step_height.
+    box_heights = [_box_dim(b, rise_axis_idx) for b in sorted_boxes]
+    if any(abs(h - avg_step_height) > max(0.5, 0.01 * avg_step_height)
+           for h in box_heights):
+        return (3, None, avg_step_height, avg_width, recovered_step_depth, width_matches_default, direction)
+
+    # Check that step positions advance by a constant amount on the
+    # step axis. The advance can be positive ("n"/"e") or negative
+    # ("s"/"w") — the sign tells us the direction.
+    step_depths = []
+    for i in range(1, n):
+        d = sorted_boxes[i].min[step_axis_idx] - sorted_boxes[i - 1].min[step_axis_idx]
+        step_depths.append(d)
+    if not step_depths:
+        return (3, None, avg_step_height, avg_width, recovered_step_depth, width_matches_default, direction)
+    avg_step_depth = sum(step_depths) / len(step_depths)
+    if abs(avg_step_depth) < 0.5:
+        return (3, None, avg_step_height, avg_width, recovered_step_depth, width_matches_default, direction)  # no real advance on this axis
+    direction_sign = 1 if avg_step_depth > 0 else -1
+    abs_avg_depth = abs(avg_step_depth)
+    if any(abs(abs(d) - abs_avg_depth) > max(0.5, 0.01 * abs_avg_depth)
+           for d in step_depths):
+        return (3, None, avg_step_height, avg_width, recovered_step_depth, width_matches_default, direction)
+
+    # Strict check: each box's step-axis dimension == step_depth (no overlap).
+    box_depths = [_box_dim(b, step_axis_idx) for b in sorted_boxes]
+    if any(abs(d - abs_avg_depth) > max(0.5, 0.01 * abs_avg_depth)
+           for d in box_depths):
+        return (3, None, avg_step_height, avg_width, recovered_step_depth, width_matches_default, direction)   # not a clean helper-generated staircase
+
+    # All boxes must have the same width (perpendicular dim).
+    widths = [_box_dim(b, width_axis_idx) for b in sorted_boxes]
+    avg_width = sum(widths) / len(widths)
+    if avg_width < 0.5:
+        return (3, None, avg_step_height, avg_width, recovered_step_depth, width_matches_default, direction)
+    if any(abs(w - avg_width) > max(0.5, 0.01 * avg_width) for w in widths):
+        return (3, None, avg_step_height, avg_width, recovered_step_depth, width_matches_default, direction)
+
+    # Check if width equals step_depth * count (backwards-compatible form)
+    # or if step_depth is independent (new form with step_depth= kwarg).
+    # Either way, we accept — the difference is only in how we emit.
+    recovered_step_depth = abs_avg_depth
+    width_matches_default = abs(avg_width - abs_avg_depth * n) <= max(1.0, 0.01 * avg_width)
+
+    # Determine direction string.
+    if step_axis_idx == 1:   # Y axis
+        direction = "n" if direction_sign > 0 else "s"
+    else:                    # X axis
+        direction = "e" if direction_sign > 0 else "w"
+    return (0, None, avg_step_height, avg_width, recovered_step_depth, width_matches_default, direction)
+
+
 def recognize_stairs(solids: list) -> Optional[StairsRec]:
     """Recognize a staircase — a group of N boxes ascending in one direction.
 
@@ -217,78 +302,14 @@ def recognize_stairs(solids: list) -> Optional[StairsRec]:
 
     # Try step axes: 1 (Y) for n/s, 0 (X) for e/w. Rise axis is always 2 (Z).
     for step_axis_idx, width_axis_idx in [(1, 0), (0, 1)]:
-        rise_axis_idx = 2
-
-        # Sort by Z (rise axis) ascending so step 0 (lowest Z) is first.
-        # For "n"/"e" direction, the step axis also increases monotonically;
-        # for "s"/"w", the step axis DEcreases monotonically — both are valid
-        # (a staircase ascends in +Z while moving in either + or -horizontal).
-        sorted_boxes = sorted(boxes, key=lambda b: b.min[rise_axis_idx])
-
-        # Check Z rises by a constant amount (step_height) — must be POSITIVE
-        # since we sorted ascending.
-        step_heights = []
-        for i in range(1, n):
-            d = sorted_boxes[i].min[rise_axis_idx] - sorted_boxes[i - 1].min[rise_axis_idx]
-            step_heights.append(d)
-        if not step_heights:
+        _extract_result = _recognize_stairs_part1(boxes, n, step_axis_idx, width_axis_idx)
+        avg_step_height = _extract_result[2]
+        avg_width = _extract_result[3]
+        recovered_step_depth = _extract_result[4]
+        width_matches_default = _extract_result[5]
+        direction = _extract_result[6]
+        if _extract_result[0] == 3:
             continue
-        avg_step_height = sum(step_heights) / len(step_heights)
-        if avg_step_height < 0.5:
-            continue  # not ascending
-        if any(abs(d - avg_step_height) > max(0.5, 0.01 * avg_step_height)
-               for d in step_heights):
-            continue
-
-        # Strict check: each box's Z dimension == step_height.
-        box_heights = [_box_dim(b, rise_axis_idx) for b in sorted_boxes]
-        if any(abs(h - avg_step_height) > max(0.5, 0.01 * avg_step_height)
-               for h in box_heights):
-            continue
-
-        # Check that step positions advance by a constant amount on the
-        # step axis. The advance can be positive ("n"/"e") or negative
-        # ("s"/"w") — the sign tells us the direction.
-        step_depths = []
-        for i in range(1, n):
-            d = sorted_boxes[i].min[step_axis_idx] - sorted_boxes[i - 1].min[step_axis_idx]
-            step_depths.append(d)
-        if not step_depths:
-            continue
-        avg_step_depth = sum(step_depths) / len(step_depths)
-        if abs(avg_step_depth) < 0.5:
-            continue  # no real advance on this axis
-        direction_sign = 1 if avg_step_depth > 0 else -1
-        abs_avg_depth = abs(avg_step_depth)
-        if any(abs(abs(d) - abs_avg_depth) > max(0.5, 0.01 * abs_avg_depth)
-               for d in step_depths):
-            continue
-
-        # Strict check: each box's step-axis dimension == step_depth (no overlap).
-        box_depths = [_box_dim(b, step_axis_idx) for b in sorted_boxes]
-        if any(abs(d - abs_avg_depth) > max(0.5, 0.01 * abs_avg_depth)
-               for d in box_depths):
-            continue   # not a clean helper-generated staircase
-
-        # All boxes must have the same width (perpendicular dim).
-        widths = [_box_dim(b, width_axis_idx) for b in sorted_boxes]
-        avg_width = sum(widths) / len(widths)
-        if avg_width < 0.5:
-            continue
-        if any(abs(w - avg_width) > max(0.5, 0.01 * avg_width) for w in widths):
-            continue
-
-        # Check if width equals step_depth * count (backwards-compatible form)
-        # or if step_depth is independent (new form with step_depth= kwarg).
-        # Either way, we accept — the difference is only in how we emit.
-        recovered_step_depth = abs_avg_depth
-        width_matches_default = abs(avg_width - abs_avg_depth * n) <= max(1.0, 0.01 * avg_width)
-
-        # Determine direction string.
-        if step_axis_idx == 1:   # Y axis
-            direction = "n" if direction_sign > 0 else "s"
-        else:                    # X axis
-            direction = "e" if direction_sign > 0 else "w"
 
         # Total height = step_height * count.
         total_height = avg_step_height * n
@@ -314,6 +335,83 @@ def recognize_stairs(solids: list) -> Optional[StairsRec]:
 # ============================================================================
 # Hollow recognizer
 # ============================================================================
+
+def _recognize_hollow_part2(solids, recognize_box):
+    s = _EXTRACT_UNBOUND
+    boxes = []
+    for s in solids:
+        b = recognize_box(s)
+        if b is None:
+            return (1, None)
+        boxes.append(b)
+
+    # Compute the outer AABB (union of all boxes).
+    all_mins_x = [b.min[0] for b in boxes]
+    all_mins_y = [b.min[1] for b in boxes]
+    all_mins_z = [b.min[2] for b in boxes]
+    all_maxs_x = [b.max[0] for b in boxes]
+    all_maxs_y = [b.max[1] for b in boxes]
+    all_maxs_z = [b.max[2] for b in boxes]
+    outer_min = (min(all_mins_x), min(all_mins_y), min(all_mins_z))
+    outer_max = (max(all_maxs_x), max(all_maxs_y), max(all_maxs_z))
+
+    # Total span on each axis (must be > 0 — non-degenerate).
+    span_x = outer_max[0] - outer_min[0]
+    span_y = outer_max[1] - outer_min[1]
+    span_z = outer_max[2] - outer_min[2]
+    if min(span_x, span_y, span_z) < 1.0:
+        return (1, None)
+
+    # For each box, determine which outer face it touches (the face where
+    # the box's min or max == the outer min/max on that axis). The box's
+    # thickness is its dimension on THAT axis.
+    # We expect: each box touches exactly one outer face (the floor touches
+    # outer_min_z, ceiling touches outer_max_z, wall_n touches outer_max_y, etc.).
+    # Each box should span the FULL outer range on the other two axes.
+    thicknesses = []
+    faces_present = set()   # set of (axis_idx, sign) tuples: (0,-1) = -X face, etc.
+    for b in boxes:
+        # Find which axes the box touches the outer AABB.
+        touches = []
+        for axis_idx in range(3):
+            tol = max(0.5, 0.001 * (outer_max[axis_idx] - outer_min[axis_idx]))
+            if abs(b.min[axis_idx] - outer_min[axis_idx]) < tol:
+                touches.append((axis_idx, -1))
+            if abs(b.max[axis_idx] - outer_max[axis_idx]) < tol:
+                touches.append((axis_idx, +1))
+
+        # The box should be "thin" on exactly one axis (the thickness axis).
+        # Determine which axis is the thin one.
+        dims = [_box_dim(b, i) for i in range(3)]
+        # Sort axes by dimension; the thinnest is the thickness axis.
+        sorted_axes = sorted(range(3), key=lambda i: dims[i])
+        thin_axis = sorted_axes[0]
+        thickness = dims[thin_axis]
+
+        # Verify the box spans the FULL outer range on the other 2 axes.
+        for other_axis in [sorted_axes[1], sorted_axes[2]]:
+            if abs(dims[other_axis] - (outer_max[other_axis] - outer_min[other_axis])) > \
+                    max(1.0, 0.01 * dims[other_axis]):
+                return (1, None)   # doesn't span full outer range — not a hollow wall
+
+        # The thin axis tells us which face this is.
+        tol = max(0.5, 0.001 * (outer_max[thin_axis] - outer_min[thin_axis]))
+        if abs(b.min[thin_axis] - outer_min[thin_axis]) < tol:
+            face = (thin_axis, -1)
+        elif abs(b.max[thin_axis] - outer_max[thin_axis]) < tol:
+            face = (thin_axis, +1)
+        else:
+            return (1, None)   # box doesn't touch either outer face on its thin axis
+
+        thicknesses.append(thickness)
+        faces_present.add(face)
+
+    # All thicknesses must be equal (constant thickness).
+    avg_thickness = sum(thicknesses) / len(thicknesses)
+    if avg_thickness < 0.5:
+        return (1, None)
+    return (0, None, s, outer_min, outer_max, span_x, span_y, span_z, thicknesses, faces_present, avg_thickness)
+
 
 def recognize_hollow(solids: list) -> Optional[HollowRec]:
     """Recognize a hollow shell — 6 boxes (floor, ceiling, 4 walls) forming a room.
@@ -347,78 +445,18 @@ def recognize_hollow(solids: list) -> Optional[HollowRec]:
         return None
 
     # All solids must be boxes.
-    boxes = []
-    for s in solids:
-        b = recognize_box(s)
-        if b is None:
-            return None
-        boxes.append(b)
-
-    # Compute the outer AABB (union of all boxes).
-    all_mins_x = [b.min[0] for b in boxes]
-    all_mins_y = [b.min[1] for b in boxes]
-    all_mins_z = [b.min[2] for b in boxes]
-    all_maxs_x = [b.max[0] for b in boxes]
-    all_maxs_y = [b.max[1] for b in boxes]
-    all_maxs_z = [b.max[2] for b in boxes]
-    outer_min = (min(all_mins_x), min(all_mins_y), min(all_mins_z))
-    outer_max = (max(all_maxs_x), max(all_maxs_y), max(all_maxs_z))
-
-    # Total span on each axis (must be > 0 — non-degenerate).
-    span_x = outer_max[0] - outer_min[0]
-    span_y = outer_max[1] - outer_min[1]
-    span_z = outer_max[2] - outer_min[2]
-    if min(span_x, span_y, span_z) < 1.0:
-        return None
-
-    # For each box, determine which outer face it touches (the face where
-    # the box's min or max == the outer min/max on that axis). The box's
-    # thickness is its dimension on THAT axis.
-    # We expect: each box touches exactly one outer face (the floor touches
-    # outer_min_z, ceiling touches outer_max_z, wall_n touches outer_max_y, etc.).
-    # Each box should span the FULL outer range on the other two axes.
-    thicknesses = []
-    faces_present = set()   # set of (axis_idx, sign) tuples: (0,-1) = -X face, etc.
-    for b in boxes:
-        # Find which axes the box touches the outer AABB.
-        touches = []
-        for axis_idx in range(3):
-            tol = max(0.5, 0.001 * (outer_max[axis_idx] - outer_min[axis_idx]))
-            if abs(b.min[axis_idx] - outer_min[axis_idx]) < tol:
-                touches.append((axis_idx, -1))
-            if abs(b.max[axis_idx] - outer_max[axis_idx]) < tol:
-                touches.append((axis_idx, +1))
-
-        # The box should be "thin" on exactly one axis (the thickness axis).
-        # Determine which axis is the thin one.
-        dims = [_box_dim(b, i) for i in range(3)]
-        # Sort axes by dimension; the thinnest is the thickness axis.
-        sorted_axes = sorted(range(3), key=lambda i: dims[i])
-        thin_axis = sorted_axes[0]
-        thickness = dims[thin_axis]
-
-        # Verify the box spans the FULL outer range on the other 2 axes.
-        for other_axis in [sorted_axes[1], sorted_axes[2]]:
-            if abs(dims[other_axis] - (outer_max[other_axis] - outer_min[other_axis])) > \
-                    max(1.0, 0.01 * dims[other_axis]):
-                return None   # doesn't span full outer range — not a hollow wall
-
-        # The thin axis tells us which face this is.
-        tol = max(0.5, 0.001 * (outer_max[thin_axis] - outer_min[thin_axis]))
-        if abs(b.min[thin_axis] - outer_min[thin_axis]) < tol:
-            face = (thin_axis, -1)
-        elif abs(b.max[thin_axis] - outer_max[thin_axis]) < tol:
-            face = (thin_axis, +1)
-        else:
-            return None   # box doesn't touch either outer face on its thin axis
-
-        thicknesses.append(thickness)
-        faces_present.add(face)
-
-    # All thicknesses must be equal (constant thickness).
-    avg_thickness = sum(thicknesses) / len(thicknesses)
-    if avg_thickness < 0.5:
-        return None
+    _extract_result2 = _recognize_hollow_part2(solids, recognize_box)
+    if _extract_result2[0] == 1:
+        return _extract_result2[1]
+    s = _extract_result2[2]
+    outer_min = _extract_result2[3]
+    outer_max = _extract_result2[4]
+    span_x = _extract_result2[5]
+    span_y = _extract_result2[6]
+    span_z = _extract_result2[7]
+    thicknesses = _extract_result2[8]
+    faces_present = _extract_result2[9]
+    avg_thickness = _extract_result2[10]
     if any(abs(t - avg_thickness) > max(0.5, 0.01 * avg_thickness) for t in thicknesses):
         return None
 
@@ -455,6 +493,155 @@ def recognize_hollow(solids: list) -> Optional[HollowRec]:
 # ============================================================================
 # Multi-brush group scanner (stairs + hollow)
 # ============================================================================
+
+def _recognize_multi_brush_groups_part3(
+    materials_cache,
+    i,
+    deque,
+    boxes_cache,
+    use_grid,
+    GRID_CELL_SIZE,
+    grid,
+    n,
+    consumed,
+    solids,
+    groups,
+):
+    rec = _EXTRACT_UNBOUND
+    k = _EXTRACT_UNBOUND
+    seed_mat = materials_cache[i]
+
+    # For each candidate step axis (X=0, Y=1), BFS to collect the run.
+    best_group = None   # (indices, rec)
+    for step_axis_idx in (0, 1):
+        run = [i]
+        run_set = {i}
+        queue = deque([i])
+        while queue:
+            cur_idx = queue.popleft()
+            cur_box = boxes_cache[cur_idx]
+            # Use spatial grid for large maps, scan all for small
+            if use_grid:
+                cx_min = int(cur_box.min[0] // GRID_CELL_SIZE) - 1
+                cx_max = int(cur_box.max[0] // GRID_CELL_SIZE) + 1
+                cy_min = int(cur_box.min[1] // GRID_CELL_SIZE) - 1
+                cy_max = int(cur_box.max[1] // GRID_CELL_SIZE) + 1
+                cz_min = int(cur_box.min[2] // GRID_CELL_SIZE) - 1
+                cz_max = int(cur_box.max[2] // GRID_CELL_SIZE) + 1
+                nearby = set()
+                for cx in range(cx_min, cx_max + 1):
+                    for cy in range(cy_min, cy_max + 1):
+                        for cz in range(cz_min, cz_max + 1):
+                            nearby.update(grid.get((cx, cy, cz), []))
+                candidates = nearby
+            else:
+                candidates = range(n)
+            for j in candidates:
+                if j in run_set or consumed[j]:
+                    continue
+                b = boxes_cache[j]
+                if b is None:
+                    continue
+                if materials_cache[j] != seed_mat:
+                    continue
+                # Check if b touches cur on the step-axis face (+ or -).
+                tol = GROUP_TOUCH_TOL
+                touches_plus = abs(cur_box.max[step_axis_idx] - b.min[step_axis_idx]) < tol
+                touches_minus = abs(cur_box.min[step_axis_idx] - b.max[step_axis_idx]) < tol
+                if not (touches_plus or touches_minus):
+                    continue
+                # Z must differ by approximately one step_height (the box's Z dim).
+                # Each step is a single box, so |b.z_min - cur.z_min| should be ≈ cur's z_dim.
+                cur_z_dim = cur_box.max[2] - cur_box.min[2]
+                z_diff = b.min[2] - cur_box.min[2]
+                if abs(abs(z_diff) - cur_z_dim) > tol:
+                    continue
+                # Width axis (perpendicular to step and rise) must match.
+                width_axis_idx = 1 - step_axis_idx
+                if abs((cur_box.max[width_axis_idx] - cur_box.min[width_axis_idx]) -
+                       (b.max[width_axis_idx] - b.min[width_axis_idx])) > tol:
+                    continue
+                # Looks like an adjacent step — add to the run.
+                run.append(j)
+                run_set.add(j)
+                queue.append(j)
+
+        if len(run) < 3:
+            continue
+        # Try to recognize the run as a staircase. The recognizer will
+        # sort the boxes by their step-axis position to determine direction.
+        run_solids = [solids[k] for k in run]
+        rec = recognize_stairs(run_solids)
+        if rec is not None:
+            # Prefer the largest group.
+            if best_group is None or len(run) > len(best_group[0]):
+                best_group = (run, rec)
+
+    if best_group is not None:
+        for k in best_group[0]:
+            consumed[k] = True
+        groups.append((tuple(sorted(best_group[0])), 'stairs', best_group[1]))
+    return seed_mat, rec, k
+
+
+def _recognize_multi_brush_groups_part4(
+    n,
+    consumed,
+    boxes_cache,
+    materials_cache,
+    solids,
+    use_grid,
+    grid,
+    GRID_CELL_SIZE,
+    groups,
+):
+    from itertools import combinations
+    for i in range(n):
+        if consumed[i]:
+            continue
+        if boxes_cache[i] is None:
+            continue
+        seed_mat = materials_cache[i]
+
+        # BFS to find the connected component of unconsumed same-material
+        # boxes that includes i. Hollow walls overlap (walls span the full
+        # Z range, intersecting the floor), so we use transitive closure
+        # to include e.g. ceiling via wall_n.
+        component = _connected_component(i, solids, boxes_cache, consumed, seed_mat,
+                                           materials_cache,
+                                           grid if use_grid else None,
+                                           GRID_CELL_SIZE if use_grid else 512.0,
+                                           max_size=8)  # a shell is 6 boxes
+        if len(component) < 6:
+            continue
+
+        # Try the full component first if it's exactly 6.
+        if len(component) == 6:
+            comp_solids = [solids[k] for k in component]
+            rec = recognize_hollow(comp_solids)
+            if rec is not None:
+                for k in component:
+                    consumed[k] = True
+                groups.append((tuple(sorted(component)), 'hollow', rec))
+                continue
+
+        # Otherwise, try all 6-subsets of the component.  Cap at 8 to avoid
+        # combinatorial explosion on large maps (C(8,6)=28 is fine, C(10,6)=210
+        # is not).
+        if len(component) > 8:
+            continue
+        for combo in combinations(component, 6):
+            combo_solids = [solids[k] for k in combo]
+            rec = recognize_hollow(combo_solids)
+            if rec is not None:
+                for k in combo:
+                    consumed[k] = True
+                groups.append((tuple(sorted(combo)), 'hollow', rec))
+                break
+
+    return (1, groups)
+    return (0, None)
+
 
 def recognize_multi_brush_groups(solids: list) -> list:
     """Scan a list of solids for stairs/hollow groups.
@@ -525,125 +712,12 @@ def recognize_multi_brush_groups(solids: list) -> list:
         seed_box = boxes_cache[i]
         if seed_box is None:
             continue
-        seed_mat = materials_cache[i]
-
-        # For each candidate step axis (X=0, Y=1), BFS to collect the run.
-        best_group = None   # (indices, rec)
-        for step_axis_idx in (0, 1):
-            run = [i]
-            run_set = {i}
-            queue = deque([i])
-            while queue:
-                cur_idx = queue.popleft()
-                cur_box = boxes_cache[cur_idx]
-                # Use spatial grid for large maps, scan all for small
-                if use_grid:
-                    cx_min = int(cur_box.min[0] // GRID_CELL_SIZE) - 1
-                    cx_max = int(cur_box.max[0] // GRID_CELL_SIZE) + 1
-                    cy_min = int(cur_box.min[1] // GRID_CELL_SIZE) - 1
-                    cy_max = int(cur_box.max[1] // GRID_CELL_SIZE) + 1
-                    cz_min = int(cur_box.min[2] // GRID_CELL_SIZE) - 1
-                    cz_max = int(cur_box.max[2] // GRID_CELL_SIZE) + 1
-                    nearby = set()
-                    for cx in range(cx_min, cx_max + 1):
-                        for cy in range(cy_min, cy_max + 1):
-                            for cz in range(cz_min, cz_max + 1):
-                                nearby.update(grid.get((cx, cy, cz), []))
-                    candidates = nearby
-                else:
-                    candidates = range(n)
-                for j in candidates:
-                    if j in run_set or consumed[j]:
-                        continue
-                    b = boxes_cache[j]
-                    if b is None:
-                        continue
-                    if materials_cache[j] != seed_mat:
-                        continue
-                    # Check if b touches cur on the step-axis face (+ or -).
-                    tol = GROUP_TOUCH_TOL
-                    touches_plus = abs(cur_box.max[step_axis_idx] - b.min[step_axis_idx]) < tol
-                    touches_minus = abs(cur_box.min[step_axis_idx] - b.max[step_axis_idx]) < tol
-                    if not (touches_plus or touches_minus):
-                        continue
-                    # Z must differ by approximately one step_height (the box's Z dim).
-                    # Each step is a single box, so |b.z_min - cur.z_min| should be ≈ cur's z_dim.
-                    cur_z_dim = cur_box.max[2] - cur_box.min[2]
-                    z_diff = b.min[2] - cur_box.min[2]
-                    if abs(abs(z_diff) - cur_z_dim) > tol:
-                        continue
-                    # Width axis (perpendicular to step and rise) must match.
-                    width_axis_idx = 1 - step_axis_idx
-                    if abs((cur_box.max[width_axis_idx] - cur_box.min[width_axis_idx]) -
-                           (b.max[width_axis_idx] - b.min[width_axis_idx])) > tol:
-                        continue
-                    # Looks like an adjacent step — add to the run.
-                    run.append(j)
-                    run_set.add(j)
-                    queue.append(j)
-
-            if len(run) < 3:
-                continue
-            # Try to recognize the run as a staircase. The recognizer will
-            # sort the boxes by their step-axis position to determine direction.
-            run_solids = [solids[k] for k in run]
-            rec = recognize_stairs(run_solids)
-            if rec is not None:
-                # Prefer the largest group.
-                if best_group is None or len(run) > len(best_group[0]):
-                    best_group = (run, rec)
-
-        if best_group is not None:
-            for k in best_group[0]:
-                consumed[k] = True
-            groups.append((tuple(sorted(best_group[0])), 'stairs', best_group[1]))
+        _recognize_multi_brush_groups_part3(materials_cache, i, deque, boxes_cache, use_grid, GRID_CELL_SIZE, grid, n, consumed, solids, groups)
 
     # Second pass: hollow detection. For each unconsumed box, find its
     # connected component (transitive closure of "adjacent or overlapping")
     # of same-material boxes, then try recognize_hollow() on 6-element
     # subsets of that component (a closed shell is the only exact match).
-    from itertools import combinations
-    for i in range(n):
-        if consumed[i]:
-            continue
-        if boxes_cache[i] is None:
-            continue
-        seed_mat = materials_cache[i]
-
-        # BFS to find the connected component of unconsumed same-material
-        # boxes that includes i. Hollow walls overlap (walls span the full
-        # Z range, intersecting the floor), so we use transitive closure
-        # to include e.g. ceiling via wall_n.
-        component = _connected_component(i, solids, boxes_cache, consumed, seed_mat,
-                                           materials_cache,
-                                           grid if use_grid else None,
-                                           GRID_CELL_SIZE if use_grid else 512.0,
-                                           max_size=8)  # a shell is 6 boxes
-        if len(component) < 6:
-            continue
-
-        # Try the full component first if it's exactly 6.
-        if len(component) == 6:
-            comp_solids = [solids[k] for k in component]
-            rec = recognize_hollow(comp_solids)
-            if rec is not None:
-                for k in component:
-                    consumed[k] = True
-                groups.append((tuple(sorted(component)), 'hollow', rec))
-                continue
-
-        # Otherwise, try all 6-subsets of the component.  Cap at 8 to avoid
-        # combinatorial explosion on large maps (C(8,6)=28 is fine, C(10,6)=210
-        # is not).
-        if len(component) > 8:
-            continue
-        for combo in combinations(component, 6):
-            combo_solids = [solids[k] for k in combo]
-            rec = recognize_hollow(combo_solids)
-            if rec is not None:
-                for k in combo:
-                    consumed[k] = True
-                groups.append((tuple(sorted(combo)), 'hollow', rec))
-                break
-
-    return groups
+    _extract_result4 = _recognize_multi_brush_groups_part4(n, consumed, boxes_cache, materials_cache, solids, use_grid, grid, GRID_CELL_SIZE, groups)
+    if _extract_result4[0] == 1:
+        return _extract_result4[1]

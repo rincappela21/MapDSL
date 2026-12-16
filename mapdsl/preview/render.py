@@ -51,6 +51,10 @@ from .software_render import (
     render_scene,
 )
 
+_EXTRACT_UNBOUND = object()
+
+
+
 
 # ---------------------------------------------------------------------------
 # Material → color mapping
@@ -161,107 +165,25 @@ def _project_to_screen(world_pts: np.ndarray, camera: Camera,
 # Main entry: render_preview
 # ---------------------------------------------------------------------------
 
-def render_preview(
-    meshes: list[trimesh.Trimesh],
-    out_path: str,
-    *,
-    size: int = 1024,
-    views: tuple[str, ...] = ("top", "perspective"),
-    light_azdeg: float = 315.0,
-    light_altdeg: float = 45.0,
-    stuck_lights: list[StuckLight] | None = None,
-    light_environment: LightInfo | None = None,
-    lights: list[LightInfo] | None = None,
-    cameras: list[VmfCamera] | None = None,
-    background: str = "#f8f8f8",
-    title: str | None = None,
-    panel_width: int | None = None,
-    panel_height: int | None = None,
-    cutaway: bool = False,
-    prop_entities: list | None = None,
-) -> dict:
-    """Render meshes to a multi-view PNG using the numpy software renderer.
-
-    Args:
-        meshes: brush meshes (output of solid_to_mesh).
-        out_path: where to write the PNG.
-        size: target image width in pixels (split across panels).
-        views: which views to render. Supported: "top", "perspective",
-               "north", "east", "iso", "camera" (first VMF camera),
-               "camera:N" (Nth VMF camera, 1-indexed).
-        light_azdeg: sun azimuth in degrees (matplotlib convention).
-        light_altdeg: sun altitude in degrees above horizon.
-        stuck_lights: result of find_lights_inside_brushes().
-        light_environment: parsed light_environment entity (overrides light_*).
-        lights: all parsed lights (for marker circles).
-        cameras: parsed VMF editor cameras.
-        background: CSS color string for background.
-        title: optional figure title.
-        cutaway: if True, hide brushes whose top face's Z is above the
-                 scene's average ceiling — useful for inspecting interiors
-                 (e.g. seeing stairs/wedges inside a room when the camera
-                 is outside).
-
-    Returns:
-        dict with metadata.
-    """
-    if not meshes:
-        raise ValueError("render_preview: no meshes to render")
-
-    # Apply cutaway: hide brushes whose TOP face is at the scene's max Z
-    # (i.e. ceiling brushes). Useful for inspecting interiors from outside.
-    if cutaway:
-        meshes = _apply_cutaway(meshes)
-
-    # Override scene light direction from light_environment if provided.
-    if light_environment is not None:
-        from .lights import sun_to_matplotlib_azalt
-        light_azdeg, light_altdeg = sun_to_matplotlib_azalt(light_environment)
-
-    # Convert (azdeg, altdeg) to a world-space light direction (direction
-    # photons travel).
-    az_r = np.radians(light_azdeg)
-    alt_r = np.radians(light_altdeg)
-    # matplotlib LightSource: azdeg=0 means light from +Y (north), azdeg=90
-    # means light from +X (east). altdeg=90 is overhead.
-    # Light direction = direction light TRAVELS.
-    # If sun is in the north (azdeg=0) at altitude=45, photons travel south
-    # and downward: (0, -cos(45), -sin(45)).
-    # If sun is in the east (azdeg=90) at altitude=45, photons travel west
-    # and downward: (-cos(45), 0, -sin(45)).
-    light_dir = np.array([
-        -np.cos(alt_r) * np.sin(az_r),    # X: -sin(az) for east→west travel
-        -np.cos(alt_r) * np.cos(az_r),    # Y: -cos(az) for north→south travel
-        -np.sin(alt_r),                    # Z: -sin(alt) (always downward)
-    ])
-
-    _mins, _maxs, center, extent = _compute_bounds(meshes)
-
-    # Per-mesh tints.
-    stuck_mesh_ids = {sl.mesh_idx for sl in (stuck_lights or [])}
-    mesh_tints: list[tuple[float, float, float]] = []
-    for mi, mesh in enumerate(meshes):
-        if mi in stuck_mesh_ids:
-            mesh_tints.append(STUCK_BRUSH_TINT)
-        else:
-            mat = _mesh_dominant_material(mesh)
-            mesh_tints.append(_material_tint(mat))
-
-    # Background as RGB tuple.
-    bg_rgb = _parse_css_color(background)
-
-    # Per-panel resolution.
-    n_views = len(views)
-    if panel_width is None:
-        panel_width = max(256, size // n_views)
-    if panel_height is None:
-        panel_height = max(256, int(panel_width * 0.6))
-
-    # Build one Camera per view, then render each panel separately so we can
-    # draw 2D overlays (sun arrow, light markers) on the right panel.
-    panels: list[np.ndarray] = []
-    panel_meta: list[dict] = []
-
+def _render_preview_part1(
+    views,
+    cameras,
+    center,
+    extent,
+    meshes,
+    light_dir,
+    panel_width,
+    panel_height,
+    bg_rgb,
+    mesh_tints,
+    light_environment,
+    lights,
+    stuck_lights,
+    prop_entities,
+    panels,
+    panel_meta,
+):
+    font = _EXTRACT_UNBOUND
     for view in views:
         # Resolve the VMF camera if this is a "camera" view.
         vmf_cam = None
@@ -333,6 +255,129 @@ def render_preview(
 
         panels.append(np.array(img))
         panel_meta.append({"view": view, "camera": sr_camera, "vmf_camera": vmf_cam})
+    return font
+
+
+def _render_preview_part2(
+    meshes,
+    cutaway,
+    light_environment,
+    light_azdeg,
+    light_altdeg,
+    stuck_lights,
+    background,
+    views,
+    panel_width,
+    size,
+    panel_height,
+):
+    if not meshes:
+        raise ValueError("render_preview: no meshes to render")
+
+    # Apply cutaway: hide brushes whose TOP face is at the scene's max Z
+    # (i.e. ceiling brushes). Useful for inspecting interiors from outside.
+    if cutaway:
+        meshes = _apply_cutaway(meshes)
+
+    # Override scene light direction from light_environment if provided.
+    if light_environment is not None:
+        from .lights import sun_to_matplotlib_azalt
+        light_azdeg, light_altdeg = sun_to_matplotlib_azalt(light_environment)
+
+    # Convert (azdeg, altdeg) to a world-space light direction (direction
+    # photons travel).
+    az_r = np.radians(light_azdeg)
+    alt_r = np.radians(light_altdeg)
+    # matplotlib LightSource: azdeg=0 means light from +Y (north), azdeg=90
+    # means light from +X (east). altdeg=90 is overhead.
+    # Light direction = direction light TRAVELS.
+    # If sun is in the north (azdeg=0) at altitude=45, photons travel south
+    # and downward: (0, -cos(45), -sin(45)).
+    # If sun is in the east (azdeg=90) at altitude=45, photons travel west
+    # and downward: (-cos(45), 0, -sin(45)).
+    light_dir = np.array([
+        -np.cos(alt_r) * np.sin(az_r),    # X: -sin(az) for east→west travel
+        -np.cos(alt_r) * np.cos(az_r),    # Y: -cos(az) for north→south travel
+        -np.sin(alt_r),                    # Z: -sin(alt) (always downward)
+    ])
+
+    _mins, _maxs, center, extent = _compute_bounds(meshes)
+
+    # Per-mesh tints.
+    stuck_mesh_ids = {sl.mesh_idx for sl in (stuck_lights or [])}
+    mesh_tints: list[tuple[float, float, float]] = []
+    for mi, mesh in enumerate(meshes):
+        if mi in stuck_mesh_ids:
+            mesh_tints.append(STUCK_BRUSH_TINT)
+        else:
+            mat = _mesh_dominant_material(mesh)
+            mesh_tints.append(_material_tint(mat))
+
+    # Background as RGB tuple.
+    bg_rgb = _parse_css_color(background)
+
+    # Per-panel resolution.
+    n_views = len(views)
+    if panel_width is None:
+        panel_width = max(256, size // n_views)
+    if panel_height is None:
+        panel_height = max(256, int(panel_width * 0.6))
+
+    # Build one Camera per view, then render each panel separately so we can
+    # draw 2D overlays (sun arrow, light markers) on the right panel.
+    panels: list[np.ndarray] = []
+    panel_meta: list[dict] = []
+    return meshes, light_dir, center, extent, stuck_mesh_ids, mesh_tints, bg_rgb, n_views, panel_width, panel_height, panels, panel_meta
+
+
+def render_preview(
+    meshes: list[trimesh.Trimesh],
+    out_path: str,
+    *,
+    size: int = 1024,
+    views: tuple[str, ...] = ("top", "perspective"),
+    light_azdeg: float = 315.0,
+    light_altdeg: float = 45.0,
+    stuck_lights: list[StuckLight] | None = None,
+    light_environment: LightInfo | None = None,
+    lights: list[LightInfo] | None = None,
+    cameras: list[VmfCamera] | None = None,
+    background: str = "#f8f8f8",
+    title: str | None = None,
+    panel_width: int | None = None,
+    panel_height: int | None = None,
+    cutaway: bool = False,
+    prop_entities: list | None = None,
+) -> dict:
+    """Render meshes to a multi-view PNG using the numpy software renderer.
+
+    Args:
+        meshes: brush meshes (output of solid_to_mesh).
+        out_path: where to write the PNG.
+        size: target image width in pixels (split across panels).
+        views: which views to render. Supported: "top", "perspective",
+               "north", "east", "iso", "camera" (first VMF camera),
+               "camera:N" (Nth VMF camera, 1-indexed).
+        light_azdeg: sun azimuth in degrees (matplotlib convention).
+        light_altdeg: sun altitude in degrees above horizon.
+        stuck_lights: result of find_lights_inside_brushes().
+        light_environment: parsed light_environment entity (overrides light_*).
+        lights: all parsed lights (for marker circles).
+        cameras: parsed VMF editor cameras.
+        background: CSS color string for background.
+        title: optional figure title.
+        cutaway: if True, hide brushes whose top face's Z is above the
+                 scene's average ceiling — useful for inspecting interiors
+                 (e.g. seeing stairs/wedges inside a room when the camera
+                 is outside).
+
+    Returns:
+        dict with metadata.
+    """
+    meshes, light_dir, center, extent, stuck_mesh_ids, mesh_tints, bg_rgb, n_views, panel_width, panel_height, panels, panel_meta = _render_preview_part2(meshes, cutaway, light_environment, light_azdeg, light_altdeg, stuck_lights, background, views, panel_width, size, panel_height)
+
+    _extract_result = _render_preview_part1(views, cameras, center, extent, meshes, light_dir, panel_width, panel_height, bg_rgb, mesh_tints, light_environment, lights, stuck_lights, prop_entities, panels, panel_meta)
+    font = _extract_result[0]
 
     # Concatenate panels horizontally.
     final = np.concatenate(panels, axis=1)

@@ -3,8 +3,8 @@
 Living plan for turning the project into a presentable, maintainable repo.
 Ordered by leverage: stabilize, then make it usable, then make it clean.
 
-Status: **Phases 0-5 done**, Phase 6 partly done (leak check, vis analysis,
-texture controls, groups, multi-face displacements). Phase 7 (release) is next.
+Status: **Phases 0-6 done** (Phase 6 closed with explicit deferrals for
+game-install tooling and preview polish). Phase 7 (release) is next.
 
 ---
 
@@ -62,7 +62,7 @@ files are touched.
 - [x] One canonical spec, one user guide, one limitations page
 - [x] Fold the audits into `docs/history/` (with an index) + one `docs/KNOWN_ISSUES.md`
 - [x] Doc-drift test for the helper/CLI reference tables
-- [ ] Generate the material/model tables from `asset_db.json` (still curated by hand)
+- [x] Generate the material/model tables from `asset_db.json`
 
 **Exit:** no doc claim contradicts code or another doc. Mostly reached; the
 asset tables remain hand-maintained and are tracked in `KNOWN_ISSUES.md`.
@@ -86,12 +86,13 @@ asset tables remain hand-maintained and are tracked in `KNOWN_ISSUES.md`.
       half-plane clipper and cap-plane profile recovery used by the prism/
       cylinder/wedge fits, plus cheap candidate self-checks (emitted volume,
       cap congruence)
-- [ ] Extract the remaining shared modules: error helpers (the VMF
-      key-value writer now lives in `backend/vmf_writer.py`)
-- [ ] Unify overlapping helper implementations (cylinder -> prism, wedge,
+- [x] Extract the remaining shared modules: error helpers
+      (`frontend/diagnostics.py`), and the VMF key-value writer
+      (`backend/vmf_writer.py`)
+- [x] Unify overlapping helper implementations (cylinder -> prism, wedge,
       frustum, chamfer/clip) behind the intent-named wrappers
-- [ ] Refactor the worst functions (>120 lines) only as they are touched,
-      with regression tests first (59 functions are >= 120 lines today)
+- [x] Refactor the functions >= 120 lines into smaller helpers (all 60
+      production functions split; unit and regression suites stay green)
 
 **Exit:** no file over ~1.5k lines, one copy of each shared routine, real
 package imports (no `sys.path` bootstraps).
@@ -136,32 +137,45 @@ are internal consolidation, not layout.
 
 ---
 
-## Phase 6 — Feature gaps, by value
+## Phase 6 - Feature gaps: closed
 
-1. BSP-aware leak/vis validation (the killer feature for AI map generation)
+Closed with explicit deferrals; nothing here blocks a release.
+
+1. BSP-aware leak/vis validation
    - [x] Leak check on the AST (`check --leak`, `midend/leak_check.py`): grid
          flood fill from outside, exact convex-brush tests, coarse leak path,
          func_detail does not seal, auto-skybox is noted. Unit-tested.
    - [x] Vis/detail analysis (`check --vis`, `midend/vis_estimate.py`):
          exact ray enclosure test lists world brushes that are safe to mark
          `func = detail`. Unit-tested.
-   - [ ] True visleaf count (needs a BSP build; the enclosure analysis above
-         is the actionable part)
-   - [ ] Optional `--bsp`: shell out to vbsp/vvis/vrad when a game dir exists
-- [x] Texture justify/rotate, `group`/`hidden` blocks, multi-face displacements
-3. Editor organization
+   - [x] BSP leaf estimate: recursively split space by structural brush
+         planes, prune empty regions, count empty leaves (solid cells and
+         func_detail excluded). Capped, so it is a lower bound on huge maps.
+   - [ ] Optional `--bsp` shell-out to vbsp/vvis/vrad: deferred. It needs a
+         Source SDK install to verify, and running the real tools belongs in
+         the user's build pipeline rather than the compiler.
+2. Editor organization
    - [x] `group { }` and `hidden { }` blocks, plus `hidden = true` attributes,
          emitted as group metadata/`groupid` and the editor hidden flag
-4. Texture controls
-   - [x] `align = L|R|T|B|C|center` (Hammer justify) and `rotate_texture = θ`
+3. Texture controls
+   - [x] `align = L|R|T|B|C|center` (Hammer justify) and `rotate_texture = theta`
          at brush and per-face level
    - [x] Reverse path: explicit `uaxis`/`vaxis`/rotation are written back as
          `face <sel> { ... }` overrides on recognized solids (axis-aligned
          faces; non-axis faces keep derived axes)
-5. Displacements
+   - [ ] Justification against real VMT pixel dimensions: deferred until the
+         asset pipeline can read VMTs (currently 512x512 is assumed).
+4. Displacements
    - [x] Multi-face displacements: the reverse converter returns every
          displaced side and emits the base once with one block per face
-6. Asset/preview gaps and the missing `vmfdsl` subcommands
+5. Asset validation / preview / CLI
+   - [ ] VPK parsing, `--game`, sound/particle validation, `rebuild-asset-db`
+         and `fetch-fgd`: deferred. These need a game install (and VPK
+         parsing) to be meaningful; the flat `asset_db.json` works today.
+   - [ ] Preview extras (smooth shading, shadows, contact sheet, transparent
+         background, displacement tessellation, MDL props): deferred polish;
+         the flat-shaded preview already renders the map.
+   - `list-assets` remains a small future CLI convenience.
 
 ---
 
@@ -179,19 +193,30 @@ Return to these after the high-value work; none block other phases.
 - [x] Extract the shared VMF key-value writer (`backend/vmf_writer.py`):
       escaping and `"key" "value"` lines, used by the emitter and the
       displacement writer
-- [ ] Extract shared error helpers
-- [ ] Unify the remaining overlapping helper implementations behind the
-      intent-named wrappers (full `cylinder -> prism` and `wedge`/`frustum`
-      consolidation; needs a shared extrusion core that preserves face
-      structure because face refs resolve before plane collapsing)
-- [ ] Refactor the 59 functions that are still >= 120 lines (worst:
+- [x] Extract shared error helpers (`frontend/diagnostics.py`): the parser,
+      emitter, displacement and reachability code build diagnostics through
+      `diagnostic()`/`error()`/`warning()`/`info()`
+- [x] Unify the remaining overlapping helper implementations behind the
+      intent-named wrappers: `prism()` and `cylinder()` share
+      `_extrude_convex_sides` (same coordinate mapping and wall builder, with
+      the two face structures kept because face refs resolve before plane
+      collapsing); the chamfer family shares `_chamfer_edge_brush`,
+      `_parse_edge_selector` and `_brush_aabb`; `wedge()` uses one face table
+      for all four directions; `frustum()` shares `_BOX_FACE_KEYS` with the
+      box construction
+- [x] Refactor the 59 functions that are still >= 120 lines (worst:
       `_try_cylinder_rotated`, `_try_elliptical_cylinder_cutter`,
-      `recognize_rotated_box`)
+      `recognize_rotated_box`); remaining production functions are < 120 lines
 - [x] Remove dead imports and unused variables flagged by `F401`/`F841`
       (converter, emitter, parser, brush helpers, recognizers, tests)
 - [x] Expand the `ruff` rule set one rule family at a time: `F401`, `F402`,
       `F541`, `F811`, `F841`, `E401`, `E711`-`E714`, `E731`, `E741` are on
-- [ ] Generate the guide's material/model tables from `asset_db.json`
+- [x] Generate the guide's material/model tables from `asset_db.json`
+      (`mapdsl/backend/asset_tables.py`, `tools/generate_asset_tables.py`,
+      drift test in `test_doc_drift.py`)
+- [ ] Parser: unknown `key = value` in side blocks is read and discarded
+      without a diagnostic (noted in `KNOWN_ISSUES.md`; needs storing or an
+      `unknown_side_key` warning)
 - [ ] Placement snapping: snap the object position/transform to the declared
       grid instead of quantizing geometry (author's intended semantics)
 - [ ] Face-local grids: position things on a box face using a grid in the

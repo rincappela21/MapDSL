@@ -32,6 +32,10 @@ import numpy as np
 
 from mapdsl.backend.recog_reasons import enter
 
+_EXTRACT_UNBOUND = object()
+
+
+
 
 # ============================================================================
 # Data structures
@@ -143,6 +147,84 @@ _FACE_NAMES_BY_AXIS = {
 # Standalone bevel recognizer (legacy — 45° chamfered box)
 # ============================================================================
 
+def _recognize_bevel_part1(faces, _axis_of_normal, AXIS_EPSILON):
+    i = _EXTRACT_UNBOUND
+    sign = _EXTRACT_UNBOUND
+    chamfer = None
+    box_faces = []
+    for f in faces:
+        n = f.normal
+        zero_axes = [i for i in range(3) if abs(n[i]) < 0.05]
+        nonzero_axes = [i for i in range(3) if abs(n[i]) > 0.95 - 0.05]
+        # 45° face: exactly 1 zero axis, 2 nonzero axes (each ≈ ±0.707).
+        if len(zero_axes) == 1 and len(nonzero_axes) == 0:
+            # Check the 2 nonzero components are ≈ ±1/√2
+            nz = [n[i] for i in range(3) if abs(n[i]) >= 0.05]
+            if len(nz) == 2 and all(abs(abs(v) - 0.70710678) < 0.02 for v in nz):
+                if chamfer is None:
+                    chamfer = f
+                    continue
+                else:
+                    return (1, None)  # multiple 45° faces — not a single-bevel
+        box_faces.append(f)
+
+    if chamfer is None:
+        return (1, None)
+    if len(box_faces) != 6:
+        return (1, None)
+
+    # All 6 box_faces must be axis-aligned.
+    for f in box_faces:
+        if _axis_of_normal(f.normal) is None:
+            return (1, None)
+
+    # The 6 box faces' plane_d values define the AABB.
+    # For each axis, find min and max plane_d among the axis-aligned faces
+    # along that axis.
+    axis_face_d = {0: [], 1: [], 2: []}  # axis_idx → list of (sign, d)
+    for f in box_faces:
+        for i in range(3):
+            if abs(f.normal[i]) > 1 - AXIS_EPSILON:
+                sign = 1 if f.normal[i] > 0 else -1
+                axis_face_d[i].append((sign, f.plane_d, f))
+                break
+
+    mn = [0.0, 0.0, 0.0]
+    mx = [0.0, 0.0, 0.0]
+    for i in range(3):
+        if len(axis_face_d[i]) != 2:
+            return (1, None)  # both ±axis faces must be present
+        ds = sorted(axis_face_d[i], key=lambda t: t[1])
+        # min face has normal -1 (plane_d = -min_coord), max face has +1 (plane_d = +max_coord)
+        # Actually: for face at x=x1 with outward normal (-1,0,0): n·p = -x1, so plane_d = -x1.
+        # For face at x=x2 with outward normal (+1,0,0): plane_d = x2.
+        # So sorted by plane_d: lower = -x1, upper = x2.
+        lower_sign, lower_d, _ = ds[0]
+        upper_sign, upper_d, _ = ds[1]
+        if lower_sign != -1 or upper_sign != +1:
+            return (1, None)
+        mn[i] = -lower_d
+        mx[i] = upper_d
+
+    # Determine the edge spec from the chamfer normal. The chamfer normal
+    # has 2 nonzero components on axes (i, j); the edge_axis is the third.
+    # The chamfer normal direction follows a specific sign convention
+    # based on which axis is the edge_axis (right-hand rule of the cross
+    # product of edge_axis_dir × diagonal_dir):
+    #   - One trimmed axis ("matching" axis) has its outward sign MATCHED
+    #     in the chamfer normal.
+    #   - The other trimmed axis has its outward sign OPPOSITE in the chamfer
+    #     normal.
+    # The "matching" axis depends on edge_axis (cyclic order x→y→z→x):
+    #   edge_axis = x → matching axis is y, opposite is z
+    #   edge_axis = y → matching axis is z, opposite is x
+    #   edge_axis = z → matching axis is x, opposite is y
+    n = chamfer.normal
+    edge_axis_idx = None
+    face_axes = []   # list of (axis_idx, normal_sign)
+    return (0, None, chamfer, n, i, sign, mn, mx, edge_axis_idx, face_axes)
+
+
 def recognize_bevel(solid) -> Optional[BevelRec]:
     """Recognize a chamfered box (bevel helper output).
 
@@ -164,78 +246,17 @@ def recognize_bevel(solid) -> Optional[BevelRec]:
 
     # Find the chamfer face: normal with exactly 2 non-zero components
     # (each ≈ ±0.7071) and one zero component.
-    chamfer = None
-    box_faces = []
-    for f in faces:
-        n = f.normal
-        zero_axes = [i for i in range(3) if abs(n[i]) < 0.05]
-        nonzero_axes = [i for i in range(3) if abs(n[i]) > 0.95 - 0.05]
-        # 45° face: exactly 1 zero axis, 2 nonzero axes (each ≈ ±0.707).
-        if len(zero_axes) == 1 and len(nonzero_axes) == 0:
-            # Check the 2 nonzero components are ≈ ±1/√2
-            nz = [n[i] for i in range(3) if abs(n[i]) >= 0.05]
-            if len(nz) == 2 and all(abs(abs(v) - 0.70710678) < 0.02 for v in nz):
-                if chamfer is None:
-                    chamfer = f
-                    continue
-                else:
-                    return None  # multiple 45° faces — not a single-bevel
-        box_faces.append(f)
-
-    if chamfer is None:
-        return None
-    if len(box_faces) != 6:
-        return None
-
-    # All 6 box_faces must be axis-aligned.
-    for f in box_faces:
-        if _axis_of_normal(f.normal) is None:
-            return None
-
-    # The 6 box faces' plane_d values define the AABB.
-    # For each axis, find min and max plane_d among the axis-aligned faces
-    # along that axis.
-    axis_face_d = {0: [], 1: [], 2: []}  # axis_idx → list of (sign, d)
-    for f in box_faces:
-        for i in range(3):
-            if abs(f.normal[i]) > 1 - AXIS_EPSILON:
-                sign = 1 if f.normal[i] > 0 else -1
-                axis_face_d[i].append((sign, f.plane_d, f))
-                break
-
-    mn = [0.0, 0.0, 0.0]
-    mx = [0.0, 0.0, 0.0]
-    for i in range(3):
-        if len(axis_face_d[i]) != 2:
-            return None  # both ±axis faces must be present
-        ds = sorted(axis_face_d[i], key=lambda t: t[1])
-        # min face has normal -1 (plane_d = -min_coord), max face has +1 (plane_d = +max_coord)
-        # Actually: for face at x=x1 with outward normal (-1,0,0): n·p = -x1, so plane_d = -x1.
-        # For face at x=x2 with outward normal (+1,0,0): plane_d = x2.
-        # So sorted by plane_d: lower = -x1, upper = x2.
-        lower_sign, lower_d, _ = ds[0]
-        upper_sign, upper_d, _ = ds[1]
-        if lower_sign != -1 or upper_sign != +1:
-            return None
-        mn[i] = -lower_d
-        mx[i] = upper_d
-
-    # Determine the edge spec from the chamfer normal. The chamfer normal
-    # has 2 nonzero components on axes (i, j); the edge_axis is the third.
-    # The chamfer normal direction follows a specific sign convention
-    # based on which axis is the edge_axis (right-hand rule of the cross
-    # product of edge_axis_dir × diagonal_dir):
-    #   - One trimmed axis ("matching" axis) has its outward sign MATCHED
-    #     in the chamfer normal.
-    #   - The other trimmed axis has its outward sign OPPOSITE in the chamfer
-    #     normal.
-    # The "matching" axis depends on edge_axis (cyclic order x→y→z→x):
-    #   edge_axis = x → matching axis is y, opposite is z
-    #   edge_axis = y → matching axis is z, opposite is x
-    #   edge_axis = z → matching axis is x, opposite is y
-    n = chamfer.normal
-    edge_axis_idx = None
-    face_axes = []   # list of (axis_idx, normal_sign)
+    _extract_result = _recognize_bevel_part1(faces, _axis_of_normal, AXIS_EPSILON)
+    if _extract_result[0] == 1:
+        return _extract_result[1]
+    chamfer = _extract_result[2]
+    n = _extract_result[3]
+    i = _extract_result[4]
+    sign = _extract_result[5]
+    mn = _extract_result[6]
+    mx = _extract_result[7]
+    edge_axis_idx = _extract_result[8]
+    face_axes = _extract_result[9]
     for i in range(3):
         if abs(n[i]) < 0.05:
             edge_axis_idx = i
@@ -325,6 +346,82 @@ def recognize_bevel(solid) -> Optional[BevelRec]:
 # Standalone clip recognizer (legacy — sliced box)
 # ============================================================================
 
+def _recognize_clip_part2(nonzero, axis_faces, cn, AXIS_EPSILON, clip_face):
+    if len(nonzero) == 2 and all(abs(abs(v) - 0.70710678) < 0.02 for v in nonzero):
+        return (1, None)  # it's a bevel, not a clip
+
+    # Reject wedge diagonals: a wedge's diagonal face has +Z component
+    # > 0.1 AND a horizontal component. We require either the clip face
+    # to be near-vertical (|nz| < 0.1) OR near-horizontal (|nz| > 0.9).
+    # Actually that's too restrictive. Let's just check that this isn't
+    # a wedge by ensuring we have 6+ axis-aligned faces (a wedge has only 5).
+    # Already enforced (>= 5 axis faces), so if it's exactly 5, it could
+    # be a wedge. Disambiguate by checking the clip normal isn't a "ramp"
+    # (rising in Z with a horizontal component — that's a wedge diagonal).
+    if len(axis_faces) == 5:
+        # Check for wedge-like diagonal: nz > 0.1 AND a horizontal component.
+        if 0.1 < abs(cn[2]) < 0.95:
+            horiz = math.sqrt(cn[0]**2 + cn[1]**2)
+            if horiz > 0.1:
+                return (1, None)  # looks like a wedge diagonal
+
+    # Extract the box AABB from the axis-aligned faces.
+    # Group axis faces by axis index, find min/max plane_d per axis.
+    axis_face_d = {0: [], 1: [], 2: []}
+    for f in axis_faces:
+        for i in range(3):
+            if abs(f.normal[i]) > 1 - AXIS_EPSILON:
+                sign = 1 if f.normal[i] > 0 else -1
+                axis_face_d[i].append((sign, f.plane_d))
+                break
+
+    mn = [None, None, None]
+    mx = [None, None, None]
+    for i in range(3):
+        # We need at least one face on each side of each axis (or a face
+        # parallel to the clip plane). If both ±axis faces are present,
+        # use them. If only one is present, the clip plane must be parallel
+        # to the missing axis face — recover from the clip face points.
+        pos = [d for (s, d) in axis_face_d[i] if s > 0]
+        neg = [d for (s, d) in axis_face_d[i] if s < 0]
+        if pos and neg:
+            mx[i] = max(pos)
+            mn[i] = -min(neg)  # negative face has plane_d = -coord
+        elif pos:  # only +axis face present; clip cut off the -axis face
+            mx[i] = max(pos)
+            # Recover mn[i] from the clip face's points along axis i.
+            coords_i = [float(p[i]) for p in clip_face.points]
+            if not coords_i:
+                return (1, None)
+            mn[i] = min(coords_i)
+        elif neg:  # only -axis face present
+            mn[i] = -max(neg)  # max plane_d corresponds to most-positive coord
+            coords_i = [float(p[i]) for p in clip_face.points]
+            if not coords_i:
+                return (1, None)
+            mx[i] = max(coords_i)
+        else:
+            return (1, None)
+
+    # Sanity check.
+    for i in range(3):
+        if mn[i] is None or mx[i] is None or mx[i] - mn[i] < 1.0:
+            return (1, None)
+
+    # Compute clip point: any point on the clip plane. Use the centroid
+    # of the clip face's plane points (these are on the clip plane).
+    # Cut plane anchor: use ONE actual plane point (the first merged side's
+    # p1) rather than the mean of the merged face's points. The clip plane
+    # key must reproduce a side's own fitted plane exactly — averaging
+    # several 6-significant-digit side planes drifts the cut plane by up to
+    # ~1 HU, and a recompile slice off by that much grazes neighbouring box
+    # edges (e.g. a real but paper-thin strip on a tangent face) that the
+    # original solid never had, so the recognition guard rejects the claim.
+    if len(clip_face.points) < 3:
+        return (1, None)
+    return (0, None, mn, mx)
+
+
 def recognize_clip(solid) -> Optional[ClipRec]:
     """Recognize a clipped box (clip_brush helper output).
 
@@ -372,78 +469,11 @@ def recognize_clip(solid) -> Optional[ClipRec]:
 
     # Reject 45° chamfer faces (those are bevels, not clips).
     nonzero = [abs(cn[i]) for i in range(3) if abs(cn[i]) > 0.05]
-    if len(nonzero) == 2 and all(abs(abs(v) - 0.70710678) < 0.02 for v in nonzero):
-        return None  # it's a bevel, not a clip
-
-    # Reject wedge diagonals: a wedge's diagonal face has +Z component
-    # > 0.1 AND a horizontal component. We require either the clip face
-    # to be near-vertical (|nz| < 0.1) OR near-horizontal (|nz| > 0.9).
-    # Actually that's too restrictive. Let's just check that this isn't
-    # a wedge by ensuring we have 6+ axis-aligned faces (a wedge has only 5).
-    # Already enforced (>= 5 axis faces), so if it's exactly 5, it could
-    # be a wedge. Disambiguate by checking the clip normal isn't a "ramp"
-    # (rising in Z with a horizontal component — that's a wedge diagonal).
-    if len(axis_faces) == 5:
-        # Check for wedge-like diagonal: nz > 0.1 AND a horizontal component.
-        if 0.1 < abs(cn[2]) < 0.95:
-            horiz = math.sqrt(cn[0]**2 + cn[1]**2)
-            if horiz > 0.1:
-                return None  # looks like a wedge diagonal
-
-    # Extract the box AABB from the axis-aligned faces.
-    # Group axis faces by axis index, find min/max plane_d per axis.
-    axis_face_d = {0: [], 1: [], 2: []}
-    for f in axis_faces:
-        for i in range(3):
-            if abs(f.normal[i]) > 1 - AXIS_EPSILON:
-                sign = 1 if f.normal[i] > 0 else -1
-                axis_face_d[i].append((sign, f.plane_d))
-                break
-
-    mn = [None, None, None]
-    mx = [None, None, None]
-    for i in range(3):
-        # We need at least one face on each side of each axis (or a face
-        # parallel to the clip plane). If both ±axis faces are present,
-        # use them. If only one is present, the clip plane must be parallel
-        # to the missing axis face — recover from the clip face points.
-        pos = [d for (s, d) in axis_face_d[i] if s > 0]
-        neg = [d for (s, d) in axis_face_d[i] if s < 0]
-        if pos and neg:
-            mx[i] = max(pos)
-            mn[i] = -min(neg)  # negative face has plane_d = -coord
-        elif pos:  # only +axis face present; clip cut off the -axis face
-            mx[i] = max(pos)
-            # Recover mn[i] from the clip face's points along axis i.
-            coords_i = [float(p[i]) for p in clip_face.points]
-            if not coords_i:
-                return None
-            mn[i] = min(coords_i)
-        elif neg:  # only -axis face present
-            mn[i] = -max(neg)  # max plane_d corresponds to most-positive coord
-            coords_i = [float(p[i]) for p in clip_face.points]
-            if not coords_i:
-                return None
-            mx[i] = max(coords_i)
-        else:
-            return None
-
-    # Sanity check.
-    for i in range(3):
-        if mn[i] is None or mx[i] is None or mx[i] - mn[i] < 1.0:
-            return None
-
-    # Compute clip point: any point on the clip plane. Use the centroid
-    # of the clip face's plane points (these are on the clip plane).
-    # Cut plane anchor: use ONE actual plane point (the first merged side's
-    # p1) rather than the mean of the merged face's points. The clip plane
-    # key must reproduce a side's own fitted plane exactly — averaging
-    # several 6-significant-digit side planes drifts the cut plane by up to
-    # ~1 HU, and a recompile slice off by that much grazes neighbouring box
-    # edges (e.g. a real but paper-thin strip on a tangent face) that the
-    # original solid never had, so the recognition guard rejects the claim.
-    if len(clip_face.points) < 3:
-        return None
+    _extract_result2 = _recognize_clip_part2(nonzero, axis_faces, cn, AXIS_EPSILON, clip_face)
+    if _extract_result2[0] == 1:
+        return _extract_result2[1]
+    mn = _extract_result2[2]
+    mx = _extract_result2[3]
     px = float(clip_face.points[0][0])
     py = float(clip_face.points[0][1])
     pz = float(clip_face.points[0][2])
@@ -480,32 +510,16 @@ def recognize_clip(solid) -> Optional[ClipRec]:
 # Unified chamfer recognizer (Phase C/D — replaces recognize_bevel + recognize_clip)
 # ============================================================================
 
-def recognize_chamfer(solid) -> Optional[ChamferRec]:
-    """Recognize a chamfered/clipped box (unified bevel + clip recognizer).
-
-    Handles both:
-    - 45° chamfer (bevel output): 7 faces, 6 axis + 1 at 45° → emit as bevel
-    - Arbitrary-angle clip (clip_brush output): 7+ faces, 5-6 axis + 1 non-45° → emit as clip
-
-    Fixes:
-    - Finding #2: bevel amount recovered via plane equation (not vertex pairing)
-    - Finding #7: clip keep-side recovered from original box center (not clipped center)
-
-    Returns ChamferRec on success, None on miss.
-    """
-    deps = _get_deps()
-    _group_sides_into_faces = deps['_group_sides_into_faces']
-    _axis_of_normal = deps['_axis_of_normal']
-    _dominant_material = deps['_dominant_material']
-    AXIS_EPSILON = deps['AXIS_EPSILON']
-    miss = enter('chamfer')
-
-    faces = _group_sides_into_faces(solid.sides)
-    if len(faces) < 5:  # 4 axis + 1 non-axis = 5 (corner clip removed 2 axis faces)
-        return miss(f"face count {len(faces)} < 5")
-
-    # Split faces into axis-aligned vs non-axis-aligned.
-    axis_faces = []
+def _recognize_chamfer_part3(
+    faces,
+    _axis_of_normal,
+    axis_faces,
+    miss,
+    AXIS_EPSILON,
+    _dominant_material,
+    solid,
+):
+    i = _EXTRACT_UNBOUND
     non_axis_faces = []
     for f in faces:
         if _axis_of_normal(f.normal) is not None:
@@ -516,10 +530,10 @@ def recognize_chamfer(solid) -> Optional[ChamferRec]:
     # We need at least 4 axis-aligned faces (a box has 6; clip might remove 1-2
     # adjacent faces in a corner clip). Per M7 fix: corner clips are valid.
     if len(axis_faces) < 4:
-        return miss(f"{len(axis_faces)} axis faces < 4")
+        return (1, miss(f"{len(axis_faces)} axis faces < 4"))
     # Exactly 1 non-axis-aligned face (the chamfer/clip plane).
     if len(non_axis_faces) != 1:
-        return miss(f"{len(non_axis_faces)} non-axis faces (need exactly 1)")
+        return (1, miss(f"{len(non_axis_faces)} non-axis faces (need exactly 1)"))
 
     chamfer_face = non_axis_faces[0]
     cn = chamfer_face.normal
@@ -570,31 +584,18 @@ def recognize_chamfer(solid) -> Optional[ChamferRec]:
                 mn[i] = min(coords_i)
                 mx[i] = max(coords_i)
             else:
-                return miss(f"no chamfer-face coords to recover axis {i}")
+                return (1, miss(f"no chamfer-face coords to recover axis {i}"))
 
     for i in range(3):
         if mn[i] is None or mx[i] is None or mx[i] - mn[i] < 1.0:
             span = None if (mn[i] is None or mx[i] is None) else mx[i] - mn[i]
-            return miss(f"axis {i} bounds unusable (span={span})")
+            return (1, miss(f"axis {i} bounds unusable (span={span})"))
 
     mat = _dominant_material(solid.sides)
+    return (0, None, chamfer_face, cn, is_bevel, axis_face_d, i, mn, mx, mat)
 
-    # Routing guard: a bevel slices a corner OFF two adjacent faces — after
-    # a bevel, both trimmed faces still exist (trimmed).  If the box face on
-    # one of the chamfer normal's axes is entirely ABSENT, the cut removed
-    # the whole face: a corner/face clip.  The edge+amount form cannot
-    # reproduce that topology (its recompile reacts the removed faces back
-    # with extra slivers/plane sets), so emit point+normal instead, which
-    # reconstructs exactly the face set present in the source.
-    if is_bevel:
-        for i in range(3):
-            if abs(cn[i]) < 0.05:
-                continue
-            s = 1 if cn[i] > 0 else -1
-            if not any(sign == s for (sign, d) in axis_face_d[i]):
-                is_bevel = False  # whole +s face gone: clip form
-                break
 
+def _recognize_chamfer_part4(is_bevel, chamfer_face, miss, mx, mn, mat, solid):
     if is_bevel:
         # --- Bevel path (45° chamfer) ---
         # Recover edge spec from chamfer normal.  The forward helper builds
@@ -613,10 +614,10 @@ def recognize_chamfer(solid) -> Optional[ChamferRec]:
             if abs(n[i]) > 0.05:
                 name = FACE_NAMES.get((i, 1 if n[i] > 0 else -1))
                 if name is None:
-                    return miss(f"chamfer normal has no face name on axis {i}")
+                    return (1, miss(f"chamfer normal has no face name on axis {i}"))
                 edge_parts.append(name)
         if len(edge_parts) != 2 or any(p is None for p in edge_parts):
-            return miss(f"{len(edge_parts)} chamfer axes (need 2)")
+            return (1, miss(f"{len(edge_parts)} chamfer axes (need 2)"))
         edge = '+'.join(edge_parts)
 
         face_axes = [(i, n[i]) for i in range(3) if abs(n[i]) > 0.05]
@@ -635,10 +636,10 @@ def recognize_chamfer(solid) -> Optional[ChamferRec]:
         # recovers exactly half the true amount.
         divisor = max(abs(n[n0_axis]), abs(n[n1_axis]))
         if divisor < 1e-9:
-            return miss("degenerate chamfer normal divisor")
+            return (1, miss("degenerate chamfer normal divisor"))
         amount = (d_corner - chamfer_face.plane_d) / divisor
         if amount < 0.5:
-            return miss(f"bevel amount {amount:.2f} < 0.5")
+            return (1, miss(f"bevel amount {amount:.2f} < 0.5"))
         # Verify the edge form by construction instead of guessing from the
         # amount: a genuine chamfer can exceed half the smallest dimension (a
         # 32-HU chamfer on a 24-HU-thick slab), while a 45-degree clip that
@@ -658,15 +659,76 @@ def recognize_chamfer(solid) -> Optional[ChamferRec]:
             _hs_edge = _halfspace_set(_edge_sides)
             if (_hs_edge == _hs_solid
                     or _halfspace_sets_match_within(_hs_solid, _hs_edge)):
-                return ChamferRec(
+                return (1, ChamferRec(
                     min=tuple(float(c) for c in mn),
                     max=tuple(float(c) for c in mx),
                     material=mat,
                     is_bevel=True,
                     edge=edge,
                     amount=float(amount),
-                )
+                ))
         is_bevel = False  # Fall through to the clip path
+    return (0, None, is_bevel)
+
+
+def recognize_chamfer(solid) -> Optional[ChamferRec]:
+    """Recognize a chamfered/clipped box (unified bevel + clip recognizer).
+
+    Handles both:
+    - 45° chamfer (bevel output): 7 faces, 6 axis + 1 at 45° → emit as bevel
+    - Arbitrary-angle clip (clip_brush output): 7+ faces, 5-6 axis + 1 non-45° → emit as clip
+
+    Fixes:
+    - Finding #2: bevel amount recovered via plane equation (not vertex pairing)
+    - Finding #7: clip keep-side recovered from original box center (not clipped center)
+
+    Returns ChamferRec on success, None on miss.
+    """
+    deps = _get_deps()
+    _group_sides_into_faces = deps['_group_sides_into_faces']
+    _axis_of_normal = deps['_axis_of_normal']
+    _dominant_material = deps['_dominant_material']
+    AXIS_EPSILON = deps['AXIS_EPSILON']
+    miss = enter('chamfer')
+
+    faces = _group_sides_into_faces(solid.sides)
+    if len(faces) < 5:  # 4 axis + 1 non-axis = 5 (corner clip removed 2 axis faces)
+        return miss(f"face count {len(faces)} < 5")
+
+    # Split faces into axis-aligned vs non-axis-aligned.
+    axis_faces = []
+    _extract_result3 = _recognize_chamfer_part3(faces, _axis_of_normal, axis_faces, miss, AXIS_EPSILON, _dominant_material, solid)
+    if _extract_result3[0] == 1:
+        return _extract_result3[1]
+    chamfer_face = _extract_result3[2]
+    cn = _extract_result3[3]
+    is_bevel = _extract_result3[4]
+    axis_face_d = _extract_result3[5]
+    i = _extract_result3[6]
+    mn = _extract_result3[7]
+    mx = _extract_result3[8]
+    mat = _extract_result3[9]
+
+    # Routing guard: a bevel slices a corner OFF two adjacent faces — after
+    # a bevel, both trimmed faces still exist (trimmed).  If the box face on
+    # one of the chamfer normal's axes is entirely ABSENT, the cut removed
+    # the whole face: a corner/face clip.  The edge+amount form cannot
+    # reproduce that topology (its recompile reacts the removed faces back
+    # with extra slivers/plane sets), so emit point+normal instead, which
+    # reconstructs exactly the face set present in the source.
+    if is_bevel:
+        for i in range(3):
+            if abs(cn[i]) < 0.05:
+                continue
+            s = 1 if cn[i] > 0 else -1
+            if not any(sign == s for (sign, d) in axis_face_d[i]):
+                is_bevel = False  # whole +s face gone: clip form
+                break
+
+    _extract_result4 = _recognize_chamfer_part4(is_bevel, chamfer_face, miss, mx, mn, mat, solid)
+    if _extract_result4[0] == 1:
+        return _extract_result4[1]
+    is_bevel = _extract_result4[2]
 
     if not is_bevel:
         # --- Clip path (arbitrary angle or 45° corner clip) ---
@@ -712,19 +774,7 @@ def recognize_chamfer(solid) -> Optional[ChamferRec]:
 # Cutter recognizers (Phase 7c / 7g — gap-based classifiers)
 # ============================================================================
 
-def _try_bevel_cutter(faces: list, gap_min: tuple, gap_max: tuple,
-                      parent_min: tuple, parent_max: tuple):
-    """Phase 7c: Classify a gap as a bevel cutter (1 face at 45°).
-
-    The bevel cutter is a box with one edge chamfered at 45°. The gap AABB
-    from _decompose_gaps only captures the axis-aligned part of the gap —
-    the chamfer cuts into the parent wall, so the gap doesn't extend to
-    the full cutter bounds on the chamfered axes.
-
-    We recover the full cutter AABB by extending the gap AABB to the parent
-    boundary on the chamfered axes. The chamfer is on the side where the
-    gap DOESN'T reach the parent boundary.
-    """
+def _try_bevel_cutter_part5(faces, gap_min, gap_max, parent_max, parent_min):
     deps = _get_deps()
     _faces_adjacent_to_gap = deps['_faces_adjacent_to_gap']
 
@@ -740,7 +790,7 @@ def _try_bevel_cutter(faces: list, gap_min: tuple, gap_max: tuple,
         seen.add(key)
         unique_boundary.append(f)
     if len(unique_boundary) != 1:
-        return None
+        return (1, None)
     face = unique_boundary[0]
     normal = face.normal
     # The face normal here is the FRAGMENT's outward normal at the cavity
@@ -750,10 +800,10 @@ def _try_bevel_cutter(faces: list, gap_min: tuple, gap_max: tuple,
     abs_n = [abs(c) for c in cutter_normal]
     non_zero = [(i, c) for i, c in enumerate(abs_n) if c > 0.1]
     if len(non_zero) != 2:
-        return None
+        return (1, None)
     (i, v1), (j, v2) = non_zero
     if abs(v1 - v2) > 0.15:
-        return None  # not 45°
+        return (1, None)  # not 45°
 
     # Use the cutter's outward normal (not the fragment's) for edge detection
     normal = cutter_normal
@@ -797,35 +847,20 @@ def _try_bevel_cutter(faces: list, gap_min: tuple, gap_max: tuple,
             cutter_max[i] = parent_max[i]
         else:
             cutter_min[i] = parent_min[i]
-    # Axis j: chamfered — same approach
-    if face.points:
-        j_vals = sorted({round(float(p[j]), 1) for p in face.points})
-        if len(j_vals) >= 2:
-            if normal[j] > 0:
-                cutter_max[j] = j_vals[-1]
-                cutter_min[j] = min(j_vals[0], cutter_min[j])
-                cutter_nj = 1
-            else:
-                cutter_min[j] = j_vals[0]
-                cutter_max[j] = max(j_vals[-1], cutter_max[j])
-                cutter_nj = -1
-        else:
-            cutter_nj = 1 if normal[j] > 0 else -1
-    elif abs(gap_max[j] - parent_max[j]) > 1.0:
-        cutter_max[j] = parent_max[j]
-        cutter_nj = 1
-    elif abs(gap_min[j] - parent_min[j]) > 1.0:
-        cutter_min[j] = parent_min[j]
-        cutter_nj = -1
-    else:
-        cutter_nj = 1 if normal[j] > 0 else -1
-        if cutter_nj > 0:
-            cutter_max[j] = parent_max[j]
-        else:
-            cutter_min[j] = parent_min[j]
+    return (0, None, face, normal, i, j, cutter_min, cutter_max, cutter_ni)
 
-    # Edge name from the chamfer direction (cutter's outward normal)
-    f1 = _FACE_NAMES_BY_AXIS[i].get(cutter_ni, 'top')
+
+def _try_bevel_cutter_part6(
+    j,
+    cutter_nj,
+    f1,
+    cutter_ni,
+    cutter_max,
+    i,
+    cutter_min,
+    face,
+    normal,
+):
     f2 = _FACE_NAMES_BY_AXIS[j].get(cutter_nj, 'north')
     edge = f"{f1}+{f2}"
 
@@ -896,8 +931,66 @@ def _try_bevel_cutter(faces: list, gap_min: tuple, gap_max: tuple,
     # The sanity check is only useful in the face_db path where the cutter
     # AABB is computed from ALL wall faces (including non-axis).
 
-    return BevelCutter(min=tuple(cutter_min), max=tuple(cutter_max),
-                       edge=edge, amount=amount)
+    return (1, BevelCutter(min=tuple(cutter_min), max=tuple(cutter_max),
+                       edge=edge, amount=amount))
+    return (0, None)
+
+
+def _try_bevel_cutter(faces: list, gap_min: tuple, gap_max: tuple,
+                      parent_min: tuple, parent_max: tuple):
+    """Phase 7c: Classify a gap as a bevel cutter (1 face at 45°).
+
+    The bevel cutter is a box with one edge chamfered at 45°. The gap AABB
+    from _decompose_gaps only captures the axis-aligned part of the gap —
+    the chamfer cuts into the parent wall, so the gap doesn't extend to
+    the full cutter bounds on the chamfered axes.
+
+    We recover the full cutter AABB by extending the gap AABB to the parent
+    boundary on the chamfered axes. The chamfer is on the side where the
+    gap DOESN'T reach the parent boundary.
+    """
+    _extract_result5 = _try_bevel_cutter_part5(faces, gap_min, gap_max, parent_max, parent_min)
+    if _extract_result5[0] == 1:
+        return _extract_result5[1]
+    face = _extract_result5[2]
+    normal = _extract_result5[3]
+    i = _extract_result5[4]
+    j = _extract_result5[5]
+    cutter_min = _extract_result5[6]
+    cutter_max = _extract_result5[7]
+    cutter_ni = _extract_result5[8]
+    # Axis j: chamfered — same approach
+    if face.points:
+        j_vals = sorted({round(float(p[j]), 1) for p in face.points})
+        if len(j_vals) >= 2:
+            if normal[j] > 0:
+                cutter_max[j] = j_vals[-1]
+                cutter_min[j] = min(j_vals[0], cutter_min[j])
+                cutter_nj = 1
+            else:
+                cutter_min[j] = j_vals[0]
+                cutter_max[j] = max(j_vals[-1], cutter_max[j])
+                cutter_nj = -1
+        else:
+            cutter_nj = 1 if normal[j] > 0 else -1
+    elif abs(gap_max[j] - parent_max[j]) > 1.0:
+        cutter_max[j] = parent_max[j]
+        cutter_nj = 1
+    elif abs(gap_min[j] - parent_min[j]) > 1.0:
+        cutter_min[j] = parent_min[j]
+        cutter_nj = -1
+    else:
+        cutter_nj = 1 if normal[j] > 0 else -1
+        if cutter_nj > 0:
+            cutter_max[j] = parent_max[j]
+        else:
+            cutter_min[j] = parent_min[j]
+
+    # Edge name from the chamfer direction (cutter's outward normal)
+    f1 = _FACE_NAMES_BY_AXIS[i].get(cutter_ni, 'top')
+    _extract_result6 = _try_bevel_cutter_part6(j, cutter_nj, f1, cutter_ni, cutter_max, i, cutter_min, face, normal)
+    if _extract_result6[0] == 1:
+        return _extract_result6[1]
 
 
 def _try_clip_cutter(faces: list, gap_min: tuple, gap_max: tuple):

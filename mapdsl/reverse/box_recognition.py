@@ -27,6 +27,10 @@ from typing import Optional
 import math
 import numpy as np
 
+_EXTRACT_UNBOUND = object()
+
+
+
 
 # ============================================================================
 # Data structures
@@ -175,24 +179,11 @@ def recognize_box(solid) -> Optional[BoxRec]:
 # Unified rotated box recognizer (axis-aligned + single + multi-axis)
 # ============================================================================
 
-def recognize_rotated_box(solid) -> Optional[BoxRec]:
-    """Recognize a box that may be axis-aligned OR rotated (multi-axis).
-
-    This is the unified recognizer for box() with optional angle.
-    It handles:
-      - Axis-aligned boxes (angle=(0,0,0)) — delegates to recognize_box
-      - Single-axis rotated boxes (angled_wall output) — recovers angle+axis
-      - Multi-axis rotated boxes (full Euler rotation) — recovers (rx,ry,rz)
-
-    Algorithm:
-      1. Group the solid's faces into 3 opposite pairs (n, -n)
-      2. Check all 3 normals are mutually perpendicular (box property)
-      3. The 3 normals form the columns of the rotation matrix R
-      4. Decompose R into Euler angles (rx, ry, rz) using ZYX convention
-      5. Inverse-rotate the corners to get the unrotated min/max
-
-    Returns BoxRec with angle on success, None on miss.
-    """
+def _recognize_rotated_box_part1(solid):
+    f = _EXTRACT_UNBOUND
+    n = _EXTRACT_UNBOUND
+    i = _EXTRACT_UNBOUND
+    j = _EXTRACT_UNBOUND
     deps = _get_deps()
     _group_sides_into_faces = deps['_group_sides_into_faces']
     _dominant_material = deps['_dominant_material']
@@ -200,7 +191,7 @@ def recognize_rotated_box(solid) -> Optional[BoxRec]:
 
     faces = _group_sides_into_faces(solid.sides)
     if len(faces) != 6:
-        return None
+        return (1, None)
 
     # Compute normals for all faces
     normals = []
@@ -209,7 +200,7 @@ def recognize_rotated_box(solid) -> Optional[BoxRec]:
         # Normalize to unit length
         nl = math.sqrt(n[0]**2 + n[1]**2 + n[2]**2)
         if nl < 1e-9:
-            return None
+            return (1, None)
         normals.append((n[0]/nl, n[1]/nl, n[2]/nl))
 
     # Group into 3 opposite pairs: n_i ≈ -n_j
@@ -229,7 +220,7 @@ def recognize_rotated_box(solid) -> Optional[BoxRec]:
                 pairs.append((i, j))
                 break
     if len(pairs) != 3:
-        return None  # not 3 opposite pairs → not a box
+        return (1, None)  # not 3 opposite pairs → not a box
 
     # Pick one normal from each pair → 3 mutually perpendicular unit vectors
     # These form the columns of the rotation matrix R
@@ -246,7 +237,7 @@ def recognize_rotated_box(solid) -> Optional[BoxRec]:
         # One exact factorisation covers both cases (no per-map call cap is
         # needed any more: this used to cost ~5 s per candidate solid).
         _shear_rot_call_count.count += 1
-        return _try_parallelepiped(faces, normals, solid)
+        return (1, _try_parallelepiped(faces, normals, solid))
 
     # Check if axis-aligned (all normals are ±X/±Y/±Z)
     is_axis_aligned = True
@@ -257,78 +248,100 @@ def recognize_rotated_box(solid) -> Optional[BoxRec]:
     if is_axis_aligned:
         rec = recognize_box(solid)
         if rec is not None:
-            return rec
+            return (1, rec)
         # The 0.02 tolerance above accepts planes that are merely NEAR axis
         # aligned: a box rotated by ~1 degree, or one sheared by ~0.01 along
         # an axis, passes the loop and then dies in recognize_box, which is
         # exact.  Without this fallback those solids fell through to raw
         # (real-map case: 15 dust2 "proper boxes" one-degree off, plus the
         # shallow-shear walls).  The exact factorisation reproduces them.
-        return _try_parallelepiped(faces, normals, solid)
+        return (1, _try_parallelepiped(faces, normals, solid))
+    return (0, None, _dominant_material, recognize_angled_wall, faces, normals, f, n, pairs, i, j)
 
-    # Check for single-axis rotation (exactly 1 axis-aligned pair).
-    # Use simplified recovery: the axis-aligned pair gives the rotation axis,
-    # and the angle can be computed directly from the non-axis normals.
-    # This avoids the Euler angle ambiguity that the brute-force search produces.
-    axis_aligned_pair_count = 0
-    rot_axis_idx = None
-    non_axis_pair_indices = []
-    for pi, (i, j) in enumerate(pairs):
-        ni = normals[i]
-        nj = normals[j]
-        ni_axis = any(abs(abs(c) - 1.0) < 0.02 for c in ni)
-        nj_axis = any(abs(abs(c) - 1.0) < 0.02 for c in nj)
-        if ni_axis or nj_axis:
-            axis_aligned_pair_count += 1
-            # Find which axis this pair is on
-            for ax in range(3):
-                if abs(abs(ni[ax]) - 1.0) < 0.02 or abs(abs(nj[ax]) - 1.0) < 0.02:
-                    rot_axis_idx = ax
-                    break
-        else:
-            non_axis_pair_indices.append(pi)
 
-    if axis_aligned_pair_count == 1 and rot_axis_idx is not None:
-        # Single-axis rotation — delegate to recognize_angled_wall which has
-        # proven, unambiguous angle recovery (uses cap-axis detection + atan2).
-        # We convert its AngledWallRec result to BoxRec with angle tuple so
-        # the emitter outputs unified box() syntax.
-        aw = recognize_angled_wall(solid)
-        if aw is not None:
-            # Snap the recovered angle to 0.25° to avoid float noise.
-            def _snap_angle(v):
-                return round(float(v) * 4.0) / 4.0
-            snapped_angle = _snap_angle(aw.angle)
-            if aw.axis == "x":
-                angle_tuple = (snapped_angle, 0.0, 0.0)
-            elif aw.axis == "y":
-                angle_tuple = (0.0, snapped_angle, 0.0)
-            else:  # "z"
-                angle_tuple = (0.0, 0.0, snapped_angle)
-            # Do NOT take the extents from `aw`: `angled_wall` reports the
-            # bounding box of the ROTATED solid, and `box(min, max, angle)`
-            # wants the unrotated box (the emitter rotates it back about the
-            # centre).  Feeding rotated extents in double-rotates the box, so
-            # the guard rejects an otherwise-correct recognition and the solid
-            # falls back to `raw`.  Inverse-rotate the vertices instead.
-            mn, mx = _unrotated_bounds(faces, _axis_rotation(snapped_angle,
-                                                             rot_axis_idx))
-            if angle_tuple == (0.0, 0.0, 0.0):
-                return BoxRec(min=mn, max=mx)
-            return BoxRec(min=mn, max=mx, angle=angle_tuple)
-        # If angled_wall failed, fall through to multi-axis recovery
+def _recognize_rotated_box_part2(best_result, faces, normals, solid):
+    local_mins = _EXTRACT_UNBOUND
+    local_maxs = _EXTRACT_UNBOUND
+    if best_result is None:
+        return (1, _recognize_rotated_box_fallback(faces, normals, solid))
 
-    # Build rotation matrix R from face normals.
-    # The 3 face normals (one from each opposite pair) are the columns of R.
-    # We don't know which pair corresponds to X, Y, or Z, and which sign
-    # (+n or -n) to use for each. Try all 6 permutations × 4 sign combos
-    # (each column can be +n or -n, but the relative signs must give det=+1).
-    # Pick the one whose Euler decomposition best reconstructs R.
-    import itertools
+    _, rx_deg, ry_deg, rz_deg, R = best_result[0], best_result[1], best_result[2], best_result[3], best_result[4]
 
-    pair_normals = [normals[p[0]] for p in pairs]
-    pair_neg_normals = [normals[p[1]] for p in pairs]
+    # CRITICAL: verify the reconstructed rotation produces the SAME face
+    # normals as the original. The R matrix's columns are the +X/+Y/+Z face
+    # normals; the -X/-Y/-Z are their negatives. All 6 must appear in the
+    # original face normal set.
+    all_face_normals_set = set()
+    for n in normals:
+        all_face_normals_set.add(tuple(round(c, 2) for c in n))
 
+    for i in range(3):
+        pos_n = tuple(round(float(R[j, i]), 2) for j in range(3))
+        neg_n = tuple(round(-float(R[j, i]), 2) for j in range(3))
+        if pos_n not in all_face_normals_set and neg_n not in all_face_normals_set:
+            # neither +n nor -n found: the Euler guess is the wrong rotation,
+            # so hand over to the exact fit instead of giving up.
+            return (1, _recognize_rotated_box_fallback(faces, normals, solid))
+
+    # Recover unrotated min/max by inverse-rotating the face plane equations.
+    # Each face has normal n (world space) and passes through points p.
+    # In the box's local frame, the face normal is ±X/±Y/±Z and the plane
+    # equation is coord = ±dim/2 (where dim is the box's half-dimension).
+    #
+    # To recover the unrotated box:
+    #   1. For each face, compute the plane equation n·p = d in world space
+    #   2. Transform to local frame: n_local = R^T @ n_world, d stays same
+    #   3. In local frame, the face is at ±dim_i/2 on axis i
+    #   4. The unrotated min/max = center ∓ dim/2
+
+    # Recover unrotated min/max from the R-inverse-rotated vertex AABB.
+    # Transform all vertices to local frame (R^T @ (p - center)), then
+    # the local AABB gives the unrotated box dimensions.
+    #
+    # We use the vertex AABB approach for ALL dimensions (not just as a
+    # fallback) because the face-plane distance approach produces 0 for
+    # coplanar faces (a common artifact of convex hull triangulation).
+    #
+    # The center is RECOMPUTED from the local AABB (not the face-point
+    # average), because the face-point average is biased by triangulation
+    # producing more points on some faces.
+    all_pts = []
+    for f in faces:
+        all_pts.extend(f.points)
+
+    # The centre comes from the mid-planes of the three slabs, not from the
+    # point distribution: the fixtures are grid-snapped, so the mean of the
+    # face points (and the centre of the AABB) can sit several units off the
+    # true centre, which moves every face of the emitted box.  See
+    # `_pair_plane_center`.
+    solved_center = _pair_plane_center(faces)
+    if solved_center is None:
+        solved_center = np.array([
+            sum(p[0] for p in all_pts) / len(all_pts),
+            sum(p[1] for p in all_pts) / len(all_pts),
+            sum(p[2] for p in all_pts) / len(all_pts),
+        ])
+
+    # Transform vertices to local frame and compute AABB.  One correction pass
+    # from the local AABB: the plane solve is exact for the box's slabs, and
+    # this removes the last of the triangulation bias from the half-extents.
+    R_inv = R.T
+    for _pass in range(2):
+        local_verts = np.array([R_inv @ (np.asarray(p, dtype=float) - solved_center)
+                                for p in all_pts])
+        local_mins = local_verts.min(axis=0)
+        local_maxs = local_verts.max(axis=0)
+        solved_center = solved_center + R @ ((local_mins + local_maxs) / 2.0)
+    local_verts = np.array([R_inv @ (np.asarray(p, dtype=float) - solved_center)
+                            for p in all_pts])
+    return (0, None, rx_deg, ry_deg, rz_deg, solved_center, local_verts, local_mins, local_maxs)
+
+
+def _recognize_rotated_box_part3(itertools, pair_normals, pair_neg_normals):
+    rx_deg = _EXTRACT_UNBOUND
+    ry_deg = _EXTRACT_UNBOUND
+    rz_deg = _EXTRACT_UNBOUND
+    v = _EXTRACT_UNBOUND
     best_result = None
     best_error = float('inf')
 
@@ -400,79 +413,151 @@ def recognize_rotated_box(solid) -> Optional[BoxRec]:
             score = (n_zeros, -angle_complexity)
             if best_result is None or score > best_result[0]:
                 best_result = (score, rx_deg, ry_deg, rz_deg, R, perm, signs)
+    return best_result, rx_deg, ry_deg, rz_deg, v
 
-    if best_result is None:
-        return _recognize_rotated_box_fallback(faces, normals, solid)
 
-    _, rx_deg, ry_deg, rz_deg, R, best_perm, best_signs = best_result[0], best_result[1], best_result[2], best_result[3], best_result[4], best_result[5], best_result[6]
+def _recognize_rotated_box_part4(_snap_angle, aw, faces, rot_axis_idx):
+    snapped_angle = _snap_angle(aw.angle)
+    if aw.axis == "x":
+        angle_tuple = (snapped_angle, 0.0, 0.0)
+    elif aw.axis == "y":
+        angle_tuple = (0.0, snapped_angle, 0.0)
+    else:  # "z"
+        angle_tuple = (0.0, 0.0, snapped_angle)
+    # Do NOT take the extents from `aw`: `angled_wall` reports the
+    # bounding box of the ROTATED solid, and `box(min, max, angle)`
+    # wants the unrotated box (the emitter rotates it back about the
+    # centre).  Feeding rotated extents in double-rotates the box, so
+    # the guard rejects an otherwise-correct recognition and the solid
+    # falls back to `raw`.  Inverse-rotate the vertices instead.
+    mn, mx = _unrotated_bounds(faces, _axis_rotation(snapped_angle,
+                                                     rot_axis_idx))
+    if angle_tuple == (0.0, 0.0, 0.0):
+        return (1, BoxRec(min=mn, max=mx))
+    return (1, BoxRec(min=mn, max=mx, angle=angle_tuple))
+    return (0, None, mn, mx)
 
-    # CRITICAL: verify the reconstructed rotation produces the SAME face
-    # normals as the original. The R matrix's columns are the +X/+Y/+Z face
-    # normals; the -X/-Y/-Z are their negatives. All 6 must appear in the
-    # original face normal set.
-    all_face_normals_set = set()
-    for n in normals:
-        all_face_normals_set.add(tuple(round(c, 2) for c in n))
 
-    for i in range(3):
-        pos_n = tuple(round(float(R[j, i]), 2) for j in range(3))
-        neg_n = tuple(round(-float(R[j, i]), 2) for j in range(3))
-        if pos_n not in all_face_normals_set and neg_n not in all_face_normals_set:
-            # neither +n nor -n found: the Euler guess is the wrong rotation,
-            # so hand over to the exact fit instead of giving up.
-            return _recognize_rotated_box_fallback(faces, normals, solid)
+def _recognize_rotated_box_part5(pairs, normals):
+    axis_aligned_pair_count = 0
+    rot_axis_idx = None
+    non_axis_pair_indices = []
+    for pi, (i, j) in enumerate(pairs):
+        ni = normals[i]
+        nj = normals[j]
+        ni_axis = any(abs(abs(c) - 1.0) < 0.02 for c in ni)
+        nj_axis = any(abs(abs(c) - 1.0) < 0.02 for c in nj)
+        if ni_axis or nj_axis:
+            axis_aligned_pair_count += 1
+            # Find which axis this pair is on
+            for ax in range(3):
+                if abs(abs(ni[ax]) - 1.0) < 0.02 or abs(abs(nj[ax]) - 1.0) < 0.02:
+                    rot_axis_idx = ax
+                    break
+        else:
+            non_axis_pair_indices.append(pi)
+    return axis_aligned_pair_count, rot_axis_idx
 
-    # Recover unrotated min/max by inverse-rotating the face plane equations.
-    # Each face has normal n (world space) and passes through points p.
-    # In the box's local frame, the face normal is ±X/±Y/±Z and the plane
-    # equation is coord = ±dim/2 (where dim is the box's half-dimension).
-    #
-    # To recover the unrotated box:
-    #   1. For each face, compute the plane equation n·p = d in world space
-    #   2. Transform to local frame: n_local = R^T @ n_world, d stays same
-    #   3. In local frame, the face is at ±dim_i/2 on axis i
-    #   4. The unrotated min/max = center ∓ dim/2
 
-    # Recover unrotated min/max from the R-inverse-rotated vertex AABB.
-    # Transform all vertices to local frame (R^T @ (p - center)), then
-    # the local AABB gives the unrotated box dimensions.
-    #
-    # We use the vertex AABB approach for ALL dimensions (not just as a
-    # fallback) because the face-plane distance approach produces 0 for
-    # coplanar faces (a common artifact of convex hull triangulation).
-    #
-    # The center is RECOMPUTED from the local AABB (not the face-point
-    # average), because the face-point average is biased by triangulation
-    # producing more points on some faces.
-    all_pts = []
-    for f in faces:
-        all_pts.extend(f.points)
+def _recognize_rotated_box_part6(
+    center,
+    _snap,
+    dims_by_axis,
+    rx_deg,
+    ry_deg,
+    rz_deg,
+    _dominant_material,
+    solid,
+):
+    mn = tuple(_snap(center[i] - dims_by_axis[i]) for i in range(3))
+    mx = tuple(_snap(center[i] + dims_by_axis[i]) for i in range(3))
+    rx_deg = _snap(rx_deg)
+    ry_deg = _snap(ry_deg)
+    rz_deg = _snap(rz_deg)
 
-    # The centre comes from the mid-planes of the three slabs, not from the
-    # point distribution: the fixtures are grid-snapped, so the mean of the
-    # face points (and the centre of the AABB) can sit several units off the
-    # true centre, which moves every face of the emitted box.  See
-    # `_pair_plane_center`.
-    solved_center = _pair_plane_center(faces)
-    if solved_center is None:
-        solved_center = np.array([
-            sum(p[0] for p in all_pts) / len(all_pts),
-            sum(p[1] for p in all_pts) / len(all_pts),
-            sum(p[2] for p in all_pts) / len(all_pts),
-        ])
+    # If all angles are 0, this is actually axis-aligned
+    if rx_deg == 0.0 and ry_deg == 0.0 and rz_deg == 0.0:
+        return (1, BoxRec(min=mn, max=mx))
 
-    # Transform vertices to local frame and compute AABB.  One correction pass
-    # from the local AABB: the plane solve is exact for the box's slabs, and
-    # this removes the last of the triangulation bias from the half-extents.
-    R_inv = R.T
-    for _pass in range(2):
-        local_verts = np.array([R_inv @ (np.asarray(p, dtype=float) - solved_center)
-                                for p in all_pts])
-        local_mins = local_verts.min(axis=0)
-        local_maxs = local_verts.max(axis=0)
-        solved_center = solved_center + R @ ((local_mins + local_maxs) / 2.0)
-    local_verts = np.array([R_inv @ (np.asarray(p, dtype=float) - solved_center)
-                            for p in all_pts])
+    return (1, BoxRec(min=mn, max=mx, angle=(rx_deg, ry_deg, rz_deg)))
+    return (0, None)
+
+
+def recognize_rotated_box(solid) -> Optional[BoxRec]:
+    """Recognize a box that may be axis-aligned OR rotated (multi-axis).
+
+    This is the unified recognizer for box() with optional angle.
+    It handles:
+      - Axis-aligned boxes (angle=(0,0,0)) — delegates to recognize_box
+      - Single-axis rotated boxes (angled_wall output) — recovers angle+axis
+      - Multi-axis rotated boxes (full Euler rotation) — recovers (rx,ry,rz)
+
+    Algorithm:
+      1. Group the solid's faces into 3 opposite pairs (n, -n)
+      2. Check all 3 normals are mutually perpendicular (box property)
+      3. The 3 normals form the columns of the rotation matrix R
+      4. Decompose R into Euler angles (rx, ry, rz) using ZYX convention
+      5. Inverse-rotate the corners to get the unrotated min/max
+
+    Returns BoxRec with angle on success, None on miss.
+    """
+    _extract_result = _recognize_rotated_box_part1(solid)
+    if _extract_result[0] == 1:
+        return _extract_result[1]
+    _dominant_material = _extract_result[2]
+    recognize_angled_wall = _extract_result[3]
+    faces = _extract_result[4]
+    normals = _extract_result[5]
+    pairs = _extract_result[8]
+
+    # Check for single-axis rotation (exactly 1 axis-aligned pair).
+    # Use simplified recovery: the axis-aligned pair gives the rotation axis,
+    # and the angle can be computed directly from the non-axis normals.
+    # This avoids the Euler angle ambiguity that the brute-force search produces.
+    axis_aligned_pair_count, rot_axis_idx = _recognize_rotated_box_part5(pairs, normals)
+
+    if axis_aligned_pair_count == 1 and rot_axis_idx is not None:
+        # Single-axis rotation — delegate to recognize_angled_wall which has
+        # proven, unambiguous angle recovery (uses cap-axis detection + atan2).
+        # We convert its AngledWallRec result to BoxRec with angle tuple so
+        # the emitter outputs unified box() syntax.
+        aw = recognize_angled_wall(solid)
+        if aw is not None:
+            # Snap the recovered angle to 0.25° to avoid float noise.
+            def _snap_angle(v):
+                return round(float(v) * 4.0) / 4.0
+            _extract_result4 = _recognize_rotated_box_part4(_snap_angle, aw, faces, rot_axis_idx)
+            if _extract_result4[0] == 1:
+                return _extract_result4[1]
+        # If angled_wall failed, fall through to multi-axis recovery
+
+    # Build rotation matrix R from face normals.
+    # The 3 face normals (one from each opposite pair) are the columns of R.
+    # We don't know which pair corresponds to X, Y, or Z, and which sign
+    # (+n or -n) to use for each. Try all 6 permutations × 4 sign combos
+    # (each column can be +n or -n, but the relative signs must give det=+1).
+    # Pick the one whose Euler decomposition best reconstructs R.
+    import itertools
+
+    pair_normals = [normals[p[0]] for p in pairs]
+    pair_neg_normals = [normals[p[1]] for p in pairs]
+
+    _extract_result3 = _recognize_rotated_box_part3(itertools, pair_normals, pair_neg_normals)
+    best_result = _extract_result3[0]
+    rx_deg = _extract_result3[1]
+    ry_deg = _extract_result3[2]
+    rz_deg = _extract_result3[3]
+
+    _extract_result2 = _recognize_rotated_box_part2(best_result, faces, normals, solid)
+    if _extract_result2[0] == 1:
+        return _extract_result2[1]
+    rx_deg = _extract_result2[2]
+    ry_deg = _extract_result2[3]
+    rz_deg = _extract_result2[4]
+    solved_center = _extract_result2[5]
+    local_verts = _extract_result2[6]
+    local_mins = _extract_result2[7]
+    local_maxs = _extract_result2[8]
     local_mins = local_verts.min(axis=0)
     local_maxs = local_verts.max(axis=0)
     center = (float(solved_center[0]), float(solved_center[1]), float(solved_center[2]))
@@ -484,18 +569,9 @@ def recognize_rotated_box(solid) -> Optional[BoxRec]:
     # Snap to 0.25 HU to avoid float noise from convex hull
     def _snap(v):
         return round(float(v) * 4.0) / 4.0
-    mn = tuple(_snap(center[i] - dims_by_axis[i]) for i in range(3))
-    mx = tuple(_snap(center[i] + dims_by_axis[i]) for i in range(3))
-    rx_deg = _snap(rx_deg)
-    ry_deg = _snap(ry_deg)
-    rz_deg = _snap(rz_deg)
-
-    # If all angles are 0, this is actually axis-aligned
-    if rx_deg == 0.0 and ry_deg == 0.0 and rz_deg == 0.0:
-        return BoxRec(min=mn, max=mx)
-
-    mat = _dominant_material(solid.sides)
-    return BoxRec(min=mn, max=mx, angle=(rx_deg, ry_deg, rz_deg))
+    _extract_result5 = _recognize_rotated_box_part6(center, _snap, dims_by_axis, rx_deg, ry_deg, rz_deg, _dominant_material, solid)
+    if _extract_result5[0] == 1:
+        return _extract_result5[1]
 
 
 def _axis_rotation(angle_deg: float, axis: int):
@@ -875,63 +951,83 @@ def _near_half_boundary(aabb, tol: float = 0.01) -> bool:
     return any(abs(abs(v - round(v)) - 0.5) <= tol for v in aabb or ())
 
 
-def _try_parallelepiped(faces, normals, solid) -> Optional[BoxRec]:
-    """Recover a box with shear and/or rotation by exact factorisation.
+def _try_parallelepiped_part7(S, M, R, d, center):
+    if S is None:
+        # --- fallback 1: rotation + upper-triangular shear (QR) ------------
+        qr_ok = True
+        Q, T = np.linalg.qr(M)
+        # Positive diagonal: flip row i of T and column i of Q together.
+        diag = np.diag(T).copy()
+        if bool(np.any(np.abs(diag) <= 1e-9)):
+            qr_ok = False
+        if qr_ok:
+            d_qr = np.abs(diag)
+            flip = np.where(diag < 0, -1.0, 1.0)
+            Q = Q * flip[np.newaxis, :]
+            T = T * flip[:, np.newaxis]
+            S_qr = T / d_qr[np.newaxis, :]   # unit diagonal by construction
+            R_qr = Q                        # det(M) > 0, det(T) > 0
+            if float(np.abs(np.diag(S_qr) - 1.0).max()) > 1e-6:
+                qr_ok = False
+            elif float(np.abs(R_qr @ S_qr @ np.diag(d_qr) - M).max()) > 1e-3:
+                qr_ok = False
+            elif float(np.abs(np.tril(S_qr, -1)).max()) > 1e-6:
+                # QR must leave no sub-diagonal residue; if it does, this is
+                # not an R*S*diag image and the caller should fall back to raw.
+                qr_ok = False
+            if qr_ok:
+                d, S, R = d_qr, S_qr, R_qr
 
-    The forward path builds `box(min, max)` and then applies, all about the box
-    centre,::
+    if S is None:
+        # --- fallback 2: rotation + symmetric shear (polar) ----------------
+        # Kept for shapes the canonical split cannot measure cleanly.  Polar's
+        # P is symmetric, so a pure shear comes back as a rotation near -180
+        # degrees -- which is why it is no longer the first choice -- but it
+        # still reproduces the solid exactly.
+        U, sv, Vt = np.linalg.svd(M)
+        R_p = U @ Vt                      # det = +1, since det(M) > 0
+        Pm = Vt.T @ np.diag(sv) @ Vt      # = sqrt(M^T M)
+        d_p = np.diag(Pm)                 # > 0 automatically
+        S_p = Pm / d_p[np.newaxis, :]     # unit diagonal automatically
+        if (float(np.abs(np.diag(S_p) - 1.0).max()) <= 1e-6
+                and not bool(np.any(d_p <= 1e-6))
+                and float(np.abs(R_p @ S_p @ np.diag(d_p) - M).max()) <= 1e-3):
+            d, S, R = d_p, S_p, R_p
 
-        v' = centre + R @ S @ (v - centre)
+    if S is None:
+        return (1, None)
 
-    with S the unit-diagonal shear matrix
+    # R = Rz @ Ry @ Rx -> Euler angles (ZYX extraction).  The canonical
+    # no-rotation split leaves R as None, which is the common case.
+    rx = ry = rz = 0.0
+    if R is not None:
+        sy = max(-1.0, min(1.0, -float(R[2, 0])))
+        ry = math.asin(sy)
+        cy = math.cos(ry)
+        if abs(cy) > 1e-6:
+            rx = math.atan2(float(R[2, 1]), float(R[2, 2]))
+            rz = math.atan2(float(R[1, 0]), float(R[0, 0]))
+        else:                                # gimbal lock: pitch = +/-90
+            rx = math.atan2(-float(R[1, 2]), float(R[1, 1]))
+            rz = 0.0
+        rx, ry, rz = (math.degrees(v) for v in (rx, ry, rz))
+        rx, ry, rz = (0.0 if abs(v) < 0.01 else v for v in (rx, ry, rz))
 
-        S = [[1, sxy, sxz], [syx, 1, syz], [szx, szy, 1]]
+    shear = [float(S[0, 1]), float(S[0, 2]), float(S[1, 0]),
+             float(S[1, 2]), float(S[2, 0]), float(S[2, 1])]
+    shear = [0.0 if abs(s) < 1e-4 else s for s in shear]
+    if any(abs(s) > 2.0 for s in shear) or not all(map(math.isfinite, shear)):
+        return (1, None)
+    if not all(math.isfinite(v) for v in (rx, ry, rz)):
+        return (1, None)
 
-    and R = Rz(rz) @ Ry(ry) @ Rx(rx) (see `_apply_shear_to_sides` and
-    `_apply_rotation_to_sides` in brush_helpers.py).  So for M = the matrix
-    whose COLUMNS are the three full edge vectors and d = (width, depth,
-    height)::
+    half = [float(v) / 2.0 for v in d]
+    mn = tuple(round(float(center[i] - half[i]), 4) for i in range(3))
+    mx = tuple(round(float(center[i] + half[i]), 4) for i in range(3))
+    return (0, None, rx, ry, rz, shear, mn, mx)
 
-        M = R @ S @ diag(d)
 
-    which is a factorisation, not a search.  `np.linalg.qr` gives the canonical
-    one: M = Q @ T with T upper-triangular, so T = S @ diag(d) for
-    d_i = T[i][i] and S[i][j] = T[i][j] / T[j][j].  That S is unit-diagonal and
-    upper-triangular automatically, and its sign is fixed by flipping rows so
-    d > 0 (flipping a row and the matching column of Q leaves the product
-    unchanged).
-
-    A polar decomposition also satisfies M = R @ P, but P is symmetric and
-    therefore *not* the canonical upper-triangular S: a pure upper-triangular
-    shear came back as a rotation near -180 degrees plus a small shear, which is
-    a valid factorisation of the shape but not one that re-emits as the same
-    solid — that cost 5 sheared-box fixtures.  QR has no such ambiguity.
-
-    Verification is the last step, and the caller's Phase 1 guard re-verifies
-    the emitted text against the original solid, so a wrong answer here can
-    only lose fidelity, never geometry.
-    """
-
-    # Exact fit first (the source planes are exact; the corners are not).  The
-    # corner route stays as the fallback for anything the plane solve rejects.
-    center, M = _plane_parallelepiped(faces)
-    if M is None:
-        P8 = _solid_corners(faces)
-        if P8 is None:
-            return None
-        center = P8.mean(axis=0)
-        edges, _verts = _parallelepiped_edges(P8 - center)
-        if edges is None:
-            return None
-        M = np.column_stack(edges)
-
-    # Make M right-handed first, so the orthogonal factor of the polar
-    # decomposition is a proper rotation.  The vertex set is {+/-e0 +/-e1
-    # +/-e2}, so negating one edge vector only relabels vertices: the shape is
-    # unchanged.  (Getting this wrong was a real bug: for a box whose two
-    # larger dimensions are equal, `argsort` may hand back the three edges in a
-    # left-handed order, the polar factor then has det = -1, every reflection
-    # correction forces a negative half-dimension, and the solid is discarded.)
+def _try_parallelepiped_part8(M, center):
     if float(np.linalg.det(M)) < 0.0:
         M[:, 0] = -M[:, 0]
 
@@ -997,79 +1093,77 @@ def _try_parallelepiped(faces, normals, solid) -> Optional[BoxRec]:
             continue
         d, S = d_nr, S_nr
         break
+    return d, S, R
 
-    if S is None:
-        # --- fallback 1: rotation + upper-triangular shear (QR) ------------
-        qr_ok = True
-        Q, T = np.linalg.qr(M)
-        # Positive diagonal: flip row i of T and column i of Q together.
-        diag = np.diag(T).copy()
-        if bool(np.any(np.abs(diag) <= 1e-9)):
-            qr_ok = False
-        if qr_ok:
-            d_qr = np.abs(diag)
-            flip = np.where(diag < 0, -1.0, 1.0)
-            Q = Q * flip[np.newaxis, :]
-            T = T * flip[:, np.newaxis]
-            S_qr = T / d_qr[np.newaxis, :]   # unit diagonal by construction
-            R_qr = Q                        # det(M) > 0, det(T) > 0
-            if float(np.abs(np.diag(S_qr) - 1.0).max()) > 1e-6:
-                qr_ok = False
-            elif float(np.abs(R_qr @ S_qr @ np.diag(d_qr) - M).max()) > 1e-3:
-                qr_ok = False
-            elif float(np.abs(np.tril(S_qr, -1)).max()) > 1e-6:
-                # QR must leave no sub-diagonal residue; if it does, this is
-                # not an R*S*diag image and the caller should fall back to raw.
-                qr_ok = False
-            if qr_ok:
-                d, S, R = d_qr, S_qr, R_qr
 
-    if S is None:
-        # --- fallback 2: rotation + symmetric shear (polar) ----------------
-        # Kept for shapes the canonical split cannot measure cleanly.  Polar's
-        # P is symmetric, so a pure shear comes back as a rotation near -180
-        # degrees -- which is why it is no longer the first choice -- but it
-        # still reproduces the solid exactly.
-        U, sv, Vt = np.linalg.svd(M)
-        R_p = U @ Vt                      # det = +1, since det(M) > 0
-        Pm = Vt.T @ np.diag(sv) @ Vt      # = sqrt(M^T M)
-        d_p = np.diag(Pm)                 # > 0 automatically
-        S_p = Pm / d_p[np.newaxis, :]     # unit diagonal automatically
-        if (float(np.abs(np.diag(S_p) - 1.0).max()) <= 1e-6
-                and not bool(np.any(d_p <= 1e-6))
-                and float(np.abs(R_p @ S_p @ np.diag(d_p) - M).max()) <= 1e-3):
-            d, S, R = d_p, S_p, R_p
+def _try_parallelepiped(faces, normals, solid) -> Optional[BoxRec]:
+    """Recover a box with shear and/or rotation by exact factorisation.
 
-    if S is None:
-        return None
+    The forward path builds `box(min, max)` and then applies, all about the box
+    centre,::
 
-    # R = Rz @ Ry @ Rx -> Euler angles (ZYX extraction).  The canonical
-    # no-rotation split leaves R as None, which is the common case.
-    rx = ry = rz = 0.0
-    if R is not None:
-        sy = max(-1.0, min(1.0, -float(R[2, 0])))
-        ry = math.asin(sy)
-        cy = math.cos(ry)
-        if abs(cy) > 1e-6:
-            rx = math.atan2(float(R[2, 1]), float(R[2, 2]))
-            rz = math.atan2(float(R[1, 0]), float(R[0, 0]))
-        else:                                # gimbal lock: pitch = +/-90
-            rx = math.atan2(-float(R[1, 2]), float(R[1, 1]))
-            rz = 0.0
-        rx, ry, rz = (math.degrees(v) for v in (rx, ry, rz))
-        rx, ry, rz = (0.0 if abs(v) < 0.01 else v for v in (rx, ry, rz))
+        v' = centre + R @ S @ (v - centre)
 
-    shear = [float(S[0, 1]), float(S[0, 2]), float(S[1, 0]),
-             float(S[1, 2]), float(S[2, 0]), float(S[2, 1])]
-    shear = [0.0 if abs(s) < 1e-4 else s for s in shear]
-    if any(abs(s) > 2.0 for s in shear) or not all(map(math.isfinite, shear)):
-        return None
-    if not all(math.isfinite(v) for v in (rx, ry, rz)):
-        return None
+    with S the unit-diagonal shear matrix
 
-    half = [float(v) / 2.0 for v in d]
-    mn = tuple(round(float(center[i] - half[i]), 4) for i in range(3))
-    mx = tuple(round(float(center[i] + half[i]), 4) for i in range(3))
+        S = [[1, sxy, sxz], [syx, 1, syz], [szx, szy, 1]]
+
+    and R = Rz(rz) @ Ry(ry) @ Rx(rx) (see `_apply_shear_to_sides` and
+    `_apply_rotation_to_sides` in brush_helpers.py).  So for M = the matrix
+    whose COLUMNS are the three full edge vectors and d = (width, depth,
+    height)::
+
+        M = R @ S @ diag(d)
+
+    which is a factorisation, not a search.  `np.linalg.qr` gives the canonical
+    one: M = Q @ T with T upper-triangular, so T = S @ diag(d) for
+    d_i = T[i][i] and S[i][j] = T[i][j] / T[j][j].  That S is unit-diagonal and
+    upper-triangular automatically, and its sign is fixed by flipping rows so
+    d > 0 (flipping a row and the matching column of Q leaves the product
+    unchanged).
+
+    A polar decomposition also satisfies M = R @ P, but P is symmetric and
+    therefore *not* the canonical upper-triangular S: a pure upper-triangular
+    shear came back as a rotation near -180 degrees plus a small shear, which is
+    a valid factorisation of the shape but not one that re-emits as the same
+    solid — that cost 5 sheared-box fixtures.  QR has no such ambiguity.
+
+    Verification is the last step, and the caller's Phase 1 guard re-verifies
+    the emitted text against the original solid, so a wrong answer here can
+    only lose fidelity, never geometry.
+    """
+
+    # Exact fit first (the source planes are exact; the corners are not).  The
+    # corner route stays as the fallback for anything the plane solve rejects.
+    center, M = _plane_parallelepiped(faces)
+    if M is None:
+        P8 = _solid_corners(faces)
+        if P8 is None:
+            return None
+        center = P8.mean(axis=0)
+        edges, _verts = _parallelepiped_edges(P8 - center)
+        if edges is None:
+            return None
+        M = np.column_stack(edges)
+
+    # Make M right-handed first, so the orthogonal factor of the polar
+    # decomposition is a proper rotation.  The vertex set is {+/-e0 +/-e1
+    # +/-e2}, so negating one edge vector only relabels vertices: the shape is
+    # unchanged.  (Getting this wrong was a real bug: for a box whose two
+    # larger dimensions are equal, `argsort` may hand back the three edges in a
+    # left-handed order, the polar factor then has det = -1, every reflection
+    # correction forces a negative half-dimension, and the solid is discarded.)
+    d, S, R = _try_parallelepiped_part8(M, center)
+
+    _extract_result6 = _try_parallelepiped_part7(S, M, R, d, center)
+    if _extract_result6[0] == 1:
+        return _extract_result6[1]
+    rx = _extract_result6[2]
+    ry = _extract_result6[3]
+    rz = _extract_result6[4]
+    shear = _extract_result6[5]
+    mn = _extract_result6[6]
+    mx = _extract_result6[7]
 
     angle_tuple = None if max(abs(rx), abs(ry), abs(rz)) == 0.0 else (
         round(rx, 4), round(ry, 4), round(rz, 4))

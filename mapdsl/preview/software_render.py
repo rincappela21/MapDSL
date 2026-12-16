@@ -27,6 +27,10 @@ from typing import Iterable
 import numpy as np
 import trimesh
 
+_EXTRACT_UNBOUND = object()
+
+
+
 
 # ---------------------------------------------------------------------------
 # Camera
@@ -174,37 +178,17 @@ def camera_for_view(view: str, center: np.ndarray, extent: float,
 # The renderer
 # ---------------------------------------------------------------------------
 
-def render_scene(
-    meshes: list[trimesh.Trimesh],
-    camera: Camera,
-    light_dir: np.ndarray,
-    *,
-    width: int = 1024,
-    height: int = 512,
-    bg_color: tuple[int, int, int] = (248, 248, 248),
-    mesh_tints: list[tuple[float, float, float]] | None = None,
-    ambient: float = 0.35,
-    diffuse: float = 0.65,
-) -> np.ndarray:
-    """Render the meshes from the given camera to a numpy color buffer.
-
-    Args:
-        meshes: list of trimesh.Trimesh. Each mesh's face normals must
-                point outward (use trimesh.repair.fix_normals).
-        camera: pinhole camera (pos + look_at + up).
-        light_dir: (3,) unit vector pointing FROM the sun TOWARD the scene.
-                   (i.e. the direction photons travel)
-        width, height: output image dimensions.
-        bg_color: RGB tuple for empty pixels.
-        mesh_tints: optional per-mesh (R, G, B) tint in [0, 1]. If None,
-                    a neutral tan is used for all meshes.
-        ambient: ambient lighting contribution (0..1).
-        diffuse: directional lighting contribution (0..1).
-
-    Returns:
-        (height, width, 3) uint8 color buffer.
-    """
-    aspect = width / height
+def _render_scene_part1(
+    camera,
+    aspect,
+    meshes,
+    mesh_tints,
+    height,
+    width,
+    bg_color,
+    light_dir,
+):
+    tint = _EXTRACT_UNBOUND
     view_proj = camera.view_proj(aspect)
 
     # Collect all triangles + per-triangle colors into flat arrays.
@@ -223,7 +207,7 @@ def render_scene(
         # No triangles to render — return background.
         buf = np.zeros((height, width, 3), dtype=np.uint8)
         buf[:] = bg_color
-        return buf
+        return (1, buf)
 
     all_tris_arr = np.concatenate(all_tris, axis=0)   # (N, 3, 3)
     all_tints_arr = np.concatenate(all_tints, axis=0)  # (N, 3)
@@ -277,82 +261,157 @@ def render_scene(
 
     # Light direction normalized.
     ld = np.asarray(light_dir, dtype=np.float64)
+    return (0, None, tint, all_tints_arr, N, normals, sx, sy, sz, tri_visible, color_buffer, z_buffer, ld)
+
+
+def _render_scene_part2(
+    tri_visible,
+    i,
+    sx,
+    sy,
+    sz,
+    width,
+    height,
+    z_buffer,
+    normals,
+    ld,
+    ambient,
+    diffuse,
+    all_tints_arr,
+    color_buffer,
+):
+    z_interp = _EXTRACT_UNBOUND
+    sub_z = _EXTRACT_UNBOUND
+    write_mask = _EXTRACT_UNBOUND
+    if not tri_visible[i]:
+        return (3, None, z_interp, sub_z, write_mask)
+
+    # Triangle vertices in screen space.
+    x0, y0, z0 = sx[i, 0], sy[i, 0], sz[i, 0]
+    x1, y1, z1 = sx[i, 1], sy[i, 1], sz[i, 1]
+    x2, y2, z2 = sx[i, 2], sy[i, 2], sz[i, 2]
+
+    # Back-face cull: compute screen-space signed area.
+    # Trimesh winding: CCW when viewed from outside (where normal points).
+    # After our Y-flip (sy = 1 - ndc_y), CCW becomes CW in pixel space.
+    # So front-facing (normal toward camera) triangles have NEGATIVE
+    # signed area in screen space.
+    area2 = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+    if area2 >= 0:
+        return (3, None, z_interp, sub_z, write_mask)  # back-facing (after Y flip) → cull
+
+    # Bounding box.
+    min_x = max(int(np.floor(min(x0, x1, x2))), 0)
+    max_x = min(int(np.ceil(max(x0, x1, x2))), width - 1)
+    min_y = max(int(np.floor(min(y0, y1, y2))), 0)
+    max_y = min(int(np.ceil(max(y0, y1, y2))), height - 1)
+    if max_x < min_x or max_y < min_y:
+        return (3, None, z_interp, sub_z, write_mask)
+
+    # Per-pixel barycentric coords (vectorized over the bbox).
+    px, py = np.meshgrid(
+        np.arange(min_x, max_x + 1),
+        np.arange(min_y, max_y + 1),
+    )  # (H_box, W_box)
+
+    # Edge functions for barycentric.
+    # Using the convention where v0 → v1 → v2 is the triangle winding.
+    denom = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
+    if abs(denom) < 1e-9:
+        return (3, None, z_interp, sub_z, write_mask)
+
+    a = ((y1 - y2) * (px - x2) + (x2 - x1) * (py - y2)) / denom
+    b = ((y2 - y0) * (px - x2) + (x0 - x2) * (py - y2)) / denom
+    c = 1.0 - a - b
+
+    inside = (a >= 0) & (b >= 0) & (c >= 0)
+    if not inside.any():
+        return (3, None, z_interp, sub_z, write_mask)
+
+    # Interpolated depth (linear in NDC z — not strictly correct for
+    # perspective, but close enough for z-test ordering).
+    z_interp = a * z0 + b * z1 + c * z2
+
+    # Z-test: only write pixels closer than the current z-buffer.
+    sub_z = z_buffer[min_y:max_y + 1, min_x:max_x + 1]
+    write_mask = inside & (z_interp < sub_z)
+    if not write_mask.any():
+        return (3, None, z_interp, sub_z, write_mask)
+
+    # Flat shading: dot(face_normal, -light_dir).
+    # light_dir points FROM sun TO scene, so -light_dir points FROM scene TO sun.
+    # Faces with normals pointing toward the sun get full intensity.
+    normal = normals[i]
+    intensity = float(np.dot(normal, -ld))
+    intensity = max(0.0, intensity)
+    shade = ambient + diffuse * intensity
+
+    tint = all_tints_arr[i] * shade
+    tint = np.clip(tint, 0.0, 1.0)
+    tint_u8 = (tint * 255).astype(np.uint8)
+
+    # Write color AND update z-buffer for the masked pixels.
+    # Both `sub_color` and `sub_z` are numpy views into the underlying
+    # buffers, so writing through them updates the buffers in place.
+    sub_color = color_buffer[min_y:max_y + 1, min_x:max_x + 1]
+    sub_color[write_mask] = tint_u8
+    return (0, None, z_interp, sub_z, write_mask)
+
+
+def render_scene(
+    meshes: list[trimesh.Trimesh],
+    camera: Camera,
+    light_dir: np.ndarray,
+    *,
+    width: int = 1024,
+    height: int = 512,
+    bg_color: tuple[int, int, int] = (248, 248, 248),
+    mesh_tints: list[tuple[float, float, float]] | None = None,
+    ambient: float = 0.35,
+    diffuse: float = 0.65,
+) -> np.ndarray:
+    """Render the meshes from the given camera to a numpy color buffer.
+
+    Args:
+        meshes: list of trimesh.Trimesh. Each mesh's face normals must
+                point outward (use trimesh.repair.fix_normals).
+        camera: pinhole camera (pos + look_at + up).
+        light_dir: (3,) unit vector pointing FROM the sun TOWARD the scene.
+                   (i.e. the direction photons travel)
+        width, height: output image dimensions.
+        bg_color: RGB tuple for empty pixels.
+        mesh_tints: optional per-mesh (R, G, B) tint in [0, 1]. If None,
+                    a neutral tan is used for all meshes.
+        ambient: ambient lighting contribution (0..1).
+        diffuse: directional lighting contribution (0..1).
+
+    Returns:
+        (height, width, 3) uint8 color buffer.
+    """
+    aspect = width / height
+    _extract_result = _render_scene_part1(camera, aspect, meshes, mesh_tints, height, width, bg_color, light_dir)
+    if _extract_result[0] == 1:
+        return _extract_result[1]
+    all_tints_arr = _extract_result[3]
+    N = _extract_result[4]
+    normals = _extract_result[5]
+    sx = _extract_result[6]
+    sy = _extract_result[7]
+    sz = _extract_result[8]
+    tri_visible = _extract_result[9]
+    color_buffer = _extract_result[10]
+    z_buffer = _extract_result[11]
+    ld = _extract_result[12]
     ld = ld / max(float(np.linalg.norm(ld)), 1e-9)
 
     # Iterate over triangles (vectorized over pixels within each triangle).
     for i in range(N):
-        if not tri_visible[i]:
+        _extract_result2 = _render_scene_part2(tri_visible, i, sx, sy, sz, width, height, z_buffer, normals, ld, ambient, diffuse, all_tints_arr, color_buffer)
+        z_interp = _extract_result2[2]
+        sub_z = _extract_result2[3]
+        write_mask = _extract_result2[4]
+        if _extract_result2[0] == 3:
             continue
-
-        # Triangle vertices in screen space.
-        x0, y0, z0 = sx[i, 0], sy[i, 0], sz[i, 0]
-        x1, y1, z1 = sx[i, 1], sy[i, 1], sz[i, 1]
-        x2, y2, z2 = sx[i, 2], sy[i, 2], sz[i, 2]
-
-        # Back-face cull: compute screen-space signed area.
-        # Trimesh winding: CCW when viewed from outside (where normal points).
-        # After our Y-flip (sy = 1 - ndc_y), CCW becomes CW in pixel space.
-        # So front-facing (normal toward camera) triangles have NEGATIVE
-        # signed area in screen space.
-        area2 = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
-        if area2 >= 0:
-            continue  # back-facing (after Y flip) → cull
-
-        # Bounding box.
-        min_x = max(int(np.floor(min(x0, x1, x2))), 0)
-        max_x = min(int(np.ceil(max(x0, x1, x2))), width - 1)
-        min_y = max(int(np.floor(min(y0, y1, y2))), 0)
-        max_y = min(int(np.ceil(max(y0, y1, y2))), height - 1)
-        if max_x < min_x or max_y < min_y:
-            continue
-
-        # Per-pixel barycentric coords (vectorized over the bbox).
-        px, py = np.meshgrid(
-            np.arange(min_x, max_x + 1),
-            np.arange(min_y, max_y + 1),
-        )  # (H_box, W_box)
-
-        # Edge functions for barycentric.
-        # Using the convention where v0 → v1 → v2 is the triangle winding.
-        denom = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
-        if abs(denom) < 1e-9:
-            continue
-
-        a = ((y1 - y2) * (px - x2) + (x2 - x1) * (py - y2)) / denom
-        b = ((y2 - y0) * (px - x2) + (x0 - x2) * (py - y2)) / denom
-        c = 1.0 - a - b
-
-        inside = (a >= 0) & (b >= 0) & (c >= 0)
-        if not inside.any():
-            continue
-
-        # Interpolated depth (linear in NDC z — not strictly correct for
-        # perspective, but close enough for z-test ordering).
-        z_interp = a * z0 + b * z1 + c * z2
-
-        # Z-test: only write pixels closer than the current z-buffer.
-        sub_z = z_buffer[min_y:max_y + 1, min_x:max_x + 1]
-        write_mask = inside & (z_interp < sub_z)
-        if not write_mask.any():
-            continue
-
-        # Flat shading: dot(face_normal, -light_dir).
-        # light_dir points FROM sun TO scene, so -light_dir points FROM scene TO sun.
-        # Faces with normals pointing toward the sun get full intensity.
-        normal = normals[i]
-        intensity = float(np.dot(normal, -ld))
-        intensity = max(0.0, intensity)
-        shade = ambient + diffuse * intensity
-
-        tint = all_tints_arr[i] * shade
-        tint = np.clip(tint, 0.0, 1.0)
-        tint_u8 = (tint * 255).astype(np.uint8)
-
-        # Write color AND update z-buffer for the masked pixels.
-        # Both `sub_color` and `sub_z` are numpy views into the underlying
-        # buffers, so writing through them updates the buffers in place.
-        sub_color = color_buffer[min_y:max_y + 1, min_x:max_x + 1]
-        sub_color[write_mask] = tint_u8
         sub_z[write_mask] = z_interp[write_mask]
 
     return color_buffer

@@ -41,6 +41,9 @@ All notable changes to MapDSL. The format follows [Keep a Changelog](https://kee
 - Vis/detail analysis: `mapdsl check map.vmdsl --vis` uses exact ray enclosure
   to list fully enclosed world brushes that are safe to mark `func = detail`
   (they cannot be sealing the map and do split visleaves).
+- BSP leaf estimate: the same `--vis` report recursively splits space by
+  structural brush planes and counts empty leaves (solid cells and
+  `func_detail` excluded), giving a real visleaf estimate with a safety cap.
 - README, LICENSE (MPL-2.0), CONTRIBUTING, a consolidated `docs/` tree and a cleanup plan.
 - Regression check for destructive grid snapping.
 - `arch(..., origin=...)`; `func`/`grid` attributes on multi-brush helpers.
@@ -51,8 +54,22 @@ All notable changes to MapDSL. The format follows [Keep a Changelog](https://kee
   variables (`F401`, `F841`), redefinitions (`F811`), shadowed imports
   (`F402`), f-strings without placeholders (`F541`), plus `E401`, `E711`,
   `E712`, `E713`, `E714`, `E731` and `E741`.
+- Shared diagnostic helpers (`frontend/diagnostics.py`) used by the parser,
+  emitter, displacement and reachability code.
+- Generated material/model tables in the guide
+  (`mapdsl/backend/asset_tables.py`, `tools/generate_asset_tables.py`) with a
+  drift test against `asset_db.json`.
 
 ### Changed
+- Split every production function >= 120 lines into smaller private helpers
+  (parser, emitter, brush helpers, preview, displacement/reachability and the
+  reverse converter/recognizers). All production functions are now < 120 lines.
+- Shared helper implementations: `prism()`/`cylinder()` use one convex
+  extrusion core (`_extrude_convex_sides`), the chamfer/bevel/clip family
+  uses one edge-plane cutter (`_chamfer_edge_brush`) plus shared edge-selector
+  and AABB helpers, and `wedge()` builds all four directions from one face
+  table. Geometry output is unchanged (verified against a before/after plane
+  snapshot).
 - Plane-key canonicalisation and 2D face projection now live once in
   `midend/map_utils.py` and are shared by scatter, face refs, displacements,
   brush dedupe and the duplicate-plane validator.

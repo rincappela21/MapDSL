@@ -430,7 +430,7 @@ entity "sconce" prop_static {
     place on wall_n.south at uv(0.5 0.5)    # Center of face
     align to normal                          # Rotate to match face normal
     offset 2                                 # 2 HU off the surface
-    model = "models/props_c17/lampshade004.mdl"
+    model = "models/props_c17/lampshade001a.mdl"
 }
 
 entity "tree" prop_static {
@@ -641,8 +641,9 @@ python run.py check mymap.vmdsl --vis
 ```
 
 An enclosed brush cannot be sealing the map, so marking it `func = detail` is
-safe and stops it from splitting visleaves. This is the actionable part of vis
-optimisation; an actual visleaf count would require building the BSP.
+safe and stops it from splitting visleaves. The same command also estimates the
+BSP leaf count by recursively splitting space with the structural brush planes
+(capped on large maps, where it reports a lower bound).
 
 ---
 
@@ -830,18 +831,110 @@ helpers such as `iconsprite`, `studio` and `choices` are skipped.
 
 ## 20. Valid Material & Model Names
 
-### Common Materials (confirmed in HL2 VPK)
+### Materials (from `asset_db.json`)
 
-| Category | Examples |
-|----------|----------|
-| Concrete | `concrete/concretefloor023a`, `concrete/concretewall001a`, `concrete/concretewall015a` |
-| Brick | `brick/brickwall053a`, `brick/brickwall031b` |
-| Stone | `stone/stonewall051a`, `stone/marblefloor001b` |
-| Metal | `metal/metalwall045a`, `metal/metalwall048a`, `metal/metalgrate001a` |
-| Wood | `wood/woodwall020a`, `wood/wooddoor001a`, `wood/woodstair002b` |
-| Tile | `tile/tilefloor005a`, `tile/tilefloor001a` |
-| Nature | `nature/grassfloor001a`, `nature/dirtfloor001a` |
-| Plaster | `plaster/plasterwall035c`, `plaster/plasterceiling002b` |
+Grouped by top-level folder. The validator uses `asset_db.json` directly; this
+table is a quick index. Refresh it with `python tools/generate_asset_tables.py`.
+
+<!-- BEGIN GENERATED: material-groups -->
+| Prefix | Count | Examples |
+|--------|------:|----------|
+| `models/` | 1458 | `models/airboat/airboat001`, `models/airboat/airboat_blur02`, `models/alyx/alyx_faceandhair` |
+| `decals/` | 509 | `decals/alienflesh/shot1`, `decals/alienflesh/shot1_subrect`, `decals/alienflesh/shot2` |
+| `metal/` | 344 | `metal/7fdx`, `metal/citadel_metalwall060a`, `metal/citadel_metalwall063a` |
+| `skybox/` | 290 | `skybox/gcxi`, `skybox/sky_borealis01bk`, `skybox/sky_borealis01dn` |
+| `vgui/` | 285 | `vgui/achievements/firv`, `vgui/achievements/hl2_beat_c1713striderstandoff`, `vgui/achievements/hl2_beat_cemetery` |
+| `building_template/` | 274 | `building_template/building_skybridge_template001a`, `building_template/building_skybridge_template001b`, `building_template/building_skybridge_template001c` |
+| `concrete/` | 229 | `concrete/blendconcdirt003a`, `concrete/blendconcretegravel001a`, `concrete/concreteceiling001a` |
+| `sprites/` | 201 | `sprites/640_logo`, `sprites/640_pain`, `sprites/640_train` |
+| `nature/` | 197 | `nature/blendcliffdirt001a`, `nature/blendcliffdirt001a_tooltexture`, `nature/blendcliffgrass001a` |
+| `particle/` | 169 | `particle/antlion_goop3/antlion_goop3`, `particle/antlion_goop3/antlion_goop3_trail`, `particle/bendibeam` |
+| `dev/` | 161 | `dev/bhd_`, `dev/blendfb0`, `dev/blendfb1` |
+| `effects/` | 160 | `effects/alyxmonitor_idle`, `effects/alyxmonitor_talk`, `effects/ar2_altfire1` |
+| `props/` | 150 | `props/acousticceiling002a`, `props/carpetfloor001a`, `props/carpetfloor003a` |
+| `plaster/` | 145 | `plaster/plasterceiling002b`, `plaster/plasterceiling003a`, `plaster/plasterceiling005a` |
+| `shadertest/` | 131 | `shadertest/animatedtexture`, `shadertest/basetimeslightmaptimes2detail`, `shadertest/basetimeslightmaptimesdetail` |
+| `editor/` | 119 | `editor/addlight`, `editor/addlight0`, `editor/addlight1` |
+| `wood/` | 84 | `wood/cabinets01a`, `wood/woodbeam001a`, `wood/woodbeam002a` |
+| `perftest/` | 77 | `perftest/babtech_bordl9`, `perftest/blendrockdirt001a`, `perftest/c2a4e_w1` |
+| `halflife/` | 72 | `halflife/1rqd`, `halflife/1tr3`, `halflife/2jre` |
+| `brick/` | 69 | `brick/brickfloor001a`, `brick/brickwall001a`, `brick/brickwall003a` |
+| `stone/` | 69 | `stone/marblefloor001b`, `stone/marblefloor001c`, `stone/marblefloor001d` |
+| `debug/` | 51 | `debug/debugambientcube`, `debug/debugbrushwireframe`, `debug/debugcamerarendertarget` |
+| `glass/` | 51 | `glass/combineglass001a`, `glass/glasswindow001b`, `glass/glasswindow002a` |
+| `tile/` | 43 | `tile/citadel_tilewall005a`, `tile/ey1y`, `tile/tilebreak001c` |
+| `overlays/` | 30 | `overlays/darkedge`, `overlays/dirttrack01a`, `overlays/dirttrack01b` |
+| `engine/` | 27 | `engine/additivevertexcolorvertexalpha`, `engine/camerarendertarget`, `engine/colorcorrection` |
+| `tools/` | 21 | `tools/toolsareaportal`, `tools/toolsblack`, `tools/toolsblock_los` |
+| `console/` | 20 | `console/background01`, `console/background01_widescreen`, `console/background02` |
+| `cable/` | 17 | `cable/black`, `cable/blue`, `cable/blue_back` |
+| `lights/` | 17 | `lights/combine_lightpanel001`, `lights/fluorescent001a`, `lights/fluorescentcool001a` |
+| `vehicle/` | 16 | `vehicle/metaltrain001a`, `vehicle/metaltrain001b`, `vehicle/metaltrain001c` |
+| `composite/` | 11 | `composite/buildingset040a`, `composite/buildingset056a`, `composite/buildingset056b` |
+| `environment maps/` | 9 | `environment maps/borealis_003`, `environment maps/d1_trainstation_05`, `environment maps/envmap001a` |
+| `hlmv/` | 9 | `hlmv/background`, `hlmv/cubemap`, `hlmv/debugdrawflattriangles` |
+| `sdk/` | 9 | `sdk/additive`, `sdk/bump`, `sdk/bumpspecular` |
+| `detail/` | 8 | `detail/detailash001a`, `detail/detaildirt001a`, `detail/detailsprites` |
+| `hud/` | 7 | `hud/800corner1`, `hud/800corner2`, `hud/800corner3` |
+| `matsys_regressiontest/` | 6 | `matsys_regressiontest/background`, `matsys_regressiontest/basetexture`, `matsys_regressiontest/cubemap` |
+| `vr/` | 6 | `vr/vr_distort_hud_left`, `vr/vr_distort_hud_right`, `vr/vr_distort_texture_left` |
+| `storefront_template/` | 5 | `storefront_template/storefront_template001a`, `storefront_template/storefront_template001b`, `storefront_template/storefront_template001c` |
+| `voice/` | 5 | `voice/headlabel`, `voice/icntlk_local`, `voice/icntlk_pl` |
+| `scripted/` | 3 | `scripted/breen_fakemonitor_`, `scripted/breen_fakemonitor_1`, `scripted/intro_screenspaceeffect` |
+| `customcubemaps/` | 1 | `customcubemaps/simplespec` |
+| `sample1/` | 1 | `sample1/sample1` |
+| `sample2/` | 1 | `sample2/sample2` |
+| `sun/` | 1 | `sun/overlay` |
+<!-- END GENERATED: material-groups -->
+
+### Models (from `asset_db.json`)
+
+Grouped by folder under `models/`. Refresh it with the same script.
+
+<!-- BEGIN GENERATED: model-groups -->
+| Folder | Count | Examples |
+|--------|------:|----------|
+| `models/props_wasteland/` | 277 | `models/props_wasteland/antlionhill.mdl`, `models/props_wasteland/barricade001a.mdl`, `models/props_wasteland/barricade001a_chunk01.mdl` |
+| `models/props_c17/` | 244 | `models/props_c17/1luu.mdl`, `models/props_c17/awning001a.mdl`, `models/props_c17/awning002a.mdl` |
+| `models/props_debris/` | 236 | `models/props_debris/barricade_short01a.mdl`, `models/props_debris/barricade_short02a.mdl`, `models/props_debris/barricade_short03a.mdl` |
+| `models/props_combine/` | 224 | `models/props_combine/8hrl.mdl`, `models/props_combine/advisor.mdl`, `models/props_combine/alyx_animations.mdl` |
+| `models/weapons/` | 179 | `models/weapons/4ec5.mdl`, `models/weapons/7dsu.mdl`, `models/weapons/7jim.mdl` |
+| `models/gibs/` | 175 | `models/gibs/agibs.mdl`, `models/gibs/airboat.mdl`, `models/gibs/airboat_broken_engine.mdl` |
+| `models/props_junk/` | 126 | `models/props_junk/bicycle01a.mdl`, `models/props_junk/cardboard_box001a.mdl`, `models/props_junk/cardboard_box001a_gib01.mdl` |
+| `models/props_lab/` | 122 | `models/props_lab/airlockscanner.mdl`, `models/props_lab/bewaredog.mdl`, `models/props_lab/bigrock.mdl` |
+| `models/props_pipes/` | 100 | `models/props_pipes/0nao.mdl`, `models/props_pipes/concrete_pipe001a.mdl`, `models/props_pipes/concrete_pipe001b.mdl` |
+| `models/humans/` | 90 | `models/humans/charple01.mdl`, `models/humans/charple02.mdl`, `models/humans/charple03.mdl` |
+| `models/props_canal/` | 73 | `models/props_canal/boat001a.mdl`, `models/props_canal/boat001a_chunk01.mdl`, `models/props_canal/boat001a_chunk010.mdl` |
+| `models/props_trainstation/` | 56 | `models/props_trainstation/bench_indoor001a.mdl`, `models/props_trainstation/benchoutdoor01a.mdl`, `models/props_trainstation/cable_1152connection001b.mdl` |
+| `models/shadertest/` | 52 | `models/shadertest/0gd.mdl`, `models/shadertest/envballs.mdl`, `models/shadertest/gbec.mdl` |
+| `models/props_docks/` | 50 | `models/props_docks/canal_dock01a.mdl`, `models/props_docks/canal_dock02a.mdl`, `models/props_docks/canal_dock03a.mdl` |
+| `models/props_rooftop/` | 49 | `models/props_rooftop/antenna01a.mdl`, `models/props_rooftop/antenna02a.mdl`, `models/props_rooftop/antenna03a.mdl` |
+| `models/props_buildings/` | 45 | `models/props_buildings/building_002a.mdl`, `models/props_buildings/buildingskybox_002a.mdl`, `models/props_buildings/collapsedbuilding01a.mdl` |
+| `models/props_vehicles/` | 42 | `models/props_vehicles/apc001.mdl`, `models/props_vehicles/apc_tire001.mdl`, `models/props_vehicles/car001a_hatchback.mdl` |
+| `models/props_interiors/` | 35 | `models/props_interiors/attic_beam001a.mdl`, `models/props_interiors/attic_beam001b.mdl`, `models/props_interiors/bathtub01a.mdl` |
+| `models/items/` | 30 | `models/items/357ammo.mdl`, `models/items/357ammobox.mdl`, `models/items/ammocrate_ar2.mdl` |
+| `models/perftest/` | 24 | `models/perftest/0atw.mdl`, `models/perftest/gman.mdl`, `models/perftest/grass_tuft_001.mdl` |
+| `models/props_foliage/` | 20 | `models/props_foliage/bramble001a.mdl`, `models/props_foliage/cattails.mdl`, `models/props_foliage/driftwood_01a.mdl` |
+| `models/effects/` | 17 | `models/effects/combineball.mdl`, `models/effects/portalfunnel.mdl`, `models/effects/portalrift.mdl` |
+| `models/editor/` | 15 | `models/editor/air_node.mdl`, `models/editor/air_node_hint.mdl`, `models/editor/axis_helper.mdl` |
+| `models/props_vents/` | 15 | `models/props_vents/vent_cluster001.mdl`, `models/props_vents/vent_cluster003.mdl`, `models/props_vents/vent_cluster006.mdl` |
+| `models/props_citizen_tech/` | 14 | `models/props_citizen_tech/firetrap_button01a.mdl`, `models/props_citizen_tech/firetrap_buttonpad.mdl`, `models/props_citizen_tech/firetrap_gashose01a.mdl` |
+| `models/props_animated_breakable/` | 11 | `models/props_animated_breakable/smokestack.mdl`, `models/props_animated_breakable/smokestack_gib_01.mdl`, `models/props_animated_breakable/smokestack_gib_02.mdl` |
+| `models/player/` | 6 | `models/player/combine_soldier_anims.mdl`, `models/player/female_anims.mdl`, `models/player/male_anims.mdl` |
+| `models/props_borealis/` | 6 | `models/props_borealis/bluebarrel001.mdl`, `models/props_borealis/bluebarrel001_chunk01.mdl`, `models/props_borealis/bluebarrel002.mdl` |
+| `models/props_building_details/` | 6 | `models/props_building_details/building_tem002_window01.mdl`, `models/props_building_details/building_tem002_window01_bars.mdl`, `models/props_building_details/courtyard_template001c_bars.mdl` |
+| `models/combine_room/` | 5 | `models/combine_room/combine_monitor001temp.mdl`, `models/combine_room/combine_monitor002.mdl`, `models/combine_room/combine_monitor003a.mdl` |
+| `models/zombie/` | 5 | `models/zombie/classic.mdl`, `models/zombie/classic_legs.mdl`, `models/zombie/classic_torso.mdl` |
+| `models/cranes/` | 4 | `models/cranes/crane_body_lod.mdl`, `models/cranes/crane_docks.mdl`, `models/cranes/crane_frame.mdl` |
+| `models/props_doors/` | 4 | `models/props_doors/door01_dynamic.mdl`, `models/props_doors/door03_slot.mdl`, `models/props_doors/door03_slotted_left.mdl` |
+| `models/vehicles/` | 4 | `models/vehicles/inner_pod_arm.mdl`, `models/vehicles/inner_pod_rotator.mdl`, `models/vehicles/prisoner_pod.mdl` |
+| `models/combine_turrets/` | 3 | `models/combine_turrets/ceiling_turret.mdl`, `models/combine_turrets/floor_turret.mdl`, `models/combine_turrets/ground_turret.mdl` |
+| `models/combine_camera/` | 1 | `models/combine_camera/combine_camera.mdl` |
+| `models/combine_helicopter/` | 1 | `models/combine_helicopter/helicopter_bomb01.mdl` |
+| `models/extras/` | 1 | `models/extras/info_speech.mdl` |
+| `models/props_skybox/` | 1 | `models/props_skybox/coast01.mdl` |
+| `models/tools/` | 1 | `models/tools/camera/camera.mdl` |
+<!-- END GENERATED: model-groups -->
 
 ### Tool Textures
 
@@ -869,7 +962,7 @@ helpers such as `iconsprite`, `studio` and `choices` are skipped.
 | | `models/props_wasteland/rockgranite02c.mdl` |
 | | `models/props_wasteland/rockgranite03c.mdl` |
 | Foliage | `models/props_foliage/shrub_01a.mdl` |
-| Lamps | `models/props_c17/lampshade004.mdl` |
+| Lamps | `models/props_c17/lampshade001a.mdl` |
 
 **Avoid** these as prop_static (they require prop_physics):
 - `models/props_c17/oildrum001.mdl`

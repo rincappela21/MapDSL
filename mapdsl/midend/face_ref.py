@@ -197,6 +197,66 @@ def find_brush_by_name(brushes: list[Brush], name: str) -> Optional[Brush]:
     return None
 
 
+def _resolve_face_ref_part1(ref, brush, warnings, brushes):
+    if ref.kind == "index":
+        idx = ref.value
+        if idx < 0 or idx >= len(brush.sides):
+            warnings.append(
+                f"face reference {ref.source_text!r} at line {ref.line}: "
+                f"brush {ref.brush_name!r} has {len(brush.sides)} faces; "
+                f"index {idx} is out of range [0..{len(brush.sides) - 1}]."
+            )
+            return (1, None, [], warnings)
+        side = brush.sides[idx]
+        return (1, side, [side], warnings)
+
+    if ref.kind == "alias":
+        # Helper-aliases (treads/risers/cut/shell/inner/outer/sides) resolve
+        # by finding sides tagged with _helper_alias matching the alias name.
+        # Multi-brush helpers (stairs, hollow, arch) tag their sides during
+        # generation. The tagged sides are stored on the brush objects in
+        # the brushes list.
+        alias_name = ref.value
+        tagged_sides = []
+        # BUG-ME-006: previously this loop iterated ALL brushes and
+        # collected every side tagged with the alias name, ignoring
+        # `ref.brush_name`. So `stairs1.treads` returned treads from
+        # `stairs2`, `stairs3`, etc. Now we filter by name prefix —
+        # only brushes whose name starts with `ref.brush_name + "_"`
+        # (or exactly matches it) are considered.
+        # e.g. `stairs1.treads` matches brushes named "stairs1_step_0",
+        # "stairs1_step_1", etc. (created via `stairs() as stairs1`).
+        prefix = ref.brush_name + "_" if ref.brush_name else ""
+        for b in brushes:
+            if not b.name:
+                continue
+            # Exact match (single-brush helper) or prefix match.
+            if b.name != ref.brush_name and not b.name.startswith(prefix):
+                continue
+            for side in b.sides:
+                if getattr(side, '_helper_alias', None) == alias_name:
+                    tagged_sides.append(side)
+        if tagged_sides:
+            return (1, tagged_sides[0], tagged_sides, warnings)
+        warnings.append(
+            f"face reference {ref.source_text!r} at line {ref.line}: "
+            f"helper-alias {alias_name!r} found no tagged sides "
+            f"on brushes named {ref.brush_name!r} (or prefixed "
+            f"{prefix!r}). Ensure the referenced brush was created by "
+            f"a helper that tags sides (stairs, hollow, arch) AND was "
+            f"given a name via `as <name>` syntax."
+        )
+        return (1, None, [], warnings)
+
+    # Should not reach here.
+    warnings.append(
+        f"face reference {ref.source_text!r} at line {ref.line}: "
+        f"unknown kind {ref.kind!r}."
+    )
+    return (1, None, [], warnings)
+    return (0, None)
+
+
 def resolve_face_ref(ref: FaceRef, brushes: list[Brush]
                       ) -> tuple[Optional[Side], list[Side], list[str]]:
     """Resolve a FaceRef to either a single Side or a list of Sides.
@@ -281,62 +341,9 @@ def resolve_face_ref(ref: FaceRef, brushes: list[Brush]
             return None, [], warnings
         return best_side, [best_side], warnings
 
-    if ref.kind == "index":
-        idx = ref.value
-        if idx < 0 or idx >= len(brush.sides):
-            warnings.append(
-                f"face reference {ref.source_text!r} at line {ref.line}: "
-                f"brush {ref.brush_name!r} has {len(brush.sides)} faces; "
-                f"index {idx} is out of range [0..{len(brush.sides) - 1}]."
-            )
-            return None, [], warnings
-        side = brush.sides[idx]
-        return side, [side], warnings
-
-    if ref.kind == "alias":
-        # Helper-aliases (treads/risers/cut/shell/inner/outer/sides) resolve
-        # by finding sides tagged with _helper_alias matching the alias name.
-        # Multi-brush helpers (stairs, hollow, arch) tag their sides during
-        # generation. The tagged sides are stored on the brush objects in
-        # the brushes list.
-        alias_name = ref.value
-        tagged_sides = []
-        # BUG-ME-006: previously this loop iterated ALL brushes and
-        # collected every side tagged with the alias name, ignoring
-        # `ref.brush_name`. So `stairs1.treads` returned treads from
-        # `stairs2`, `stairs3`, etc. Now we filter by name prefix —
-        # only brushes whose name starts with `ref.brush_name + "_"`
-        # (or exactly matches it) are considered.
-        # e.g. `stairs1.treads` matches brushes named "stairs1_step_0",
-        # "stairs1_step_1", etc. (created via `stairs() as stairs1`).
-        prefix = ref.brush_name + "_" if ref.brush_name else ""
-        for b in brushes:
-            if not b.name:
-                continue
-            # Exact match (single-brush helper) or prefix match.
-            if b.name != ref.brush_name and not b.name.startswith(prefix):
-                continue
-            for side in b.sides:
-                if getattr(side, '_helper_alias', None) == alias_name:
-                    tagged_sides.append(side)
-        if tagged_sides:
-            return tagged_sides[0], tagged_sides, warnings
-        warnings.append(
-            f"face reference {ref.source_text!r} at line {ref.line}: "
-            f"helper-alias {alias_name!r} found no tagged sides "
-            f"on brushes named {ref.brush_name!r} (or prefixed "
-            f"{prefix!r}). Ensure the referenced brush was created by "
-            f"a helper that tags sides (stairs, hollow, arch) AND was "
-            f"given a name via `as <name>` syntax."
-        )
-        return None, [], warnings
-
-    # Should not reach here.
-    warnings.append(
-        f"face reference {ref.source_text!r} at line {ref.line}: "
-        f"unknown kind {ref.kind!r}."
-    )
-    return None, [], warnings
+    _extract_result = _resolve_face_ref_part1(ref, brush, warnings, brushes)
+    if _extract_result[0] == 1:
+        return _extract_result[1]
 
 
 # ---------------------------------------------------------------------------

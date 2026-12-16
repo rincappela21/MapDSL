@@ -8,10 +8,134 @@ from __future__ import annotations
 import math
 from mapdsl.frontend.ast_nodes import *
 from mapdsl.backend.vmf_writer import escape_value, kv_line
+from mapdsl.frontend.diagnostics import diagnostic
 from mapdsl.midend.brush_helpers import collapse_duplicate_planes
+
+_EXTRACT_UNBOUND = object()
+
+
 
 # Hammer's justify buttons (spec §6.3).
 _JUSTIFY_MODES = frozenset({'L', 'R', 'T', 'B', 'C'})
+
+
+def _emit_prepare(self, m):
+    sys = _EXTRACT_UNBOUND
+    parts = []
+    self._plane_conflicts = []
+    self._map = m  # Store for use by _find_displacement_for_face etc.
+    # Assign editor group ids up front: solids/entities are emitted before
+    # the world's group metadata, and both need the same numbers.
+    self._group_ids = {}
+    for _item in list(m.brushes) + list(m.entities):
+        _gname = getattr(_item, "group", None)
+        if _gname and _gname not in self._group_ids:
+            self._group_ids[_gname] = len(self._group_ids) + 1
+
+    # Apply the file's grid configuration. Spec §13: the `default` grid
+    # is the file's active grid for snapping. Per-brush `grid = name`
+    # attributes can override on a per-brush basis.
+    # Set defaults from header / grids block before any emission.
+    if m.grids and 'default' in m.grids:
+        self.default_grid = float(m.grids['default'])
+    elif 'grid' in m.header:
+        try:
+            self.default_grid = float(m.header['grid'])
+        except (ValueError, TypeError):
+            pass
+
+    # Phase 5 §4.11: process displacements FIRST (before scatter expansion).
+    # This ensures that inline base = box(...) displacement brushes are
+    # materialized into m.brushes BEFORE scatter tries to find them.
+    self._disp_by_brush: dict[str, list] = {}
+    for disp in m.displacements:
+        if disp.base_brush_name:
+            self._disp_by_brush.setdefault(disp.base_brush_name, []).append(disp)
+        elif disp.base_inline_sides:
+            from mapdsl.frontend.ast_nodes import Brush as _Brush
+            new_brush = _Brush(name=disp.name, sides=disp.base_inline_sides)
+            if disp.mat:
+                # BUG-BE-008: previously this applied disp.mat to ALL
+                # sides of the inline base brush, including the 5 non-
+                # displacement faces. VBSP would then treat those faces
+                # as visible blend surfaces, causing unintended textured
+                # walls inside the brush (and possible leak warnings if
+                # the blend material is non-solid).
+                # Now: find the displacement face and apply disp.mat
+                # only to that face; set the other 5 to tools/toolsnodraw
+                # (Source convention for displacement base brushes).
+                # Sides explicitly marked by the user via face override
+                # (side._explicit_mat = True) keep their material.
+                import mapdsl.midend.displacement as _disp_mod
+                disp_face = _disp_mod.find_displacement_face(
+                    new_brush, disp.face_selector)
+                for s in new_brush.sides:
+                    if disp_face is not None and s is disp_face:
+                        s.material = disp.mat
+                        s._explicit_mat = True
+                    elif not getattr(s, '_explicit_mat', False):
+                        # Non-displacement face that the user didn't
+                        # explicitly assign — set to nodraw.
+                        s.material = "tools/toolsnodraw"
+            m.brushes.append(new_brush)
+            self._disp_by_brush.setdefault(disp.name, []).append(disp)
+        else:
+            import sys
+            print(f"displacement: WARNING displacement {disp.name!r} has "
+                  f"no base — skipped.", file=sys.stderr)
+
+    # Phase 5: expand scatter blocks AFTER displacements are materialized.
+    try:
+        import mapdsl.midend.scatter as _scatter_mod
+        warnings = _scatter_mod.expand_all_scatters(m)
+        for w in warnings:
+            import sys
+            print(f"scatter: {w}", file=sys.stderr)
+    except ImportError:
+        pass
+    return parts, sys
+
+
+def _emit_validate_and_header(m, self, parts):
+    try:
+        from mapdsl.midend.reachability import validate_outputs
+        output_errors = validate_outputs(m)
+        m.errors.extend(output_errors)
+    except ImportError:
+        pass
+
+    # Validate reachability: trace paths from info_player_start to each
+    # reach_point. Warns if no plausible path exists (walls blocking,
+    # ledges too high, gaps too wide, holes too small).
+    if m.reach_points:
+        try:
+            from mapdsl.midend.reachability import validate_reachability
+            reach_errors = validate_reachability(m, self)
+            m.errors.extend(reach_errors)
+        except Exception as e:
+            import sys
+            print(f"reachability: validation failed: {e}", file=sys.stderr)
+
+    # Validate spawn facing: warn if a player_spawn faces a wall within 64 HU.
+    try:
+        from mapdsl.midend.reachability import validate_spawn_facing
+        facing_errors = validate_spawn_facing(m)
+        m.errors.extend(facing_errors)
+    except Exception as e:
+        import sys
+        print(f"reachability: spawn-facing check failed: {e}", file=sys.stderr)
+
+
+    # versioninfo
+    parts.append("versioninfo")
+    parts.append("{")
+    parts.append('\t"editorversion" "400"')
+    parts.append('\t"editorbuild" "9200"')
+    parts.append('\t"mapversion" "' + str(m.header.get('mapversion', '1')) + '"')
+    parts.append('\t"formatversion" "100"')
+    parts.append('\t"prefab" "0"')
+    parts.append("}")
+    parts.append("")
 
 
 class VMFEmitter:
@@ -958,7 +1082,6 @@ class VMFEmitter:
         reintroducing the bug.  Severity is `error`, so `compile` refuses to
         write a VMF that VBSP would warn about.
         """
-        from mapdsl.frontend.ast_nodes import CompileError
         from mapdsl.midend.map_utils import plane_key_from_points
         import re
 
@@ -981,7 +1104,7 @@ class VMFEmitter:
                 if key is None:
                     continue
                 if key in seen:
-                    errors.append(CompileError(
+                    errors.append(diagnostic(
                         severity="error",
                         class_name="duplicate_plane",
                         message=(
@@ -1003,8 +1126,7 @@ class VMFEmitter:
         of its static lights and VRAD refused 869 faces.  A name is only free
         when some output actually switches the light.
         """
-        from mapdsl.frontend.ast_nodes import CompileError
-
+        
         targeted = set()
         for ent in m.entities:
             for conn in getattr(ent, 'connections', None) or []:
@@ -1019,7 +1141,7 @@ class VMFEmitter:
 
         warnings = []
         for ent in offenders[:3]:
-            warnings.append(CompileError(
+            warnings.append(diagnostic(
                 severity="warning",
                 class_name="named_static_light",
                 message=(
@@ -1031,7 +1153,7 @@ class VMFEmitter:
                 ),
             ))
         if len(offenders) > 3:
-            warnings.append(CompileError(
+            warnings.append(diagnostic(
                 severity="warning",
                 class_name="named_static_lights_summary",
                 message=(
@@ -1051,7 +1173,6 @@ class VMFEmitter:
 
         Returns a list of CompileError warnings.
         """
-        from mapdsl.frontend.ast_nodes import CompileError
         import re
         import math
 
@@ -1092,7 +1213,7 @@ class VMFEmitter:
             if issues:
                 degen_count += 1
                 if degen_count <= 5:  # Only report first 5 to avoid spam
-                    warnings.append(CompileError(
+                    warnings.append(diagnostic(
                         severity="warning",
                         class_name="degenerate_face",
                         message=(
@@ -1105,7 +1226,7 @@ class VMFEmitter:
                     ))
 
         if degen_count > 5:
-            warnings.append(CompileError(
+            warnings.append(diagnostic(
                 severity="warning",
                 class_name="degenerate_faces_summary",
                 message=(
@@ -1124,8 +1245,7 @@ class VMFEmitter:
 
         Returns a list of CompileError objects for problematic spawns.
         """
-        from mapdsl.frontend.ast_nodes import CompileError
-
+        
         errors = []
         world_brushes = [b for b in m.brushes if b.func != 'detail']
 
@@ -1145,7 +1265,7 @@ class VMFEmitter:
                     break
 
             if origin is None:
-                errors.append(CompileError(
+                errors.append(diagnostic(
                     severity='warning',
                     class_name='spawn_no_origin',
                     message='info_player_start has no origin keyvalue — '
@@ -1158,7 +1278,7 @@ class VMFEmitter:
             # Check if the spawn point is inside any world brush.
             for brush in world_brushes:
                 if self._is_point_inside_brush(origin, brush):
-                    errors.append(CompileError(
+                    errors.append(diagnostic(
                         severity='warning',
                         class_name='spawn_inside_brush',
                         message=f'info_player_start at ({origin[0]:.0f} '
@@ -1570,78 +1690,7 @@ class VMFEmitter:
         return "\n".join(lines)
 
     def emit(self, m: MapFile) -> str:
-        parts = []
-        self._plane_conflicts = []
-        self._map = m  # Store for use by _find_displacement_for_face etc.
-        # Assign editor group ids up front: solids/entities are emitted before
-        # the world's group metadata, and both need the same numbers.
-        self._group_ids = {}
-        for _item in list(m.brushes) + list(m.entities):
-            _gname = getattr(_item, "group", None)
-            if _gname and _gname not in self._group_ids:
-                self._group_ids[_gname] = len(self._group_ids) + 1
-
-        # Apply the file's grid configuration. Spec §13: the `default` grid
-        # is the file's active grid for snapping. Per-brush `grid = name`
-        # attributes can override on a per-brush basis.
-        # Set defaults from header / grids block before any emission.
-        if m.grids and 'default' in m.grids:
-            self.default_grid = float(m.grids['default'])
-        elif 'grid' in m.header:
-            try:
-                self.default_grid = float(m.header['grid'])
-            except (ValueError, TypeError):
-                pass
-
-        # Phase 5 §4.11: process displacements FIRST (before scatter expansion).
-        # This ensures that inline base = box(...) displacement brushes are
-        # materialized into m.brushes BEFORE scatter tries to find them.
-        self._disp_by_brush: dict[str, list] = {}
-        for disp in m.displacements:
-            if disp.base_brush_name:
-                self._disp_by_brush.setdefault(disp.base_brush_name, []).append(disp)
-            elif disp.base_inline_sides:
-                from mapdsl.frontend.ast_nodes import Brush as _Brush
-                new_brush = _Brush(name=disp.name, sides=disp.base_inline_sides)
-                if disp.mat:
-                    # BUG-BE-008: previously this applied disp.mat to ALL
-                    # sides of the inline base brush, including the 5 non-
-                    # displacement faces. VBSP would then treat those faces
-                    # as visible blend surfaces, causing unintended textured
-                    # walls inside the brush (and possible leak warnings if
-                    # the blend material is non-solid).
-                    # Now: find the displacement face and apply disp.mat
-                    # only to that face; set the other 5 to tools/toolsnodraw
-                    # (Source convention for displacement base brushes).
-                    # Sides explicitly marked by the user via face override
-                    # (side._explicit_mat = True) keep their material.
-                    import mapdsl.midend.displacement as _disp_mod
-                    disp_face = _disp_mod.find_displacement_face(
-                        new_brush, disp.face_selector)
-                    for s in new_brush.sides:
-                        if disp_face is not None and s is disp_face:
-                            s.material = disp.mat
-                            s._explicit_mat = True
-                        elif not getattr(s, '_explicit_mat', False):
-                            # Non-displacement face that the user didn't
-                            # explicitly assign — set to nodraw.
-                            s.material = "tools/toolsnodraw"
-                m.brushes.append(new_brush)
-                self._disp_by_brush.setdefault(disp.name, []).append(disp)
-            else:
-                import sys
-                print(f"displacement: WARNING displacement {disp.name!r} has "
-                      f"no base — skipped.", file=sys.stderr)
-
-        # Phase 5: expand scatter blocks AFTER displacements are materialized.
-        try:
-            import mapdsl.midend.scatter as _scatter_mod
-            warnings = _scatter_mod.expand_all_scatters(m)
-            for w in warnings:
-                import sys
-                print(f"scatter: {w}", file=sys.stderr)
-        except ImportError:
-            pass
+        parts, sys = _emit_prepare(self, m)
 
         # Phase 5 §4.17: expand instances (prefab instantiations) BEFORE
         # skybox generation and spawn validation — instance-added brushes
@@ -1664,45 +1713,7 @@ class VMFEmitter:
         m.errors.extend(spawn_errors)
 
         # Validate entity output connections (warn on dangling targets).
-        try:
-            from mapdsl.midend.reachability import validate_outputs
-            output_errors = validate_outputs(m)
-            m.errors.extend(output_errors)
-        except ImportError:
-            pass
-
-        # Validate reachability: trace paths from info_player_start to each
-        # reach_point. Warns if no plausible path exists (walls blocking,
-        # ledges too high, gaps too wide, holes too small).
-        if m.reach_points:
-            try:
-                from mapdsl.midend.reachability import validate_reachability
-                reach_errors = validate_reachability(m, self)
-                m.errors.extend(reach_errors)
-            except Exception as e:
-                import sys
-                print(f"reachability: validation failed: {e}", file=sys.stderr)
-
-        # Validate spawn facing: warn if a player_spawn faces a wall within 64 HU.
-        try:
-            from mapdsl.midend.reachability import validate_spawn_facing
-            facing_errors = validate_spawn_facing(m)
-            m.errors.extend(facing_errors)
-        except Exception as e:
-            import sys
-            print(f"reachability: spawn-facing check failed: {e}", file=sys.stderr)
-
-
-        # versioninfo
-        parts.append("versioninfo")
-        parts.append("{")
-        parts.append('\t"editorversion" "400"')
-        parts.append('\t"editorbuild" "9200"')
-        parts.append('\t"mapversion" "' + str(m.header.get('mapversion', '1')) + '"')
-        parts.append('\t"formatversion" "100"')
-        parts.append('\t"prefab" "0"')
-        parts.append("}")
-        parts.append("")
+        _emit_validate_and_header(m, self, parts)
 
         # visgroups (Phase 5: emit one per scatter block)
         visgroups_text = self.emit_visgroups(m.scatters, m.visgroups)
@@ -1771,7 +1782,7 @@ class VMFEmitter:
         m.errors.extend(self._validate_named_lights(m))
         for brush_name, conflict in self._plane_conflicts:
             label = f"brush {brush_name!r}" if brush_name else "an unnamed brush"
-            m.errors.append(CompileError(
+            m.errors.append(diagnostic(
                 severity="warning",
                 class_name="duplicate_plane_merge_conflict",
                 message=(

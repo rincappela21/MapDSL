@@ -331,8 +331,12 @@ def validate_file(input_path: str, asset_db_path: str = None, config=None,
                 return False
 
     if vis:
-        from mapdsl.midend.vis_estimate import analyze_vis, format_vis_report
+        from mapdsl.midend.vis_estimate import (analyze_vis, estimate_leaves,
+                                               format_leaf_estimate,
+                                               format_vis_report)
         print(format_vis_report(analyze_vis(ast.brushes, ast.entities)),
+              file=sys.stderr)
+        print(format_leaf_estimate(estimate_leaves(ast.brushes)),
               file=sys.stderr)
 
     # Run asset validation if DB is available

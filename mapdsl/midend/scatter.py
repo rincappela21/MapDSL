@@ -370,35 +370,19 @@ def angles_from_normal_yaw(normal: tuple[float, float, float],
 # Main entry point: expand_scatter
 # ---------------------------------------------------------------------------
 
-def expand_scatter(scatter: Scatter, brushes: list[Brush],
-                   file_seed: Optional[int] = None,
-                   ) -> tuple[list[Entity], list[str]]:
-    """Expand a Scatter AST node into a list of prop_static entities.
-
-    Args:
-        scatter: the parsed Scatter block.
-        brushes: list of all brushes in the MapFile (for surface resolution).
-        file_seed: optional file-global seed (used if scatter.seed is None).
-
-    Returns:
-        (entities, warnings):
-          entities — list of Entity objects (prop_static) with computed
-                     origin/angles/model/uniformscale.
-          warnings — list of human-readable warning strings (e.g. surface
-                     not found, no items, etc.).
-    """
+def _expand_scatter_part1(scatter, file_seed, brushes):
     warnings: list[str] = []
 
     # Validate.
     if not scatter.items:
         warnings.append(f"scatter '{scatter.name}': no items declared — "
                         "no entities emitted.")
-        return [], warnings
+        return (1, [], warnings)
 
     if not scatter.surface:
         warnings.append(f"scatter '{scatter.name}': no surface declared — "
                         "no entities emitted.")
-        return [], warnings
+        return (1, [], warnings)
 
     # Resolve seed (scatter.seed > file_seed > time-based).
     if scatter.seed is not None:
@@ -423,7 +407,7 @@ def expand_scatter(scatter: Scatter, brushes: list[Brush],
         brush_name, target_normal = parse_face_ref(scatter.surface)
     except ValueError as e:
         warnings.append(f"scatter '{scatter.name}': {e}")
-        return [], warnings
+        return (1, [], warnings)
 
     found = find_face(brushes, brush_name, target_normal)
     if found is None:
@@ -431,7 +415,7 @@ def expand_scatter(scatter: Scatter, brushes: list[Brush],
             f"scatter '{scatter.name}': surface '{scatter.surface}' not found "
             f"(no brush named '{brush_name}' with the requested face)."
         )
-        return [], warnings
+        return (1, [], warnings)
     brush, side, normal = found
 
     # Compute the face's 2D AABB.
@@ -447,18 +431,47 @@ def expand_scatter(scatter: Scatter, brushes: list[Brush],
                     f"which exceeds exclude slope > {ex.threshold}°. "
                     "No entities emitted."
                 )
-                return [], warnings
+                return (1, [], warnings)
             if ex.op == "<" and slope < ex.threshold:
                 warnings.append(
                     f"scatter '{scatter.name}': surface slope is {slope:.1f}° "
                     f"which is below exclude slope < {ex.threshold}°. "
                     "No entities emitted."
                 )
-                return [], warnings
+                return (1, [], warnings)
 
     # Build the cell grid.
     width = aabb.max_a - aabb.min_a
     height = aabb.max_b - aabb.min_b
+    return (0, None, warnings, rng, normal, aabb, width, height)
+
+
+def expand_scatter(scatter: Scatter, brushes: list[Brush],
+                   file_seed: Optional[int] = None,
+                   ) -> tuple[list[Entity], list[str]]:
+    """Expand a Scatter AST node into a list of prop_static entities.
+
+    Args:
+        scatter: the parsed Scatter block.
+        brushes: list of all brushes in the MapFile (for surface resolution).
+        file_seed: optional file-global seed (used if scatter.seed is None).
+
+    Returns:
+        (entities, warnings):
+          entities — list of Entity objects (prop_static) with computed
+                     origin/angles/model/uniformscale.
+          warnings — list of human-readable warning strings (e.g. surface
+                     not found, no items, etc.).
+    """
+    _extract_result = _expand_scatter_part1(scatter, file_seed, brushes)
+    if _extract_result[0] == 1:
+        return _extract_result[1]
+    warnings = _extract_result[2]
+    rng = _extract_result[3]
+    normal = _extract_result[4]
+    aabb = _extract_result[5]
+    width = _extract_result[6]
+    height = _extract_result[7]
     cell = max(scatter.cell, 1.0)
     cells_a = max(1, int(width / cell))
     cells_b = max(1, int(height / cell))

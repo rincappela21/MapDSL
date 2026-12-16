@@ -35,6 +35,10 @@ from mapdsl.reverse.extrusion import (
     clip_halfplanes_2d, profile_from_tilted_cap, profile_from_wall_planes,
 )
 
+_EXTRACT_UNBOUND = object()
+
+
+
 _clip_halfplanes_2d = clip_halfplanes_2d
 _profile_from_wall_planes = profile_from_wall_planes
 _profile_from_tilted_cap = profile_from_tilted_cap
@@ -172,24 +176,8 @@ MAX_PROFILE_ASPECT = 128.0   # longest/shortest profile edge
 # Standalone prism recognizer
 # ============================================================================
 
-def recognize_prism(solid) -> Optional[PrismRec]:
-    """Recognize a convex prism (extruded polygon).
-
-    Forward helper: prism([(x y), ...], height, axis, mat) extrudes a 2D
-    polygon along `axis` by `height`. The brush has N+2 logical faces:
-    2 caps (axis-aligned along `axis`) + N side walls (perpendicular to
-    cap axis). Caps may be triangulated (multiple triangles per cap if
-    N>3 — fan triangulation gives N-2 triangles per cap).
-
-    This recognizer handles convex profiles only. Concave profiles are
-    split into multiple sub-brushes by the forward helper, so they appear
-    as separate solids in the VMF — each sub-brush is convex.
-
-    Returns PrismRec on success, None on miss.
-    """
-    deps = _get_deps()
-    _group_sides_into_faces = deps['_group_sides_into_faces']
-    _axis_of_normal = deps['_axis_of_normal']
+def _recognize_prism_part1(deps, _group_sides_into_faces, solid, _axis_of_normal):
+    w = _EXTRACT_UNBOUND
     miss = enter('prism')
     _axis_index_of = deps['_axis_index_of']
     _opposite_pair_separation = deps['_opposite_pair_separation']
@@ -199,7 +187,7 @@ def recognize_prism(solid) -> Optional[PrismRec]:
     # Need at least 5 logical faces (triangular prism = 3 walls + 2 caps).
     # Reject >32 (avoid pathological inputs).
     if len(faces) < 5 or len(faces) > 32:
-        return miss(f"face count {len(faces)} (need 5..32)")
+        return (1, miss(f"face count {len(faces)} (need 5..32)"))
 
     # Find the cap axis by trying each candidate (x, y, z). For a prism,
     # exactly 2 faces have normals along ±cap_axis. Other faces are walls.
@@ -251,7 +239,7 @@ def recognize_prism(solid) -> Optional[PrismRec]:
             cap_axis_idx = trial_axis
             break
     if cap_pair is None or cap_axis_idx is None:
-        return miss("no axis-aligned cap pair with >=2 sloped walls")
+        return (1, miss("no axis-aligned cap pair with >=2 sloped walls"))
     cap_axis_name = "xyz"[cap_axis_idx]
 
     # A 4-wall prism is only "just a box" when its profile is a rectangle.
@@ -262,12 +250,20 @@ def recognize_prism(solid) -> Optional[PrismRec]:
     # "parallelogram slabs" of the Phase 5.2 diagnosis (~150/map).  The
     # rectangle test runs after the profile is built, see below.
     four_wall = len(wall_faces) == 4
+    return (0, None, miss, _opposite_pair_separation, _dominant_material, cap_pair, wall_faces, cap_axis_idx, w, cap_axis_name, four_wall)
 
-    # The 2 cap planes' separation = height (using opposite-pair formula
-    # d1 + d2 to handle boxes offset from the origin correctly).
+
+def _recognize_prism_part2(
+    _opposite_pair_separation,
+    cap_pair,
+    miss,
+    cap_axis_idx,
+    wall_faces,
+):
+    cap_min = _EXTRACT_UNBOUND
     height = _opposite_pair_separation(cap_pair)
     if height < 1.0:
-        return miss(f"cap separation {height:.2f} < 1.0")
+        return (1, miss(f"cap separation {height:.2f} < 1.0"))
     # Phase 5.2b: where the cap planes sit along the extrusion axis. The
     # plain prism grammar anchors the profile at ax=0 and extrudes
     # 0..height, so a solid whose caps live at, e.g., x=-1440 round-trips
@@ -300,7 +296,7 @@ def recognize_prism(solid) -> Optional[PrismRec]:
             for p in w.points:
                 pts_2d.append((float(p[perp_axes[0]]), float(p[perp_axes[1]])))
         if len(pts_2d) < 3:
-            return miss(f"only {len(pts_2d)} projected wall points")
+            return (1, miss(f"only {len(pts_2d)} projected wall points"))
         # Round/snap the projected points.  Two purposes:
         # 1) dedupe exact duplicates, and
         # 2) Phase 5.2: decompiled VMFs carry ~1e-2 HU float noise in the wall
@@ -314,16 +310,16 @@ def recognize_prism(solid) -> Optional[PrismRec]:
         pts_2d_unique = list({(round(x * 16) / 16, round(y * 16) / 16)
                               for x, y in pts_2d})
         if len(pts_2d_unique) < 3:
-            return miss(f"only {len(pts_2d_unique)} distinct projected points")
+            return (1, miss(f"only {len(pts_2d_unique)} distinct projected points"))
 
         # Compute convex hull of the 2D points. For a clean prism the points
         # all lie on the boundary, so the hull = the profile polygon.
         try:
             profile = _convex_hull_2d(pts_2d_unique)
         except Exception:
-            return miss("convex hull raised")
+            return (1, miss("convex hull raised"))
         if profile is None or len(profile) < 3:
-            return miss("degenerate convex hull")
+            return (1, miss("degenerate convex hull"))
         # Convexity: _convex_hull_2d returns only the hull, so by construction
         # it's convex. But verify all original points are on/inside the hull
         # (a sanity check that this is actually a convex prism, not a
@@ -331,8 +327,49 @@ def recognize_prism(solid) -> Optional[PrismRec]:
         if len(profile) != len(pts_2d_unique):
             # Some points are interior — the profile is non-convex or the
             # walls don't all live on the hull boundary. Skip.
-            return miss(f"{len(pts_2d_unique)} projected points vs {len(profile)} "
-                        "hull corners: profile not convex / loose points")
+            return (1, miss(f"{len(pts_2d_unique)} projected points vs {len(profile)} "
+                        "hull corners: profile not convex / loose points"))
+    return (0, None, height, cap_min, profile)
+
+
+def recognize_prism(solid) -> Optional[PrismRec]:
+    """Recognize a convex prism (extruded polygon).
+
+    Forward helper: prism([(x y), ...], height, axis, mat) extrudes a 2D
+    polygon along `axis` by `height`. The brush has N+2 logical faces:
+    2 caps (axis-aligned along `axis`) + N side walls (perpendicular to
+    cap axis). Caps may be triangulated (multiple triangles per cap if
+    N>3 — fan triangulation gives N-2 triangles per cap).
+
+    This recognizer handles convex profiles only. Concave profiles are
+    split into multiple sub-brushes by the forward helper, so they appear
+    as separate solids in the VMF — each sub-brush is convex.
+
+    Returns PrismRec on success, None on miss.
+    """
+    deps = _get_deps()
+    _group_sides_into_faces = deps['_group_sides_into_faces']
+    _axis_of_normal = deps['_axis_of_normal']
+    _extract_result = _recognize_prism_part1(deps, _group_sides_into_faces, solid, _axis_of_normal)
+    if _extract_result[0] == 1:
+        return _extract_result[1]
+    miss = _extract_result[2]
+    _opposite_pair_separation = _extract_result[3]
+    _dominant_material = _extract_result[4]
+    cap_pair = _extract_result[5]
+    wall_faces = _extract_result[6]
+    cap_axis_idx = _extract_result[7]
+    cap_axis_name = _extract_result[9]
+    four_wall = _extract_result[10]
+
+    # The 2 cap planes' separation = height (using opposite-pair formula
+    # d1 + d2 to handle boxes offset from the origin correctly).
+    _extract_result2 = _recognize_prism_part2(_opposite_pair_separation, cap_pair, miss, cap_axis_idx, wall_faces)
+    if _extract_result2[0] == 1:
+        return _extract_result2[1]
+    height = _extract_result2[2]
+    cap_min = _extract_result2[3]
+    profile = _extract_result2[4]
 
     # Both routes return CCW points starting from the lexicographically
     # smallest (x, y) point. This is deterministic and matches the forward
@@ -409,18 +446,8 @@ def recognize_prism(solid) -> Optional[PrismRec]:
 # Sheared prism recognizer (Z-shift shear via cap normal)
 # ============================================================================
 
-def _recognize_prism_sheared_simple(solid) -> Optional[PrismRec]:
-    """Recognize a sheared prism.
-
-    For Z-shift shear (szx, szy with axis=z): the caps tilt, and the
-    cap normal becomes (-szx, -szy, 1) / norm.
-    Recovery: szx = -n_x/n_z, szy = -n_y/n_z.
-
-    The bottom profile is the same as the original (shear only shifts Z
-    by X/Y), so we can recover the profile from the bottom cap vertices.
-    """
-    import math
-
+def _recognize_prism_sheared_simple_part3(solid, math):
+    f = _EXTRACT_UNBOUND
     deps = _get_deps()
     _side_normal_robust = deps['_side_normal_robust']
     miss = enter('prism_sheared')
@@ -444,7 +471,7 @@ def _recognize_prism_sheared_simple(solid) -> Optional[PrismRec]:
             faces.append(Face(normal=n, points=(side.p1, side.p2, side.p3)))
 
     if len(faces) < 5:
-        return miss(f"face count {len(faces)} < 5")
+        return (1, miss(f"face count {len(faces)} < 5"))
 
     # Find the cap faces — they should be nearly parallel but NOT axis-aligned
     # (tilted by the shear). In a sheared prism, the caps have normals that
@@ -464,7 +491,7 @@ def _recognize_prism_sheared_simple(solid) -> Optional[PrismRec]:
             cap_candidates.append((i, n_unit, f))
 
     if len(cap_candidates) < 2:
-        return miss(f"{len(cap_candidates)} tilted cap candidates (need 2)")
+        return (1, miss(f"{len(cap_candidates)} tilted cap candidates (need 2)"))
 
     # Find two cap faces that are nearly antiparallel (opposite normals)
     best_pair = None
@@ -483,7 +510,7 @@ def _recognize_prism_sheared_simple(solid) -> Optional[PrismRec]:
     # which then cost a full recompile proving them wrong.  One degree is
     # still far looser than decompiler noise.
     if best_pair is None or best_dot > 0.02:
-        return miss(f"no parallel cap pair (best |dot+1| = {best_dot:.3f})")
+        return (1, miss(f"no parallel cap pair (best |dot+1| = {best_dot:.3f})"))
 
     cap1 = best_pair[0]
     cap2 = best_pair[1]
@@ -493,40 +520,24 @@ def _recognize_prism_sheared_simple(solid) -> Optional[PrismRec]:
     # |normal component| among the cap normals)
     abs_n = [abs(n1[i]) for i in range(3)]
     axis_idx = abs_n.index(max(abs_n))
-    axis_name = "xyz"[axis_idx]
-    perp_axes = [i for i in range(3) if i != axis_idx]
+    return (0, None, miss, _dominant_material, faces, f, n1, cap1, cap2, axis_idx)
 
-    # The pair above is only a CAP pair if everything else is a wall, i.e.
-    # parallel to the extrusion axis.  Near-antiparallel faces are common in
-    # arbitrary solids (dust2 589: two side walls of an ordinary y-extruded
-    # prism that happen to be 0.985 opposed), and without this test the
-    # recognizer invents tilted caps out of walls: it then recovers a
-    # nonsense profile (3 points, height 29 for a 64-HU solid) that the
-    # re-compile guard throws away.  Claiming those costs a full recompile
-    # per solid and hides the real reason the solid is raw — on the 5.4
-    # residue that was 201 of byre's 433 and 78 of dust2's 311.
-    cap_ids = {cap1[0], cap2[0]}
-    for fi, f in enumerate(faces):
-        if fi in cap_ids:
-            continue
-        fn = f.normal
-        fl = math.sqrt(fn[0] ** 2 + fn[1] ** 2 + fn[2] ** 2)
-        if fl < 1e-9:
-            continue
-        if abs(fn[axis_idx] / fl) > 0.05:
-            return miss("candidate caps are walls: another face is not "
-                        "parallel to the extrusion axis")
 
-    # The cap planes are n . p = d.  Orient the normal to positive axis so a
-    # cap plane can be written  axis = r . (u, v) + c.  That r is exactly the
-    # axis-shift shear the forward path applies (z' = z + szx*x + szy*y).
-    n_axis = n1[axis_idx]
-    if abs(n_axis) < 0.01:
-        return miss(f"cap normal has only {abs(n_axis):.3f} on its own axis")
-    if n_axis < 0:
-        n1 = tuple(-c for c in n1)
-        n_axis = -n_axis
-    sz_axis_0 = -n1[perp_axes[0]] / n_axis
+def _recognize_prism_sheared_simple_part4(
+    n1,
+    perp_axes,
+    n_axis,
+    sz_axis_0,
+    miss,
+    cap1,
+    cap2,
+    faces,
+    cap_ids,
+    axis_idx,
+    _dominant_material,
+    solid,
+    axis_name,
+):
     sz_axis_1 = -n1[perp_axes[1]] / n_axis
 
     # Snap near-zero
@@ -536,10 +547,10 @@ def _recognize_prism_sheared_simple(solid) -> Optional[PrismRec]:
         sz_axis_1 = 0.0
 
     if abs(sz_axis_0) < 0.01 and abs(sz_axis_1) < 0.01:
-        return miss("cap tilt below 0.01: not sheared")
+        return (1, miss("cap tilt below 0.01: not sheared"))
 
     if abs(sz_axis_0) > 2.0 or abs(sz_axis_1) > 2.0:
-        return miss(f"implausible shear ({sz_axis_0:.2f}, {sz_axis_1:.2f})")
+        return (1, miss(f"implausible shear ({sz_axis_0:.2f}, {sz_axis_1:.2f})"))
     r_perp = (sz_axis_0, sz_axis_1)
 
     # Cap plane constants along the oriented normal.  Every stored cap point
@@ -550,7 +561,7 @@ def _recognize_prism_sheared_simple(solid) -> Optional[PrismRec]:
     c_hi = max(cap_vals) / n_axis
     height = c_hi - c_lo
     if height < 1.0:
-        return miss(f"height {height:.2f} < 1.0")
+        return (1, miss(f"height {height:.2f} < 1.0"))
 
     # Recover the profile from the WALL planes on the tilted bottom cap.  The
     # cap's stored points are just three arbitrary points on its plane (a cap
@@ -559,7 +570,7 @@ def _recognize_prism_sheared_simple(solid) -> Optional[PrismRec]:
     wall_faces = [f for i, f in enumerate(faces) if i not in cap_ids]
     profile = _profile_from_tilted_cap(wall_faces, axis_idx, r_perp, c_lo)
     if profile is None:
-        return miss("tilted-cap profile did not bound a convex polygon")
+        return (1, miss("tilted-cap profile did not bound a convex polygon"))
 
     # Build shear tuple (6-element form)
     shear_world = [0.0] * 6
@@ -598,7 +609,79 @@ def _recognize_prism_sheared_simple(solid) -> Optional[PrismRec]:
             _sum[1] += _vals[perp_axes[1]]
             _n += 1
     if _n == 0:
-        return miss("forward prism produced no sides to locate the shear pivot")
+        return (1, miss("forward prism produced no sides to locate the shear pivot"))
+    return (0, None, sz_axis_1, sz_axis_0, c_lo, height, profile, shear_world, mat, _n, _sum)
+
+
+def _recognize_prism_sheared_simple(solid) -> Optional[PrismRec]:
+    """Recognize a sheared prism.
+
+    For Z-shift shear (szx, szy with axis=z): the caps tilt, and the
+    cap normal becomes (-szx, -szy, 1) / norm.
+    Recovery: szx = -n_x/n_z, szy = -n_y/n_z.
+
+    The bottom profile is the same as the original (shear only shifts Z
+    by X/Y), so we can recover the profile from the bottom cap vertices.
+    """
+    import math
+
+    _extract_result3 = _recognize_prism_sheared_simple_part3(solid, math)
+    if _extract_result3[0] == 1:
+        return _extract_result3[1]
+    miss = _extract_result3[2]
+    _dominant_material = _extract_result3[3]
+    faces = _extract_result3[4]
+    f = _extract_result3[5]
+    n1 = _extract_result3[6]
+    cap1 = _extract_result3[7]
+    cap2 = _extract_result3[8]
+    axis_idx = _extract_result3[9]
+    axis_name = "xyz"[axis_idx]
+    perp_axes = [i for i in range(3) if i != axis_idx]
+
+    # The pair above is only a CAP pair if everything else is a wall, i.e.
+    # parallel to the extrusion axis.  Near-antiparallel faces are common in
+    # arbitrary solids (dust2 589: two side walls of an ordinary y-extruded
+    # prism that happen to be 0.985 opposed), and without this test the
+    # recognizer invents tilted caps out of walls: it then recovers a
+    # nonsense profile (3 points, height 29 for a 64-HU solid) that the
+    # re-compile guard throws away.  Claiming those costs a full recompile
+    # per solid and hides the real reason the solid is raw — on the 5.4
+    # residue that was 201 of byre's 433 and 78 of dust2's 311.
+    cap_ids = {cap1[0], cap2[0]}
+    for fi, f in enumerate(faces):
+        if fi in cap_ids:
+            continue
+        fn = f.normal
+        fl = math.sqrt(fn[0] ** 2 + fn[1] ** 2 + fn[2] ** 2)
+        if fl < 1e-9:
+            continue
+        if abs(fn[axis_idx] / fl) > 0.05:
+            return miss("candidate caps are walls: another face is not "
+                        "parallel to the extrusion axis")
+
+    # The cap planes are n . p = d.  Orient the normal to positive axis so a
+    # cap plane can be written  axis = r . (u, v) + c.  That r is exactly the
+    # axis-shift shear the forward path applies (z' = z + szx*x + szy*y).
+    n_axis = n1[axis_idx]
+    if abs(n_axis) < 0.01:
+        return miss(f"cap normal has only {abs(n_axis):.3f} on its own axis")
+    if n_axis < 0:
+        n1 = tuple(-c for c in n1)
+        n_axis = -n_axis
+    sz_axis_0 = -n1[perp_axes[0]] / n_axis
+    _extract_result4 = _recognize_prism_sheared_simple_part4(n1, perp_axes, n_axis, sz_axis_0, miss, cap1, cap2, faces, cap_ids, axis_idx, _dominant_material, solid, axis_name)
+    if _extract_result4[0] == 1:
+        return _extract_result4[1]
+    sz_axis_1 = _extract_result4[2]
+    sz_axis_0 = _extract_result4[3]
+    c_lo = _extract_result4[4]
+    height = _extract_result4[5]
+    profile = _extract_result4[6]
+    shear_world = _extract_result4[7]
+    mat = _extract_result4[8]
+    _n = _extract_result4[9]
+    _sum = _extract_result4[10]
     pivot_u, pivot_v = _sum[0] / _n, _sum[1] / _n
     origin = c_lo + sz_axis_0 * pivot_u + sz_axis_1 * pivot_v
 
@@ -649,49 +732,22 @@ def recognize_prism_sheared(solid) -> Optional[PrismRec]:
     return PrismRec(**fit)
 
 
-def _try_prism_cutter(faces: list, gap_min: tuple, gap_max: tuple,
-                      fragments: list = None,
-                      parent_min: tuple = None,
-                      parent_max: tuple = None,
-                      interior_axis_faces: list = None):
-    """Phase 7e: Classify a gap as a prism cutter (extruded polygon).
-
-    Part A fix: also uses interior_axis_faces to recover axis-aligned walls
-    that _collect_non_axis_faces would have dropped. This allows recognition
-    of prisms with axis-aligned sides (e.g., triangular prisms with one side
-    aligned to X or Y).
-
-    The polygon profile is recovered by half-plane intersection of all
-    wall faces (both non-axis and interior axis-aligned).
-    """
-    deps = _get_deps()
-    _faces_adjacent_to_gap = deps['_faces_adjacent_to_gap']
-    _group_sides_into_faces = deps['_group_sides_into_faces']
-    _axis_of_normal = deps['_axis_of_normal']
-    _axis_index_of = deps['_axis_index_of']
-
-    # Step 1: Determine the extrusion axis from the NON-AXIS faces only.
-    # All non-axis wall faces share a common zero-axis (the extrusion axis).
-    non_axis_boundary = _faces_adjacent_to_gap(faces, gap_min, gap_max)
-    if len(non_axis_boundary) < 2:
-        return None  # need at least 2 non-axis faces to determine extrusion axis
-
-    zero_axes_per_face = []
-    for f in non_axis_boundary:
-        za = set(i for i, c in enumerate(f.normal) if abs(c) < 0.05)
-        zero_axes_per_face.append(za)
-    common_zero = set.intersection(*zero_axes_per_face) if zero_axes_per_face else set()
-    if len(common_zero) != 1:
-        return None
-
-    extrude_axis_idx = common_zero.pop()
-    extrude_axis = 'xyz'[extrude_axis_idx]
-
-    # Step 2: Filter interior axis faces to only include WALL faces (not caps).
-    # A wall face's normal is perpendicular to the extrusion axis, meaning
-    # the normal's component on the extrusion axis is ~0.
-    # Cap faces (normal parallel to extrusion axis) are NOT walls — they're
-    # the top/bottom of the prism.
+def _try_prism_cutter_part5(
+    interior_axis_faces,
+    _faces_adjacent_to_gap,
+    gap_min,
+    gap_max,
+    extrude_axis_idx,
+    non_axis_boundary,
+    fragments,
+    _group_sides_into_faces,
+    _axis_of_normal,
+    _axis_index_of,
+    parent_min,
+    parent_max,
+    f,
+):
+    p = _EXTRACT_UNBOUND
     wall_axis_faces = []
     if interior_axis_faces is not None:
         gap_boundary_axis = _faces_adjacent_to_gap(interior_axis_faces, gap_min, gap_max)
@@ -703,7 +759,7 @@ def _try_prism_cutter(faces: list, gap_min: tuple, gap_max: tuple,
     # Step 3: Combine non-axis and filtered axis wall faces.
     boundary = list(non_axis_boundary) + wall_axis_faces
     if len(boundary) < 3:
-        return None
+        return (1, None)
 
     # Do NOT deduplicate by normal direction here. Each wall face is a
     # separate half-plane constraint, even if two faces are opposite pairs
@@ -763,13 +819,22 @@ def _try_prism_cutter(faces: list, gap_min: tuple, gap_max: tuple,
             height = gap_max[extrude_axis_idx] - gap_min[extrude_axis_idx]
 
     if height < 1.0:
-        return None
+        return (1, None)
+    return (0, None, f, unique_faces, a_idx, b_idx, p, height)
 
-    # Each face defines a 2D half-plane. The normals point outward from the
-    # FRAGMENT (toward the cutter), so the cutter's interior is on the SAME
-    # side as the gap center. The Sutherland-Hodgman algorithm below keeps
-    # points on the NEGATIVE side (d1 = n·p - d ≤ 0). So we need to flip
-    # the sign when the gap center is on the POSITIVE side.
+
+def _try_prism_cutter_part6(
+    gap_min,
+    a_idx,
+    gap_max,
+    b_idx,
+    unique_faces,
+    parent_min,
+    parent_max,
+    p,
+):
+    n = _EXTRACT_UNBOUND
+    i = _EXTRACT_UNBOUND
     gap_center_a = (gap_min[a_idx] + gap_max[a_idx]) / 2
     gap_center_b = (gap_min[b_idx] + gap_max[b_idx]) / 2
 
@@ -798,7 +863,7 @@ def _try_prism_cutter(faces: list, gap_min: tuple, gap_max: tuple,
             lines.append((n_a, n_b, d))
 
     if len(lines) < 3:
-        return None
+        return (1, None)
 
     # Half-plane intersection (Sutherland-Hodgman)
     # Start with a LARGE initial polygon (the parent AABB projected onto
@@ -835,13 +900,82 @@ def _try_prism_cutter(faces: list, gap_min: tuple, gap_max: tuple,
                 new_polygon.append(ip)
         polygon = new_polygon
         if len(polygon) < 3:
-            return None
+            return (1, None)
 
     if len(polygon) < 3:
-        return None
+        return (1, None)
 
     # Ensure CCW winding
     area = 0.0
+    return (0, None, p, polygon, n, i, area)
+
+
+def _try_prism_cutter(faces: list, gap_min: tuple, gap_max: tuple,
+                      fragments: list = None,
+                      parent_min: tuple = None,
+                      parent_max: tuple = None,
+                      interior_axis_faces: list = None):
+    """Phase 7e: Classify a gap as a prism cutter (extruded polygon).
+
+    Part A fix: also uses interior_axis_faces to recover axis-aligned walls
+    that _collect_non_axis_faces would have dropped. This allows recognition
+    of prisms with axis-aligned sides (e.g., triangular prisms with one side
+    aligned to X or Y).
+
+    The polygon profile is recovered by half-plane intersection of all
+    wall faces (both non-axis and interior axis-aligned).
+    """
+    deps = _get_deps()
+    _faces_adjacent_to_gap = deps['_faces_adjacent_to_gap']
+    _group_sides_into_faces = deps['_group_sides_into_faces']
+    _axis_of_normal = deps['_axis_of_normal']
+    _axis_index_of = deps['_axis_index_of']
+
+    # Step 1: Determine the extrusion axis from the NON-AXIS faces only.
+    # All non-axis wall faces share a common zero-axis (the extrusion axis).
+    non_axis_boundary = _faces_adjacent_to_gap(faces, gap_min, gap_max)
+    if len(non_axis_boundary) < 2:
+        return None  # need at least 2 non-axis faces to determine extrusion axis
+
+    zero_axes_per_face = []
+    for f in non_axis_boundary:
+        za = set(i for i, c in enumerate(f.normal) if abs(c) < 0.05)
+        zero_axes_per_face.append(za)
+    common_zero = set.intersection(*zero_axes_per_face) if zero_axes_per_face else set()
+    if len(common_zero) != 1:
+        return None
+
+    extrude_axis_idx = common_zero.pop()
+    extrude_axis = 'xyz'[extrude_axis_idx]
+
+    # Step 2: Filter interior axis faces to only include WALL faces (not caps).
+    # A wall face's normal is perpendicular to the extrusion axis, meaning
+    # the normal's component on the extrusion axis is ~0.
+    # Cap faces (normal parallel to extrusion axis) are NOT walls — they're
+    # the top/bottom of the prism.
+    _extract_result5 = _try_prism_cutter_part5(interior_axis_faces, _faces_adjacent_to_gap, gap_min, gap_max, extrude_axis_idx, non_axis_boundary, fragments, _group_sides_into_faces, _axis_of_normal, _axis_index_of, parent_min, parent_max, f)
+    if _extract_result5[0] == 1:
+        return _extract_result5[1]
+    f = _extract_result5[2]
+    unique_faces = _extract_result5[3]
+    a_idx = _extract_result5[4]
+    b_idx = _extract_result5[5]
+    p = _extract_result5[6]
+    height = _extract_result5[7]
+
+    # Each face defines a 2D half-plane. The normals point outward from the
+    # FRAGMENT (toward the cutter), so the cutter's interior is on the SAME
+    # side as the gap center. The Sutherland-Hodgman algorithm below keeps
+    # points on the NEGATIVE side (d1 = n·p - d ≤ 0). So we need to flip
+    # the sign when the gap center is on the POSITIVE side.
+    _extract_result6 = _try_prism_cutter_part6(gap_min, a_idx, gap_max, b_idx, unique_faces, parent_min, parent_max, p)
+    if _extract_result6[0] == 1:
+        return _extract_result6[1]
+    p = _extract_result6[2]
+    polygon = _extract_result6[3]
+    n = _extract_result6[4]
+    i = _extract_result6[5]
+    area = _extract_result6[6]
     n = len(polygon)
     for i in range(n):
         x1, y1 = polygon[i]

@@ -30,6 +30,10 @@ from typing import TYPE_CHECKING
 from mapdsl.frontend.ast_nodes import Coord, Plane, Side, Brush
 from mapdsl.midend.map_utils import plane_key_from_points
 
+_EXTRACT_UNBOUND = object()
+
+
+
 if TYPE_CHECKING:  # numpy is imported locally where it is actually used
     import numpy as np
 
@@ -566,71 +570,54 @@ def wedge(min_coord: Coord, max_coord: Coord, direction: str = "n",
     x1, y1, z1 = min_coord.x, min_coord.y, min_coord.z
     x2, y2, z2 = max_coord.x, max_coord.y, max_coord.z
 
-    if direction == "n":  # slopes up toward +Y
-        sides = [
-            # Bottom (z=z1)
-            make_side(x1, y1, z1,  x2, y1, z1,  x2, y2, z1,  material),
-            # Tall wall (y=y2, the back where the ramp starts)
-            # BUG-ME-008: previously make_side(x1,y2,z1,  x1,y2,z2,  x2,y2,z2)
-            # had geometric normal = +Y (OUTWARD), violating the MapDSL
-            # convention (INWARD normals). Swapped p2 and p3 to flip winding.
-            make_side(x1, y2, z1,  x2, y2, z2,  x1, y2, z2,  material),
-            # Short wall (y=y1, the front where ramp ends) — BUG-ME-008 swap.
-            make_side(x2, y1, z1,  x1, y1, z2,  x2, y1, z2,  material),
-            # Left side (x=x1) — triangle from z2 at back to z1 at front
-            make_side(x1, y1, z1,  x1, y2, z1,  x1, y2, z2,  material),
-            # Right side (x=x2) — triangle from z2 at back to z1 at front
-            make_side(x2, y2, z2,  x2, y2, z1,  x2, y1, z1,  material),
-            # Sloped face (from front-top to back-bottom) — BUG-ME-008 swap.
-            make_side(x1, y1, z2,  x2, y2, z1,  x2, y1, z2,  material),
-        ]
-    elif direction == "s":  # slopes up toward -Y
-        sides = [
-            # Bottom (z=z1)
-            make_side(x1, y2, z1,  x2, y2, z1,  x2, y1, z1,  material),
-            # Tall wall (y=y1, the front where the ramp starts)
-            make_side(x1, y1, z1,  x1, y1, z2,  x2, y1, z2,  material),
-            # Short wall (y=y2, the back where ramp ends)
-            make_side(x2, y2, z2,  x2, y2, z1,  x1, y2, z1,  material),
-            # Left side (x=x1) — triangle
-            make_side(x1, y1, z1,  x1, y1, z2,  x1, y2, z1,  material),
-            # Right side (x=x2) — triangle
-            make_side(x2, y2, z1,  x2, y1, z2,  x2, y1, z1,  material),
-            # Sloped face
-            make_side(x1, y2, z1,  x1, y1, z2,  x2, y1, z2,  material),
-        ]
-    elif direction == "e":  # slopes up toward +X
-        sides = [
-            # Bottom (z=z1)
-            make_side(x1, y1, z1,  x2, y1, z1,  x2, y2, z1,  material),
-            # Tall wall (x=x1, the back where the ramp starts)
-            make_side(x1, y1, z1,  x1, y2, z1,  x1, y2, z2,  material),
-            # Short wall (x=x2, the front where ramp ends)
-            make_side(x2, y2, z2,  x2, y2, z1,  x2, y1, z1,  material),
-            # Left side (y=y1) — triangle from z2 to z1
-            make_side(x1, y1, z1,  x1, y1, z2,  x2, y1, z1,  material),
-            # Right side (y=y2) — triangle from z2 to z1
-            make_side(x1, y2, z2,  x1, y2, z1,  x2, y2, z1,  material),
-            # Sloped face
-            make_side(x1, y1, z2,  x1, y2, z2,  x2, y2, z1,  material),
-        ]
-    elif direction == "w":  # slopes up toward -X
-        sides = [
-            # Bottom (z=z1)
-            make_side(x1, y1, z1,  x2, y1, z1,  x2, y2, z1,  material),
-            # Tall wall (x=x1, where the ramp starts)
-            make_side(x1, y1, z1,  x1, y2, z1,  x1, y2, z2,  material),
-            # Short wall (x=x2, where ramp ends)
-            make_side(x2, y2, z2,  x2, y2, z1,  x2, y1, z1,  material),
-            # Front side (y=y1) — triangle
-            make_side(x1, y1, z1,  x1, y1, z2,  x2, y1, z1,  material),
-            # Back side (y=y2) — triangle
-            make_side(x1, y2, z2,  x1, y2, z1,  x2, y2, z1,  material),
-            # Sloped face
-            make_side(x1, y1, z2,  x1, y2, z2,  x2, y2, z1,  material),
-        ]
-    else:
+    # Face table per direction: each face is three (x, y, z) corner tokens.
+    # The token-to-value map is applied below, so all four directions share
+    # one construction loop and one winding convention.
+    corners = {"x1": x1, "x2": x2, "y1": y1, "y2": y2, "z1": z1, "z2": z2}
+    wedge_faces = {
+        "n": [
+            (("x1", "y1", "z1"), ("x2", "y1", "z1"), ("x2", "y2", "z1")),
+            (("x1", "y2", "z1"), ("x2", "y2", "z2"), ("x1", "y2", "z2")),
+            (("x2", "y1", "z1"), ("x1", "y1", "z2"), ("x2", "y1", "z2")),
+            (("x1", "y1", "z1"), ("x1", "y2", "z1"), ("x1", "y2", "z2")),
+            (("x2", "y2", "z2"), ("x2", "y2", "z1"), ("x2", "y1", "z1")),
+            (("x1", "y1", "z2"), ("x2", "y2", "z1"), ("x2", "y1", "z2")),
+        ],
+        "s": [
+            (("x1", "y2", "z1"), ("x2", "y2", "z1"), ("x2", "y1", "z1")),
+            (("x1", "y1", "z1"), ("x1", "y1", "z2"), ("x2", "y1", "z2")),
+            (("x2", "y2", "z2"), ("x2", "y2", "z1"), ("x1", "y2", "z1")),
+            (("x1", "y1", "z1"), ("x1", "y1", "z2"), ("x1", "y2", "z1")),
+            (("x2", "y2", "z1"), ("x2", "y1", "z2"), ("x2", "y1", "z1")),
+            (("x1", "y2", "z1"), ("x1", "y1", "z2"), ("x2", "y1", "z2")),
+        ],
+        "e": [
+            (("x1", "y1", "z1"), ("x2", "y1", "z1"), ("x2", "y2", "z1")),
+            (("x1", "y1", "z1"), ("x1", "y2", "z1"), ("x1", "y2", "z2")),
+            (("x2", "y2", "z2"), ("x2", "y2", "z1"), ("x2", "y1", "z1")),
+            (("x1", "y1", "z1"), ("x1", "y1", "z2"), ("x2", "y1", "z1")),
+            (("x1", "y2", "z2"), ("x1", "y2", "z1"), ("x2", "y2", "z1")),
+            (("x1", "y1", "z2"), ("x1", "y2", "z2"), ("x2", "y2", "z1")),
+        ],
+        "w": [
+            (("x1", "y1", "z1"), ("x2", "y1", "z1"), ("x2", "y2", "z1")),
+            (("x1", "y1", "z1"), ("x1", "y2", "z1"), ("x1", "y2", "z2")),
+            (("x2", "y2", "z2"), ("x2", "y2", "z1"), ("x2", "y1", "z1")),
+            (("x1", "y1", "z1"), ("x1", "y1", "z2"), ("x2", "y1", "z1")),
+            (("x1", "y2", "z2"), ("x1", "y2", "z1"), ("x2", "y2", "z1")),
+            (("x1", "y1", "z2"), ("x1", "y2", "z2"), ("x2", "y2", "z1")),
+        ],
+    }
+    if direction not in wedge_faces:
         raise ValueError(f"unknown wedge direction: {direction}")
+
+    def point(tokens):
+        return tuple(corners[t] for t in tokens)
+
+    sides = []
+    for face in wedge_faces[direction]:
+        p1, p2, p3 = (point(t) for t in face)
+        sides.append(make_side(*p1, *p2, *p3, material))
 
     # Apply shear (before rotation)
     if shear is not None:
@@ -646,112 +633,35 @@ def wedge(min_coord: Coord, max_coord: Coord, direction: str = "n",
 
 # ─── Cylinder ────────────────────────────────────────────────────────────────
 
-def cylinder(center: Coord, radius: float, height: float, segments: int = 8,
-             axis: str = "z", material="concrete/concretefloor023a",
-             angle: tuple = None, scale: tuple = None, shear: tuple = None) -> list[Side]:
-    """Create an N-sided cylinder along the given axis, optionally rotated/scaled/sheared.
-
-    axis: 'x', 'y', or 'z' (default 'z' = vertical cylinder).
-    angle: optional (rx, ry, rz) in degrees. When provided, the cylinder
-          is rotated around its CENTER (not world origin) by the given
-          Euler angles. Rotation order is ZYX (Rz @ Ry @ Rx).
-    scale: optional (sx, sy, sz) per-axis scale (for elliptical cylinders).
-    shear: optional (sxy, sxz, syx, syz, szx, szy) shear transform.
-    """
-    # Build the cylinder along the given axis, centered at origin
-    # (we'll translate after rotation if angle is provided)
-    sides = []
-    n = int(segments)
-    cx, cy, cz = center.x, center.y, center.z
-
-    # If no angle, use the fast path (build in-place at the center)
-    if angle is None or angle == (0, 0, 0) or angle == (0.0, 0.0, 0.0):
-        for i in range(n):
-            a1 = (i / n) * 2 * math.pi
-            a2 = ((i + 1) / n) * 2 * math.pi
-
-            if axis == "z":
-                x1 = cx + radius * math.cos(a1)
-                y1 = cy + radius * math.sin(a1)
-                x2 = cx + radius * math.cos(a2)
-                y2 = cy + radius * math.sin(a2)
-                sides.append(make_side(x1, y1, cz, x1, y1, cz + height, x2, y2, cz + height, material))
-            elif axis == "x":
-                y1 = cy + radius * math.cos(a1)
-                z1 = cz + radius * math.sin(a1)
-                y2 = cy + radius * math.cos(a2)
-                z2 = cz + radius * math.sin(a2)
-                sides.append(make_side(cx, y1, z1, cx + height, y1, z1, cx + height, y2, z2, material))
-            elif axis == "y":
-                x1 = cx + radius * math.cos(a1)
-                z1 = cz + radius * math.sin(a1)
-                x2 = cx + radius * math.cos(a2)
-                z2 = cz + radius * math.sin(a2)
-                sides.append(make_side(x1, cy, z1, x1, cy + height, z1, x2, cy + height, z2, material))
-            else:
-                raise ValueError(f"cylinder axis must be 'x', 'y', or 'z', got {axis!r}")
-
-        if axis == "z":
-            sides.append(make_side(cx + radius, cy, cz, cx, cy + radius, cz, cx - radius, cy, cz, material))
-            sides.append(make_side(cx + radius, cy, cz + height, cx - radius, cy, cz + height, cx, cy + radius, cz + height, material))
-        elif axis == "x":
-            sides.append(make_side(cx, cy + radius, cz, cx, cy, cz + radius, cx, cy - radius, cz, material))
-            sides.append(make_side(cx + height, cy + radius, cz, cx + height, cy - radius, cz, cx + height, cy, cz + radius, material))
-        elif axis == "y":
-            sides.append(make_side(cx + radius, cy, cz, cx - radius, cy, cz, cx, cy, cz + radius, material))
-            sides.append(make_side(cx + radius, cy + height, cz, cx, cy + height, cz + radius, cx - radius, cy + height, cz, material))
-
-        # Apply scale (in local frame, before rotation)
-        if scale is not None:
-            # Scale around the cylinder center (cx, cy, cz), NOT the geometric
-            # center of the side vertices — the latter is biased by cap triangle
-            # vertices which are not symmetric around the axis.
-            sides = _apply_scale_to_sides(sides, scale, center=(cx, cy, cz))
-
-        # Apply shear (after scale, before rotation)
-        if shear is not None:
-            sides = _apply_shear_to_sides(sides, shear, center=(cx, cy, cz))
-
-        return sides
-
-    # --- Rotated cylinder path ---
-    # Build the cylinder centered at ORIGIN along the given axis,
-    # then rotate all points and translate to the target center.
-    import numpy as _np
-    from scipy.spatial import ConvexHull
-
-    # Build vertices: N side vertices at z=0 and z=height, plus cap centers
-    # We build along the default axis first, then rotate.
-    all_pts = []
+def _cylinder_part1(
+    n,
+    ax_a,
+    radius,
+    ax_b,
+    all_pts,
+    ax_c,
+    height,
+    scale,
+    shear,
+    axis,
+    pt,
+):
     for i in range(n):
         a = (i / n) * 2 * math.pi
-        if axis == "z":
-            x, y, z = radius * math.cos(a), radius * math.sin(a), 0.0
-        elif axis == "x":
-            x, y, z = 0.0, radius * math.cos(a), radius * math.sin(a)
-        elif axis == "y":
-            x, y, z = radius * math.cos(a), 0.0, radius * math.sin(a)
-        else:
-            raise ValueError(f"cylinder axis must be 'x', 'y', or 'z', got {axis!r}")
-        all_pts.append([x, y, z])
-        # Top vertex
-        if axis == "z":
-            all_pts.append([x, y, height])
-        elif axis == "x":
-            all_pts.append([height, y, z])
-        elif axis == "y":
-            all_pts.append([x, height, z])
+        p_bottom = [0.0, 0.0, 0.0]
+        p_bottom[ax_a] = radius * math.cos(a)
+        p_bottom[ax_b] = radius * math.sin(a)
+        all_pts.append(p_bottom)
+        p_top = list(p_bottom)
+        p_top[ax_c] = height
+        all_pts.append(p_top)
 
     # Add cap center points (to ensure caps are present in the hull)
-    if axis == "z":
-        all_pts.append([0, 0, 0])
-        all_pts.append([0, 0, height])
-    elif axis == "x":
-        all_pts.append([0, 0, 0])
-        all_pts.append([height, 0, 0])
-    elif axis == "y":
-        all_pts.append([0, 0, 0])
-        all_pts.append([0, height, 0])
+    low = [0.0, 0.0, 0.0]
+    high = [0.0, 0.0, 0.0]
+    high[ax_c] = height
+    all_pts.append(low)
+    all_pts.append(high)
 
     # Apply scale to local-frame vertices (before rotation, around origin).
     # Scale is applied per-axis in the local cylinder frame:
@@ -808,12 +718,128 @@ def cylinder(center: Coord, radius: float, height: float, segments: int = 8,
                 local_cz + dz + szx * dx + szy * dy,
             ])
         all_pts = sheared_pts
+    return pt, all_pts
+
+
+def _cylinder_part2(
+    segments,
+    center,
+    angle,
+    axis,
+    radius,
+    height,
+    material,
+    scale,
+    shear,
+    sides,
+):
+    pts = None
+    n = int(segments)
+    cx, cy, cz = center.x, center.y, center.z
+
+    # If no angle, use the fast path (build in-place at the center)
+    if angle is None or angle == (0, 0, 0) or angle == (0.0, 0.0, 0.0):
+        if axis not in _AXIS_MAP:
+            raise ValueError(f"cylinder axis must be 'x', 'y', or 'z', got {axis!r}")
+        ax_a, ax_b, ax_c = _AXIS_MAP[axis]
+        origin = [cx, cy, cz]
+        profile = [
+            (origin[ax_a] + radius * math.cos(i / n * 2 * math.pi),
+             origin[ax_b] + radius * math.sin(i / n * 2 * math.pi))
+            for i in range(n)
+        ]
+        sides = _extrude_convex_sides(
+            profile, height, material, axis,
+            split_walls=False, caps="none", base=origin[ax_c],
+        )
+
+        # Caps: one side each, using the classic symmetric ring points
+        # (angle 0, 90, 180 degrees) so the emitted plane data is unchanged.
+        ring = []
+        for ang in (0.0, math.pi / 2, math.pi):
+            pt = [0.0, 0.0, 0.0]
+            pt[ax_a] = origin[ax_a] + radius * math.cos(ang)
+            pt[ax_b] = origin[ax_b] + radius * math.sin(ang)
+            ring.append(pt)
+        swap = axis == "y"
+        for is_top in (False, True):
+            c_val = origin[ax_c] + (height if is_top else 0.0)
+            pts = []
+            for pt in ring:
+                p = list(pt)
+                p[ax_c] = c_val
+                pts.append(p)
+            order = (0, 1, 2) if (swap == is_top) else (0, 2, 1)
+            a, b, c = pts[order[0]], pts[order[1]], pts[order[2]]
+            sides.append(make_side(a[0], a[1], a[2], b[0], b[1], b[2],
+                                   c[0], c[1], c[2], material))
+
+        # Apply scale (in local frame, before rotation)
+        if scale is not None:
+            # Scale around the cylinder center (cx, cy, cz), NOT the geometric
+            # center of the side vertices — the latter is biased by cap triangle
+            # vertices which are not symmetric around the axis.
+            sides = _apply_scale_to_sides(sides, scale, center=(cx, cy, cz))
+
+        # Apply shear (after scale, before rotation)
+        if shear is not None:
+            sides = _apply_shear_to_sides(sides, shear, center=(cx, cy, cz))
+
+        return (1, sides)
+
+    # --- Rotated cylinder path ---
+    # Build the cylinder centered at ORIGIN along the given axis,
+    # then rotate all points and translate to the target center.
+    import numpy as _np
+    from scipy.spatial import ConvexHull
+
+    # Build vertices: N side vertices at z=0 and z=height, plus cap centers
+    # We build along the default axis first, then rotate.
+    all_pts = []
+    if axis not in _AXIS_MAP:
+        raise ValueError(f"cylinder axis must be 'x', 'y', or 'z', got {axis!r}")
+    ax_a, ax_b, ax_c = _AXIS_MAP[axis]
+    pt = None
+    pt, all_pts = _cylinder_part1(n, ax_a, radius, ax_b, all_pts, ax_c, height, scale, shear, axis, pt)
 
     # Parse angle
     if hasattr(angle, 'x'):
         rx_deg, ry_deg, rz_deg = angle.x, angle.y, angle.z
     else:
         rx_deg, ry_deg, rz_deg = angle[0], angle[1], angle[2]
+    return (0, None, cx, cy, cz, sides, pt, pts, _np, ConvexHull, all_pts, rx_deg, ry_deg, rz_deg)
+
+
+def cylinder(center: Coord, radius: float, height: float, segments: int = 8,
+             axis: str = "z", material="concrete/concretefloor023a",
+             angle: tuple = None, scale: tuple = None, shear: tuple = None) -> list[Side]:
+    """Create an N-sided cylinder along the given axis, optionally rotated/scaled/sheared.
+
+    axis: 'x', 'y', or 'z' (default 'z' = vertical cylinder).
+    angle: optional (rx, ry, rz) in degrees. When provided, the cylinder
+          is rotated around its CENTER (not world origin) by the given
+          Euler angles. Rotation order is ZYX (Rz @ Ry @ Rx).
+    scale: optional (sx, sy, sz) per-axis scale (for elliptical cylinders).
+    shear: optional (sxy, sxz, syx, syz, szx, szy) shear transform.
+    """
+    # Build the cylinder along the given axis, centered at origin
+    # (we'll translate after rotation if angle is provided)
+    sides = []
+    _extract_result = _cylinder_part2(segments, center, angle, axis, radius, height, material, scale, shear, sides)
+    if _extract_result[0] == 1:
+        return _extract_result[1]
+    cx = _extract_result[2]
+    cy = _extract_result[3]
+    cz = _extract_result[4]
+    sides = _extract_result[5]
+    pt = _extract_result[6]
+    pts = _extract_result[7]
+    _np = _extract_result[8]
+    ConvexHull = _extract_result[9]
+    all_pts = _extract_result[10]
+    rx_deg = _extract_result[11]
+    ry_deg = _extract_result[12]
+    rz_deg = _extract_result[13]
 
     rx = math.radians(rx_deg)
     ry = math.radians(ry_deg)
@@ -1909,55 +1935,40 @@ def _brush_to_halfspaces(brush: Brush) -> tuple:
     return halfspaces, centroid
 
 
-def _halfspaces_to_brush(halfspaces: 'np.ndarray', fallback_centroid: 'np.ndarray',
-                          template_brush: Brush) -> 'Brush | None':
-    """Convert half-spaces back to a Brush via HalfspaceIntersection + ConvexHull.
-
-    Returns None if the half-spaces produce an empty or degenerate brush.
-    """
-    import math
-    import numpy as np
-    from scipy.spatial import HalfspaceIntersection, ConvexHull
-    from scipy.optimize import linprog
-
-    # Find interior point (Chebyshev center).
-    n_h = len(halfspaces)
-    A_ub = np.hstack([halfspaces[:, :3], np.ones((n_h, 1))])
-    b_ub = -halfspaces[:, 3]
-    c = np.zeros(4)
-    c[3] = -1.0
-    try:
-        res = linprog(c, A_ub=A_ub, b_ub=b_ub,
-                      bounds=[(None, None)] * 3 + [(0, None)],
-                      method="highs")
-        if res.success:
-            interior = res.x[:3]
-        else:
-            interior = fallback_centroid
-    except Exception:
-        interior = fallback_centroid
-
-    # Check that interior is actually inside all half-spaces.
+def _halfspaces_to_brush_part3(
+    halfspaces,
+    interior,
+    np,
+    HalfspaceIntersection,
+    ConvexHull,
+    math,
+):
+    eq = _EXTRACT_UNBOUND
+    nx = _EXTRACT_UNBOUND
+    ny = _EXTRACT_UNBOUND
+    nz = _EXTRACT_UNBOUND
+    d = _EXTRACT_UNBOUND
+    v = _EXTRACT_UNBOUND
     slacks = halfspaces[:, :3] @ interior + halfspaces[:, 3]
     if np.any(slacks >= 0):
         # Interior is not inside → the brush is empty/degenerate.
-        return None
+        return (1, None)
 
     try:
         hs = HalfspaceIntersection(halfspaces, interior)
     except Exception:
-        return None
+        return (1, None)
 
     verts = hs.intersections
     if len(verts) < 4:
-        return None
+        return (1, None)
     if not np.all(np.isfinite(verts)):
-        return None
+        return (1, None)
 
     try:
         hull = ConvexHull(verts)
     except Exception:
-        return None
+        return (1, None)
 
     # Dedup hull equations (scipy triangulates, so a cube gives 12 not 6).
     eqs = hull.equations[:, :4]  # (F, 4): normal + offset
@@ -2010,6 +2021,50 @@ def _halfspaces_to_brush(halfspaces: 'np.ndarray', fallback_centroid: 'np.ndarra
                 drop = False  # cannot measure - keep the facet
         if not drop:
             kept_eqs.append(eq)
+    return (0, None, unique_eqs, hull_verts, kept_eqs, eq, nx, ny, nz, d, v)
+
+
+def _halfspaces_to_brush(halfspaces: 'np.ndarray', fallback_centroid: 'np.ndarray',
+                          template_brush: Brush) -> 'Brush | None':
+    """Convert half-spaces back to a Brush via HalfspaceIntersection + ConvexHull.
+
+    Returns None if the half-spaces produce an empty or degenerate brush.
+    """
+    import math
+    import numpy as np
+    from scipy.spatial import HalfspaceIntersection, ConvexHull
+    from scipy.optimize import linprog
+
+    # Find interior point (Chebyshev center).
+    n_h = len(halfspaces)
+    A_ub = np.hstack([halfspaces[:, :3], np.ones((n_h, 1))])
+    b_ub = -halfspaces[:, 3]
+    c = np.zeros(4)
+    c[3] = -1.0
+    try:
+        res = linprog(c, A_ub=A_ub, b_ub=b_ub,
+                      bounds=[(None, None)] * 3 + [(0, None)],
+                      method="highs")
+        if res.success:
+            interior = res.x[:3]
+        else:
+            interior = fallback_centroid
+    except Exception:
+        interior = fallback_centroid
+
+    # Check that interior is actually inside all half-spaces.
+    _extract_result2 = _halfspaces_to_brush_part3(halfspaces, interior, np, HalfspaceIntersection, ConvexHull, math)
+    if _extract_result2[0] == 1:
+        return _extract_result2[1]
+    unique_eqs = _extract_result2[2]
+    hull_verts = _extract_result2[3]
+    kept_eqs = _extract_result2[4]
+    eq = _extract_result2[5]
+    nx = _extract_result2[6]
+    ny = _extract_result2[7]
+    nz = _extract_result2[8]
+    d = _extract_result2[9]
+    v = _extract_result2[10]
     unique_eqs = kept_eqs
 
     # Convert unique plane equations to Side objects.
@@ -2350,6 +2405,88 @@ def _is_profile_concave(pts_2d: list) -> bool:
     return len(set(signs)) > 1
 
 
+def _split_concave_profile_part4(next_v, reflex, dy1, dx1, n, i, reflex_idx, pts_2d):
+    j = _EXTRACT_UNBOUND
+    poly_a = _EXTRACT_UNBOUND
+    k = _EXTRACT_UNBOUND
+    poly_b = _EXTRACT_UNBOUND
+    best_edge = _EXTRACT_UNBOUND
+    best_point = _EXTRACT_UNBOUND
+    dx2 = next_v[0] - reflex[0]  # direction from reflex to next_v
+    dy2 = next_v[1] - reflex[1]
+
+    # The split direction is axis-aligned, not diagonal.
+    # For edge1 horizontal + edge2 vertical:
+    #   - The reflex vertex has the interior in the quadrant opposite to both edges
+    #   - Split horizontally (perpendicular to the vertical edge2)
+    #   - Direction: opposite to edge1's direction FROM the reflex vertex
+    # For edge1 vertical + edge2 horizontal:
+    #   - Split vertically (perpendicular to the horizontal edge2)
+    #   - Direction: opposite to edge1's direction FROM the reflex vertex
+    if abs(dy1) < 0.001 and abs(dx2) < 0.001:
+        # edge1 horizontal, edge2 vertical → split horizontally
+        split_dx = -1 if dx1 > 0 else (1 if dx1 < 0 else 0)
+        split_dy = 0
+    elif abs(dx1) < 0.001 and abs(dy2) < 0.001:
+        # edge1 vertical, edge2 horizontal → split vertically
+        split_dx = 0
+        split_dy = -1 if dy1 > 0 else (1 if dy1 < 0 else 0)
+    else:
+        # Non-axis-aligned edges — fall back to vertex-to-vertex split
+        for j in range(n):
+            if j == i or j == (i + 2) % n or j == reflex_idx:
+                continue
+            poly_a = []
+            k = reflex_idx
+            while True:
+                poly_a.append(pts_2d[k])
+                if k == j:
+                    break
+                k = (k + 1) % n
+            poly_b = []
+            k = j
+            while True:
+                poly_b.append(pts_2d[k])
+                if k == reflex_idx:
+                    break
+                k = (k + 1) % n
+            if not _is_profile_concave(poly_a) and not _is_profile_concave(poly_b):
+                return (1, [poly_a, poly_b])
+        return (2, None, j, poly_a, k, poly_b, best_edge, best_point)
+
+    # Extend the split line from the reflex vertex in direction (split_dx, split_dy)
+    # until it hits an edge of the polygon.
+    # Find the intersection with each non-adjacent edge.
+    best_t = float('inf')
+    best_edge = -1
+    best_point = None
+    for j in range(n):
+        if j == i or j == reflex_idx or j == (i + 2) % n:
+            continue
+        ea = pts_2d[j]
+        eb = pts_2d[(j + 1) % n]
+        # Ray: reflex + t * (split_dx, split_dy), t > 0
+        # Edge: ea + s * (eb - ea), 0 <= s <= 1
+        # Solve: reflex + t * d = ea + s * (eb - ea)
+        edx = eb[0] - ea[0]
+        edy = eb[1] - ea[1]
+        # reflex_x + t * split_dx = ea_x + s * edx
+        # reflex_y + t * split_dy = ea_y + s * edy
+        # Matrix: [split_dx, -edx] [t]   [ea_x - reflex_x]
+        #         [split_dy, -edy] [s] = [ea_y - reflex_y]
+        det = split_dx * (-edy) - split_dy * (-edx)
+        if abs(det) < 1e-9:
+            continue
+        t = ((-edy) * (ea[0] - reflex[0]) - (-edx) * (ea[1] - reflex[1])) / det
+        s = (split_dx * (ea[1] - reflex[1]) - split_dy * (ea[0] - reflex[0])) / det
+        if t > 1e-6 and -1e-6 <= s <= 1 + 1e-6:
+            if t < best_t:
+                best_t = t
+                best_edge = j
+                best_point = (reflex[0] + t * split_dx, reflex[1] + t * split_dy)
+    return (0, None, j, poly_a, k, poly_b, best_edge, best_point)
+
+
 def _split_concave_profile(pts_2d: list) -> list:
     """Split a concave 2D polygon into convex sub-polygons.
 
@@ -2387,78 +2524,17 @@ def _split_concave_profile(pts_2d: list) -> list:
             # Direction FROM reflex toward next_v: (next_v - reflex)
             dx1 = prev_v[0] - reflex[0]  # direction from reflex to prev_v
             dy1 = prev_v[1] - reflex[1]
-            dx2 = next_v[0] - reflex[0]  # direction from reflex to next_v
-            dy2 = next_v[1] - reflex[1]
-
-            # The split direction is axis-aligned, not diagonal.
-            # For edge1 horizontal + edge2 vertical:
-            #   - The reflex vertex has the interior in the quadrant opposite to both edges
-            #   - Split horizontally (perpendicular to the vertical edge2)
-            #   - Direction: opposite to edge1's direction FROM the reflex vertex
-            # For edge1 vertical + edge2 horizontal:
-            #   - Split vertically (perpendicular to the horizontal edge2)
-            #   - Direction: opposite to edge1's direction FROM the reflex vertex
-            if abs(dy1) < 0.001 and abs(dx2) < 0.001:
-                # edge1 horizontal, edge2 vertical → split horizontally
-                split_dx = -1 if dx1 > 0 else (1 if dx1 < 0 else 0)
-                split_dy = 0
-            elif abs(dx1) < 0.001 and abs(dy2) < 0.001:
-                # edge1 vertical, edge2 horizontal → split vertically
-                split_dx = 0
-                split_dy = -1 if dy1 > 0 else (1 if dy1 < 0 else 0)
-            else:
-                # Non-axis-aligned edges — fall back to vertex-to-vertex split
-                for j in range(n):
-                    if j == i or j == (i + 2) % n or j == reflex_idx:
-                        continue
-                    poly_a = []
-                    k = reflex_idx
-                    while True:
-                        poly_a.append(pts_2d[k])
-                        if k == j:
-                            break
-                        k = (k + 1) % n
-                    poly_b = []
-                    k = j
-                    while True:
-                        poly_b.append(pts_2d[k])
-                        if k == reflex_idx:
-                            break
-                        k = (k + 1) % n
-                    if not _is_profile_concave(poly_a) and not _is_profile_concave(poly_b):
-                        return [poly_a, poly_b]
+            _extract_result3 = _split_concave_profile_part4(next_v, reflex, dy1, dx1, n, i, reflex_idx, pts_2d)
+            if _extract_result3[0] == 1:
+                return _extract_result3[1]
+            j = _extract_result3[2]
+            poly_a = _extract_result3[3]
+            k = _extract_result3[4]
+            poly_b = _extract_result3[5]
+            best_edge = _extract_result3[6]
+            best_point = _extract_result3[7]
+            if _extract_result3[0] == 2:
                 break
-
-            # Extend the split line from the reflex vertex in direction (split_dx, split_dy)
-            # until it hits an edge of the polygon.
-            # Find the intersection with each non-adjacent edge.
-            best_t = float('inf')
-            best_edge = -1
-            best_point = None
-            for j in range(n):
-                if j == i or j == reflex_idx or j == (i + 2) % n:
-                    continue
-                ea = pts_2d[j]
-                eb = pts_2d[(j + 1) % n]
-                # Ray: reflex + t * (split_dx, split_dy), t > 0
-                # Edge: ea + s * (eb - ea), 0 <= s <= 1
-                # Solve: reflex + t * d = ea + s * (eb - ea)
-                edx = eb[0] - ea[0]
-                edy = eb[1] - ea[1]
-                # reflex_x + t * split_dx = ea_x + s * edx
-                # reflex_y + t * split_dy = ea_y + s * edy
-                # Matrix: [split_dx, -edx] [t]   [ea_x - reflex_x]
-                #         [split_dy, -edy] [s] = [ea_y - reflex_y]
-                det = split_dx * (-edy) - split_dy * (-edx)
-                if abs(det) < 1e-9:
-                    continue
-                t = ((-edy) * (ea[0] - reflex[0]) - (-edx) * (ea[1] - reflex[1])) / det
-                s = (split_dx * (ea[1] - reflex[1]) - split_dy * (ea[0] - reflex[0])) / det
-                if t > 1e-6 and -1e-6 <= s <= 1 + 1e-6:
-                    if t < best_t:
-                        best_t = t
-                        best_edge = j
-                        best_point = (reflex[0] + t * split_dx, reflex[1] + t * split_dy)
 
             if best_point is None:
                 # Can't find intersection — fall back to vertex-to-vertex
@@ -2514,6 +2590,62 @@ def _split_concave_profile(pts_2d: list) -> list:
     return [pts_2d]
 
 
+# 2D plane -> (in-plane axis a, in-plane axis b, extrusion axis c)
+_AXIS_MAP = {"z": (0, 1, 2), "x": (1, 2, 0), "y": (0, 2, 1)}
+
+
+def _extrude_convex_sides(pts_2d, height: float, material: str, axis: str,
+                          *, split_walls: bool = True,
+                          caps: str = "triangulated",
+                          base: float = 0.0) -> list[Side]:
+    """Shared extrusion core for convex profiles along an axis.
+
+    The two callers need different face structures, so this core keeps both:
+    ``prism()`` wants triangulated caps and two triangles per wall (face refs
+    resolve before plane collapsing); ``cylinder()`` wants one side per wall
+    and handles its own caps.  Both go through the same coordinate mapping and
+    wall builder instead of repeating the axis logic.
+    """
+    ax_a, ax_b, ax_c = _AXIS_MAP[axis]
+    n = len(pts_2d)
+
+    def to_3d(a, b, c):
+        coords = [0.0, 0.0, 0.0]
+        coords[ax_a] = a
+        coords[ax_b] = b
+        coords[ax_c] = c
+        return coords
+
+    bottom_3d = [to_3d(a, b, base) for a, b in pts_2d]
+    top_3d = [to_3d(a, b, base + height) for a, b in pts_2d]
+    sides = []
+
+    if caps == "triangulated":
+        tris = _triangulate_polygon_2d(pts_2d)
+        for tri in tris:
+            p0, p1, p2 = bottom_3d[tri[0]], bottom_3d[tri[1]], bottom_3d[tri[2]]
+            sides.append(make_side(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2],
+                                   p2[0], p2[1], p2[2], material))
+        for tri in tris:
+            p0, p1, p2 = top_3d[tri[0]], top_3d[tri[2]], top_3d[tri[1]]
+            sides.append(make_side(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2],
+                                   p2[0], p2[1], p2[2], material))
+
+    for i in range(n):
+        j = (i + 1) % n
+        b0, b1 = bottom_3d[i], bottom_3d[j]
+        t0, t1 = top_3d[i], top_3d[j]
+        if split_walls:
+            sides.append(make_side(b0[0], b0[1], b0[2], b1[0], b1[1], b1[2],
+                                   t1[0], t1[1], t1[2], material))
+            sides.append(make_side(b0[0], b0[1], b0[2], t1[0], t1[1], t1[2],
+                                   t0[0], t0[1], t0[2], material))
+        else:
+            sides.append(make_side(b0[0], b0[1], b0[2], t0[0], t0[1], t0[2],
+                                   t1[0], t1[1], t1[2], material))
+    return sides
+
+
 def prism(profile: list, height: float = 64.0, axis: str = "z",
           material="concrete/concretewall001a",
           angle: tuple = None, shear: tuple = None,
@@ -2535,14 +2667,9 @@ def prism(profile: list, height: float = 64.0, axis: str = "z",
     if len(profile) < 3:
         raise ValueError(f"prism needs >= 3 profile points, got {len(profile)}")
 
-    if axis == "z":
-        ax_a, ax_b, ax_c = 0, 1, 2
-    elif axis == "x":
-        ax_a, ax_b, ax_c = 1, 2, 0
-    elif axis == "y":
-        ax_a, ax_b, ax_c = 0, 2, 1
-    else:
+    if axis not in _AXIS_MAP:
         raise ValueError(f"unknown axis: {axis}")
+    ax_a, ax_b, _ = _AXIS_MAP[axis]
 
     pts_2d = []
     for p in profile:
@@ -2587,44 +2714,7 @@ def prism(profile: list, height: float = 64.0, axis: str = "z",
     if area < 0:
         pts_2d.reverse()
 
-    def to_3d(a, b, c):
-        coords = [0.0, 0.0, 0.0]
-        coords[ax_a] = a
-        coords[ax_b] = b
-        coords[ax_c] = c
-        return coords
-
-    bottom_3d = [to_3d(a, b, 0.0) for a, b in pts_2d]
-    top_3d = [to_3d(a, b, height) for a, b in pts_2d]
-
-    sides = []
-    n = len(pts_2d)
-
-    # Bottom cap — use ear clipping for concave polygons
-    # (fan triangulation from vertex 0 only works for convex polygons)
-    bottom_tris = _triangulate_polygon_2d(pts_2d)
-    for tri in bottom_tris:
-        p0 = bottom_3d[tri[0]]
-        p1 = bottom_3d[tri[1]]
-        p2 = bottom_3d[tri[2]]
-        sides.append(make_side(p0[0],p0[1],p0[2], p1[0],p1[1],p1[2], p2[0],p2[1],p2[2], material))
-
-    # Top cap — reverse winding for inward normal
-    for tri in bottom_tris:
-        p0 = top_3d[tri[0]]
-        p1 = top_3d[tri[2]]
-        p2 = top_3d[tri[1]]
-        sides.append(make_side(p0[0],p0[1],p0[2], p1[0],p1[1],p1[2], p2[0],p2[1],p2[2], material))
-
-    # Side walls
-    for i in range(n):
-        j = (i + 1) % n
-        b0 = bottom_3d[i]
-        b1 = bottom_3d[j]
-        t1 = top_3d[j]
-        t0 = top_3d[i]
-        sides.append(make_side(b0[0],b0[1],b0[2], b1[0],b1[1],b1[2], t1[0],t1[1],t1[2], material))
-        sides.append(make_side(b0[0],b0[1],b0[2], t1[0],t1[1],t1[2], t0[0],t0[1],t0[2], material))
+    sides = _extrude_convex_sides(pts_2d, height, material, axis)
 
     # Apply shear (before rotation)
     if shear is not None:
@@ -2637,28 +2727,15 @@ def prism(profile: list, height: float = 64.0, axis: str = "z",
                                        origin)
 
 
-def _slice_brush(brush: Brush, nx: float, ny: float, nz: float, d: float,
-                 keep: str = "negative") -> Brush:
-    """Slice a brush along a plane and keep one side.
-
-    Shared implementation for clip_brush and bevel_brush (Phase A refactor).
-    Takes a brush and a clip plane (nx, ny, nz, d where n·x + d ≤ 0 = interior),
-    returns a new brush with the plane applied.
-
-    Args:
-        brush: the brush to slice.
-        nx, ny, nz: clip plane normal (points away from kept side when keep="negative").
-        d: clip plane offset (n·x + d = 0 is the plane).
-        keep: 'negative' (keep n·x+d ≤ 0 side) or 'positive' (keep n·x+d ≥ 0 side).
-
-    Returns a new Brush, or the original brush if the slice is degenerate.
-    """
+def _slice_brush_part5(brush, keep, nx, ny, nz, d):
+    c = _EXTRACT_UNBOUND
+    ln = _EXTRACT_UNBOUND
     import numpy as np
     from scipy.spatial import HalfspaceIntersection, ConvexHull
 
     halfspaces, centroid = _brush_to_halfspaces(brush)
     if halfspaces is None:
-        return brush
+        return (1, brush)
 
     if keep == "negative":
         clip_hs = np.array([[nx, ny, nz, d]])
@@ -2687,12 +2764,12 @@ def _slice_brush(brush: Brush, nx: float, ny: float, nz: float, d: float,
             if res.success:
                 centroid_arr = res.x
             else:
-                return brush
+                return (1, brush)
 
     try:
         hs_int = HalfspaceIntersection(all_halfspaces, centroid_arr)
     except Exception:
-        return brush
+        return (1, brush)
 
     # HalfspaceIntersection emits a row for every plane triple, including
     # degenerate ones (parallel pairs) that solve to NaN — filter them out
@@ -2725,8 +2802,64 @@ def _slice_brush(brush: Brush, nx: float, ny: float, nz: float, d: float,
             continue
         seen.add(key)
         eqs.append(row)
+    return (0, None, np, ConvexHull, c, verts, material, eqs, nx, ny, nz, d, ln)
 
-    # Width = 2*area/diameter of the facet polygon on that plane.
+
+def _slice_brush_part6(eq, np, verts):
+    distances = _EXTRACT_UNBOUND
+    sorted_idx = _EXTRACT_UNBOUND
+    plane_pts = _EXTRACT_UNBOUND
+    p1 = _EXTRACT_UNBOUND
+    nx, ny, nz, d = eq
+    # Find 3 vertices lying on (or very close to) this plane whose triple
+    # is non-degenerate AT THE VMF'S WRITTEN PRECISION: the VMF rounds
+    # plane coordinates to 6 significant digits, so two hull vertices that
+    # differ below that (a ~1e-4 HU doublet near a noisy decompiled corner
+    # is enough) collapse into identical plane points and the re-parsed
+    # plane normal becomes NaN.  Accept a vertex only if it keeps the
+    # triangle's area above the plane-quantum floor after that rounding.
+    distances = np.abs(verts[:, 0] * nx + verts[:, 1] * ny +
+                       verts[:, 2] * nz + d)
+    sorted_idx = np.argsort(distances)
+    cand = []
+    for idx in sorted_idx:
+        v = verts[idx]
+        if not np.isfinite(v).all() or distances[idx] > 1e-4:
+            break
+        cand.append(v)
+    # Greedy max-area plane triple. When the clip plane grazes a box
+    # corner, the hull yields two vertices ~1e-4 HU apart at that
+    # corner; taking the two closest vertices as p0/p1 made every later
+    # candidate's cross product fall below the area floor, silently
+    # dropping a LIVE face (the slicer then wrote an unbounded solid and
+    # the recognition guard rejected an otherwise faithful claim).
+    # Pick a well-separated base pair, then the third point maximizing
+    # the triangle area.
+    plane_pts = []
+    if len(cand) >= 3:
+        p0 = cand[0]
+        p1 = max(cand[1:], key=lambda q: float(np.linalg.norm(q - p0)))
+        best_a = -1.0
+        best_v = None
+        for q in cand:
+            if q is p0 or q is p1:
+                continue
+            area = float(np.linalg.norm(np.cross(p1 - p0, q - p0)))
+            if area > best_a:
+                best_a, best_v = area, q
+        # 2*triangle area; require >= the plane quantum squared
+        if best_v is not None and best_a >= 0.125:
+            plane_pts = [p0, p1, best_v]
+    if len(plane_pts) < 3:
+        # The plane has no real face on the hull (fewer than 3 finite
+        # near-plane vertices, e.g. a redundant post-slice decoration):
+        # skip it rather than inventing a face from synthetic points.
+        return (3, None, distances, sorted_idx, plane_pts, p1)
+    return (0, None, distances, sorted_idx, plane_pts, p1)
+
+
+def _slice_brush_part7(eqs, np, verts, ConvexHull):
+    eq = _EXTRACT_UNBOUND
     kept_eqs = []
     for eq in eqs:
         nx, ny, nz, d = eq
@@ -2760,51 +2893,50 @@ def _slice_brush(brush: Brush, nx: float, ny: float, nz: float, d: float,
             kept_eqs.append(eq)
 
     sides = []
+    return kept_eqs, eq, sides
+
+
+def _slice_brush(brush: Brush, nx: float, ny: float, nz: float, d: float,
+                 keep: str = "negative") -> Brush:
+    """Slice a brush along a plane and keep one side.
+
+    Shared implementation for clip_brush and bevel_brush (Phase A refactor).
+    Takes a brush and a clip plane (nx, ny, nz, d where n·x + d ≤ 0 = interior),
+    returns a new brush with the plane applied.
+
+    Args:
+        brush: the brush to slice.
+        nx, ny, nz: clip plane normal (points away from kept side when keep="negative").
+        d: clip plane offset (n·x + d = 0 is the plane).
+        keep: 'negative' (keep n·x+d ≤ 0 side) or 'positive' (keep n·x+d ≥ 0 side).
+
+    Returns a new Brush, or the original brush if the slice is degenerate.
+    """
+    _extract_result4 = _slice_brush_part5(brush, keep, nx, ny, nz, d)
+    if _extract_result4[0] == 1:
+        return _extract_result4[1]
+    np = _extract_result4[2]
+    ConvexHull = _extract_result4[3]
+    verts = _extract_result4[5]
+    material = _extract_result4[6]
+    eqs = _extract_result4[7]
+    nx = _extract_result4[8]
+    ny = _extract_result4[9]
+    nz = _extract_result4[10]
+    d = _extract_result4[11]
+
+    # Width = 2*area/diameter of the facet polygon on that plane.
+    _extract_result6 = _slice_brush_part7(eqs, np, verts, ConvexHull)
+    kept_eqs = _extract_result6[0]
+    eq = _extract_result6[1]
+    sides = _extract_result6[2]
     for eq in kept_eqs:
-        nx, ny, nz, d = eq
-        # Find 3 vertices lying on (or very close to) this plane whose triple
-        # is non-degenerate AT THE VMF'S WRITTEN PRECISION: the VMF rounds
-        # plane coordinates to 6 significant digits, so two hull vertices that
-        # differ below that (a ~1e-4 HU doublet near a noisy decompiled corner
-        # is enough) collapse into identical plane points and the re-parsed
-        # plane normal becomes NaN.  Accept a vertex only if it keeps the
-        # triangle's area above the plane-quantum floor after that rounding.
-        distances = np.abs(verts[:, 0] * nx + verts[:, 1] * ny +
-                           verts[:, 2] * nz + d)
-        sorted_idx = np.argsort(distances)
-        cand = []
-        for idx in sorted_idx:
-            v = verts[idx]
-            if not np.isfinite(v).all() or distances[idx] > 1e-4:
-                break
-            cand.append(v)
-        # Greedy max-area plane triple. When the clip plane grazes a box
-        # corner, the hull yields two vertices ~1e-4 HU apart at that
-        # corner; taking the two closest vertices as p0/p1 made every later
-        # candidate's cross product fall below the area floor, silently
-        # dropping a LIVE face (the slicer then wrote an unbounded solid and
-        # the recognition guard rejected an otherwise faithful claim).
-        # Pick a well-separated base pair, then the third point maximizing
-        # the triangle area.
-        plane_pts = []
-        if len(cand) >= 3:
-            p0 = cand[0]
-            p1 = max(cand[1:], key=lambda q: float(np.linalg.norm(q - p0)))
-            best_a = -1.0
-            best_v = None
-            for q in cand:
-                if q is p0 or q is p1:
-                    continue
-                area = float(np.linalg.norm(np.cross(p1 - p0, q - p0)))
-                if area > best_a:
-                    best_a, best_v = area, q
-            # 2*triangle area; require >= the plane quantum squared
-            if best_v is not None and best_a >= 0.125:
-                plane_pts = [p0, p1, best_v]
-        if len(plane_pts) < 3:
-            # The plane has no real face on the hull (fewer than 3 finite
-            # near-plane vertices, e.g. a redundant post-slice decoration):
-            # skip it rather than inventing a face from synthetic points.
+        _extract_result5 = _slice_brush_part6(eq, np, verts)
+        distances = _extract_result5[2]
+        sorted_idx = _extract_result5[3]
+        plane_pts = _extract_result5[4]
+        p1 = _extract_result5[5]
+        if _extract_result5[0] == 3:
             continue
         # Re-check at the written precision (6 significant digits): if the
         # rounded triple is degenerate, swap in a farther vertex if one keeps
@@ -2850,13 +2982,89 @@ def _slice_brush(brush: Brush, nx: float, ny: float, nz: float, d: float,
 # functions remain as thin wrappers for backward compatibility, and will
 # become aliases for chamfer() in Phase B.
 
-def _bevel_impl(min_coord, max_coord, edge: str, amount: float = 16.0,
-                material="concrete/concretewall001a") -> list[Side]:
-    """Create a box with one edge chamfered at 45 degrees.
+# Shared edge-selector parsing and brush AABB lookup for the chamfer family.
+_FACE_MAP = {
+    'top': ('z', 1), 'bottom': ('z', -1),
+    'north': ('y', 1), 'south': ('y', -1),
+    'east': ('x', 1), 'west': ('x', -1),
+    '+z': ('z', 1), '-z': ('z', -1),
+    '+y': ('y', 1), '-y': ('y', -1),
+    '+x': ('x', 1), '-x': ('x', -1),
+}
+_AXIS_INDEX = {'x': 0, 'y': 1, 'z': 2}
 
-    This is the implementation body of the bevel() helper. Renamed to _bevel_impl
-    in Phase A so that bevel() can become a chamfer() alias in Phase B.
+
+def _parse_edge_selector(edge: str):
+    """Return ((axis1, sign1), (axis2, sign2), remaining_axis)."""
+    parts = edge.lower().replace(' ', '').split('+')
+    if len(parts) != 2 or parts[0] not in _FACE_MAP or parts[1] not in _FACE_MAP:
+        raise ValueError(f"invalid edge selector: {edge!r}")
+    f1 = _FACE_MAP[parts[0]]
+    f2 = _FACE_MAP[parts[1]]
+    if f1[0] == f2[0]:
+        raise ValueError("edge must be on two different axes")
+    edge_axis = ({'x', 'y', 'z'} - {f1[0], f2[0]}).pop()
+    return f1, f2, edge_axis
+
+
+def _brush_aabb(brush: Brush):
+    """AABB of a brush's plane points, or None when there are none."""
+    xs, ys, zs = [], [], []
+    for side in brush.sides:
+        if not side.plane:
+            continue
+        for pt in (side.plane.p1, side.plane.p2, side.plane.p3):
+            xs.append(pt.x)
+            ys.append(pt.y)
+            zs.append(pt.z)
+    if not xs:
+        return None
+    return (min(xs), min(ys), min(zs)), (max(xs), max(ys), max(zs))
+
+
+def _chamfer_edge_brush(brush: Brush, edge: str, amount: float,
+                        angle_deg: float, material=None) -> Brush:
+    """Cut one edge of an existing brush with a plane.
+
+    One implementation for the 45-degree bevel and the arbitrary-angle
+    chamfer; the old `_bevel_brush_impl` / `_bevel_brush_impl_angle` names
+    are thin wrappers around this.
     """
+    f1, f2, edge_axis = _parse_edge_selector(edge)
+
+    aabb = _brush_aabb(brush)
+    if aabb is None:
+        return brush
+    (bx_min, by_min, bz_min), (bx_max, by_max, bz_max) = aabb
+
+    import math
+    rad = math.radians(angle_deg)
+    normal = [0.0, 0.0, 0.0]
+    normal[_AXIS_INDEX[f1[0]]] = f1[1] * math.cos(rad)
+    normal[_AXIS_INDEX[f2[0]]] = f2[1] * math.sin(rad)
+
+    bounds = {'x': (bx_min, bx_max), 'y': (by_min, by_max), 'z': (bz_min, bz_max)}
+    point = [0.0, 0.0, 0.0]
+    point[_AXIS_INDEX[edge_axis]] = (bounds[edge_axis][0] + bounds[edge_axis][1]) / 2
+    f1_val = bounds[f1[0]][1] if f1[1] > 0 else bounds[f1[0]][0]
+    f2_val = bounds[f2[0]][1] if f2[1] > 0 else bounds[f2[0]][0]
+    point[_AXIS_INDEX[f1[0]]] = f1_val - f1[1] * amount
+    point[_AXIS_INDEX[f2[0]]] = f2_val - f2[1] * amount * math.tan(rad)
+
+    n_mag = math.sqrt(sum(c * c for c in normal))
+    if n_mag < 1e-9:
+        return brush
+    nx, ny, nz = normal[0] / n_mag, normal[1] / n_mag, normal[2] / n_mag
+    d = -(nx * point[0] + ny * point[1] + nz * point[2])
+
+    result = _slice_brush(brush, nx, ny, nz, d, "negative")
+    if material is not None and result is not brush:
+        for side in result.sides:
+            side.material = material
+    return result
+
+
+def _bevel_impl_part8(min_coord, max_coord, edge, amount):
     x1, y1, z1 = min_coord.x, min_coord.y, min_coord.z
     x2, y2, z2 = max_coord.x, max_coord.y, max_coord.z
 
@@ -2905,6 +3113,17 @@ def _bevel_impl(min_coord, max_coord, edge: str, amount: float = 16.0,
     }
 
     sides = []
+    return x1, y1, z1, x2, y2, z2, f1, f2, edge_axis, s1, s2, f1_val, f1_shifted_val, f2_val, f2_shifted_val, axis_bounds, sides
+
+
+def _bevel_impl(min_coord, max_coord, edge: str, amount: float = 16.0,
+                material="concrete/concretewall001a") -> list[Side]:
+    """Create a box with one edge chamfered at 45 degrees.
+
+    This is the implementation body of the bevel() helper. Renamed to _bevel_impl
+    in Phase A so that bevel() can become a chamfer() alias in Phase B.
+    """
+    x1, y1, z1, x2, y2, z2, f1, f2, edge_axis, s1, s2, f1_val, f1_shifted_val, f2_val, f2_shifted_val, axis_bounds, sides = _bevel_impl_part8(min_coord, max_coord, edge, amount)
 
     def add_quad(p1, p2, p3, p4, mat=material):
         """Add a quad face as 2 triangles (inward normals)."""
@@ -3045,68 +3264,8 @@ def clip_brush(brush: Brush, point, normal,
 
 def _bevel_brush_impl(brush: Brush, edge: str, amount: float = 16.0,
                       material=None) -> Brush:
-    """Apply a 45° chamfer to one edge of an existing brush.
-
-    Implementation body of bevel_brush(). Renamed in Phase A so bevel_brush()
-    can become a chamfer() alias in Phase B.
-    """
-    # Parse the edge specifier
-    FACE_MAP = {
-        'top': ('z', 1), 'bottom': ('z', -1),
-        'north': ('y', 1), 'south': ('y', -1),
-        'east': ('x', 1), 'west': ('x', -1),
-        '+z': ('z', 1), '-z': ('z', -1),
-        '+y': ('y', 1), '-y': ('y', -1),
-        '+x': ('x', 1), '-x': ('x', -1),
-    }
-    parts = edge.lower().replace(' ', '').split('+')
-    if len(parts) != 2 or parts[0] not in FACE_MAP or parts[1] not in FACE_MAP:
-        raise ValueError(f"invalid edge selector: {edge!r}")
-    f1 = FACE_MAP[parts[0]]
-    f2 = FACE_MAP[parts[1]]
-    if f1[0] == f2[0]:
-        raise ValueError("edge must be on two different axes")
-
-    # Compute the brush's AABB from its sides
-    xs, ys, zs = [], [], []
-    for side in brush.sides:
-        if not side.plane:
-            continue
-        for p in (side.plane.p1, side.plane.p2, side.plane.p3):
-            xs.append(p.x); ys.append(p.y); zs.append(p.z)
-    if not xs:
-        return brush
-    bx_min, by_min, bz_min = min(xs), min(ys), min(zs)
-    bx_max, by_max, bz_max = max(xs), max(ys), max(zs)
-
-    # Compute the bevel plane normal
-    axis_idx = {'x': 0, 'y': 1, 'z': 2}
-    normal = [0.0, 0.0, 0.0]
-    normal[axis_idx[f1[0]]] = f1[1]
-    normal[axis_idx[f2[0]]] = f2[1]
-
-    # The bevel plane passes through the shifted corner
-    edge_axis = {'x', 'y', 'z'} - {f1[0], f2[0]}
-    edge_axis = edge_axis.pop()
-    bounds = {'x': (bx_min, bx_max), 'y': (by_min, by_max), 'z': (bz_min, bz_max)}
-    point = [0.0, 0.0, 0.0]
-    point[axis_idx[edge_axis]] = (bounds[edge_axis][0] + bounds[edge_axis][1]) / 2
-    f1_val = bounds[f1[0]][1] if f1[1] > 0 else bounds[f1[0]][0]
-    f2_val = bounds[f2[0]][1] if f2[1] > 0 else bounds[f2[0]][0]
-    point[axis_idx[f1[0]]] = f1_val - f1[1] * amount
-    point[axis_idx[f2[0]]] = f2_val - f2[1] * amount
-
-    nx, ny, nz = normal
-    d = -(nx * point[0] + ny * point[1] + nz * point[2])
-
-    result = _slice_brush(brush, nx, ny, nz, d, "negative")
-
-    # Apply material override if specified
-    if material is not None and result is not brush:
-        for side in result.sides:
-            side.material = material
-
-    return result
+    """45-degree chamfer of an existing brush (backward-compat wrapper)."""
+    return _chamfer_edge_brush(brush, edge, amount, 45.0, material)
 
 
 def bevel_brush(brush: Brush, edge: str, amount: float = 16.0,
@@ -3204,7 +3363,7 @@ def chamfer(*args, keep="negative", material=None, angle=None):
             if abs(ang - 45.0) < 0.01:
                 return _bevel_brush_impl(brush, edge, amount, mat)
             else:
-                return _bevel_brush_impl_angle(brush, edge, amount, ang, mat)
+                return _chamfer_edge_brush(brush, edge, amount, ang, mat)
 
     elif isinstance(rest[0], Coord):
         # Point+normal form: ((point), (normal))
@@ -3229,80 +3388,8 @@ def chamfer(*args, keep="negative", material=None, angle=None):
 
 def _bevel_brush_impl_angle(brush: Brush, edge: str, amount: float = 16.0,
                             angle_deg: float = 45.0, material=None) -> Brush:
-    """Apply a chamfer at a non-45° angle to one edge of an existing brush.
-
-    Extends _bevel_brush_impl to support arbitrary chamfer angles.
-    For 45°, this is equivalent to _bevel_brush_impl.
-    """
-    import math
-
-    # Parse the edge specifier
-    FACE_MAP = {
-        'top': ('z', 1), 'bottom': ('z', -1),
-        'north': ('y', 1), 'south': ('y', -1),
-        'east': ('x', 1), 'west': ('x', -1),
-        '+z': ('z', 1), '-z': ('z', -1),
-        '+y': ('y', 1), '-y': ('y', -1),
-        '+x': ('x', 1), '-x': ('x', -1),
-    }
-    parts = edge.lower().replace(' ', '').split('+')
-    if len(parts) != 2 or parts[0] not in FACE_MAP or parts[1] not in FACE_MAP:
-        raise ValueError(f"invalid edge selector: {edge!r}")
-    f1 = FACE_MAP[parts[0]]
-    f2 = FACE_MAP[parts[1]]
-    if f1[0] == f2[0]:
-        raise ValueError("edge must be on two different axes")
-
-    # Compute the brush's AABB
-    xs, ys, zs = [], [], []
-    for side in brush.sides:
-        if not side.plane:
-            continue
-        for p in (side.plane.p1, side.plane.p2, side.plane.p3):
-            xs.append(p.x); ys.append(p.y); zs.append(p.z)
-    if not xs:
-        return brush
-    bx_min, by_min, bz_min = min(xs), min(ys), min(zs)
-    bx_max, by_max, bz_max = max(xs), max(ys), max(zs)
-
-    # Compute the chamfer plane normal at the given angle.
-    # The angle is measured from face 1's normal toward face 2's normal.
-    # At 45°, the normal has equal components on both axes.
-    # At angle θ, face 1 inset = amount, face 2 inset = amount * tan(θ).
-    axis_idx = {'x': 0, 'y': 1, 'z': 2}
-    rad = math.radians(angle_deg)
-    cos_a = math.cos(rad)
-    sin_a = math.sin(rad)
-
-    normal = [0.0, 0.0, 0.0]
-    normal[axis_idx[f1[0]]] = f1[1] * cos_a
-    normal[axis_idx[f2[0]]] = f2[1] * sin_a
-
-    # The chamfer plane passes through the shifted corner
-    edge_axis = {'x', 'y', 'z'} - {f1[0], f2[0]}
-    edge_axis = edge_axis.pop()
-    bounds = {'x': (bx_min, bx_max), 'y': (by_min, by_max), 'z': (bz_min, bz_max)}
-    point = [0.0, 0.0, 0.0]
-    point[axis_idx[edge_axis]] = (bounds[edge_axis][0] + bounds[edge_axis][1]) / 2
-    f1_val = bounds[f1[0]][1] if f1[1] > 0 else bounds[f1[0]][0]
-    f2_val = bounds[f2[0]][1] if f2[1] > 0 else bounds[f2[0]][0]
-    point[axis_idx[f1[0]]] = f1_val - f1[1] * amount
-    point[axis_idx[f2[0]]] = f2_val - f2[1] * amount * math.tan(rad)
-
-    # Normalize the normal
-    n_mag = math.sqrt(sum(c*c for c in normal))
-    if n_mag < 1e-9:
-        return brush
-    nx, ny, nz = normal[0]/n_mag, normal[1]/n_mag, normal[2]/n_mag
-    d = -(nx * point[0] + ny * point[1] + nz * point[2])
-
-    result = _slice_brush(brush, nx, ny, nz, d, "negative")
-
-    if material is not None and result is not brush:
-        for side in result.sides:
-            side.material = material
-
-    return result
+    """Chamfer an existing brush at an arbitrary angle (compat wrapper)."""
+    return _chamfer_edge_brush(brush, edge, amount, angle_deg, material)
 
 
 # ─── Helper registry ─────────────────────────────────────────────────────────

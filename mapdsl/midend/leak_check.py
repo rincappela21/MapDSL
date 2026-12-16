@@ -90,6 +90,94 @@ def _entity_label(ent) -> str:
     return getattr(ent, "name", None) or getattr(ent, "classname", "entity")
 
 
+def _check_leaks_part1(
+    nx,
+    ny,
+    nz,
+    push,
+    q,
+    flat,
+    solid,
+    visited,
+    parent,
+    seed_map,
+    outside,
+    cell,
+    lo,
+    origin,
+    hi,
+):
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in (0, nz - 1):
+                push(ix, iy, iz)
+        for iz in range(nz):
+            for iy in (0, ny - 1):
+                push(ix, iy, iz)
+    for iy in range(ny):
+        for iz in range(nz):
+            for ix in (0, nx - 1):
+                push(ix, iy, iz)
+
+    while q:
+        ix, iy, iz = q.popleft()
+        base = flat(ix, iy, iz)
+        for dx, dy, dz in ((1, 0, 0), (-1, 0, 0), (0, 1, 0),
+                          (0, -1, 0), (0, 0, 1), (0, 0, -1)):
+            jx, jy, jz = ix + dx, iy + dy, iz + dz
+            if not (0 <= jx < nx and 0 <= jy < ny and 0 <= jz < nz):
+                continue
+            if solid[jx, jy, jz] or visited[jx, jy, jz]:
+                continue
+            visited[jx, jy, jz] = True
+            parent[flat(jx, jy, jz)] = base
+            q.append((jx, jy, jz))
+
+    reached = None
+    entity = None
+    for idx, label in seed_map.items():
+        if visited[idx]:
+            reached = idx
+            entity = label
+            break
+
+    if reached is None and outside:
+        return (1, LeakResult(leaked=True, path=[], entity=outside[0],
+                          cell_size=cell, cells=int(nx * ny * nz),
+                          reason="entity lies outside the world bounds"))
+
+    if reached is None and not seed_map:
+        # No entities: a leak is the void reaching the world's own interior.
+        # Cell centres strictly inside the AABB (the ceil/floor bounds include
+        # a boundary layer that is legitimately outside the world).
+        i0 = max(0, int(np.ceil((lo[0] - origin[0]) / cell - 0.5)))
+        i1 = min(nx - 1, int(np.floor((hi[0] - origin[0]) / cell - 0.5)))
+        j0 = max(0, int(np.ceil((lo[1] - origin[1]) / cell - 0.5)))
+        j1 = min(ny - 1, int(np.floor((hi[1] - origin[1]) / cell - 0.5)))
+        k0 = max(0, int(np.ceil((lo[2] - origin[2]) / cell - 0.5)))
+        k1 = min(nz - 1, int(np.floor((hi[2] - origin[2]) / cell - 0.5)))
+        inner = visited[i0:i1 + 1, j0:j1 + 1, k0:k1 + 1]
+        if inner.any():
+            local = np.argwhere(inner)[0]
+            reached = (i0 + int(local[0]), j0 + int(local[1]), k0 + int(local[2]))
+
+    if reached is None:
+        return (1, LeakResult(leaked=False, cell_size=cell,
+                          cells=int(nx * ny * nz), reason="sealed"))
+
+    # Walk the parent chain back to the outer boundary.
+    chain = []
+    cur = flat(*reached)
+    while cur != -1:
+        iz = cur % nz
+        iy = (cur // nz) % ny
+        ix = cur // (ny * nz)
+        chain.append((ix, iy, iz))
+        cur = int(parent[cur])
+    chain.reverse()
+    return (0, None, entity, chain)
+
+
 def check_leaks(brushes, entities=(), *, cell_size: float | None = None,
                 max_cells: int = 4_000_000) -> LeakResult:
     """Flood-fill the void around the world and report whether it gets inside.
@@ -178,74 +266,11 @@ def check_leaks(brushes, entities=(), *, cell_size: float | None = None,
         visited[ix, iy, iz] = True
         q.append((ix, iy, iz))
 
-    for ix in range(nx):
-        for iy in range(ny):
-            for iz in (0, nz - 1):
-                push(ix, iy, iz)
-        for iz in range(nz):
-            for iy in (0, ny - 1):
-                push(ix, iy, iz)
-    for iy in range(ny):
-        for iz in range(nz):
-            for ix in (0, nx - 1):
-                push(ix, iy, iz)
-
-    while q:
-        ix, iy, iz = q.popleft()
-        base = flat(ix, iy, iz)
-        for dx, dy, dz in ((1, 0, 0), (-1, 0, 0), (0, 1, 0),
-                          (0, -1, 0), (0, 0, 1), (0, 0, -1)):
-            jx, jy, jz = ix + dx, iy + dy, iz + dz
-            if not (0 <= jx < nx and 0 <= jy < ny and 0 <= jz < nz):
-                continue
-            if solid[jx, jy, jz] or visited[jx, jy, jz]:
-                continue
-            visited[jx, jy, jz] = True
-            parent[flat(jx, jy, jz)] = base
-            q.append((jx, jy, jz))
-
-    reached = None
-    entity = None
-    for idx, label in seed_map.items():
-        if visited[idx]:
-            reached = idx
-            entity = label
-            break
-
-    if reached is None and outside:
-        return LeakResult(leaked=True, path=[], entity=outside[0],
-                          cell_size=cell, cells=int(nx * ny * nz),
-                          reason="entity lies outside the world bounds")
-
-    if reached is None and not seed_map:
-        # No entities: a leak is the void reaching the world's own interior.
-        # Cell centres strictly inside the AABB (the ceil/floor bounds include
-        # a boundary layer that is legitimately outside the world).
-        i0 = max(0, int(np.ceil((lo[0] - origin[0]) / cell - 0.5)))
-        i1 = min(nx - 1, int(np.floor((hi[0] - origin[0]) / cell - 0.5)))
-        j0 = max(0, int(np.ceil((lo[1] - origin[1]) / cell - 0.5)))
-        j1 = min(ny - 1, int(np.floor((hi[1] - origin[1]) / cell - 0.5)))
-        k0 = max(0, int(np.ceil((lo[2] - origin[2]) / cell - 0.5)))
-        k1 = min(nz - 1, int(np.floor((hi[2] - origin[2]) / cell - 0.5)))
-        inner = visited[i0:i1 + 1, j0:j1 + 1, k0:k1 + 1]
-        if inner.any():
-            local = np.argwhere(inner)[0]
-            reached = (i0 + int(local[0]), j0 + int(local[1]), k0 + int(local[2]))
-
-    if reached is None:
-        return LeakResult(leaked=False, cell_size=cell,
-                          cells=int(nx * ny * nz), reason="sealed")
-
-    # Walk the parent chain back to the outer boundary.
-    chain = []
-    cur = flat(*reached)
-    while cur != -1:
-        iz = cur % nz
-        iy = (cur // nz) % ny
-        ix = cur // (ny * nz)
-        chain.append((ix, iy, iz))
-        cur = int(parent[cur])
-    chain.reverse()
+    _extract_result = _check_leaks_part1(nx, ny, nz, push, q, flat, solid, visited, parent, seed_map, outside, cell, lo, origin, hi)
+    if _extract_result[0] == 1:
+        return _extract_result[1]
+    entity = _extract_result[2]
+    chain = _extract_result[3]
     if len(chain) > 12:
         step = len(chain) / 12.0
         chain = [chain[int(i * step)] for i in range(12)] + [chain[-1]]

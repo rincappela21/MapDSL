@@ -14,6 +14,10 @@ from __future__ import annotations
 from mapdsl.frontend.lexer import Token, TokenType, lex
 from mapdsl.frontend.ast_nodes import *
 
+_EXTRACT_UNBOUND = object()
+
+
+
 
 # Helpers that are written as a statement (`name(args) [as ident]`) and produce
 # brushes.  Valid at top level and inside an entity block (a brush-entity solid
@@ -77,6 +81,608 @@ def _truthy(value) -> bool:
     if isinstance(value, (int, float)):
         return value != 0
     return str(value).strip().lower() not in ('false', '0', 'no', 'off', '')
+
+
+def _parse_part1(t, self, m):
+    ent = _EXTRACT_UNBOUND
+    if (t.type == TokenType.IDENT
+            and t.value in MULTI_HELPER_STATEMENTS
+            and self.peek(1).type == TokenType.LPAREN):
+        m.brushes.extend(self._parse_multi_helper_statement())
+        return (3, None, ent)
+
+    # entity classname "name" { ... }
+    if t.type == TokenType.IDENT and t.value == 'entity':
+        ent = self.parse_entity()
+        m.entities.append(ent)
+        return (3, None, ent)
+
+    # cameras { ... } — block form (existing)
+    if t.type == TokenType.IDENT and t.value == 'cameras':
+        m.cameras = self.parse_cameras()
+        return (3, None, ent)
+
+    # camera at (...) look (...) — spec §4.2 top-level camera statement
+    if t.type == TokenType.IDENT and t.value == 'camera' \
+            and self.peek(1).type == TokenType.IDENT and self.peek(1).value == 'at':
+        cam = self._parse_camera_stmt()
+        if cam:
+            m.cameras.append(cam)
+        return (3, None, ent)
+
+    # cordon on/off — spec §4.2 top-level cordon statement
+    # (check BEFORE the block form `cordon { ... }`)
+    if t.type == TokenType.IDENT and t.value == 'cordon' \
+            and self.peek(1).type == TokenType.IDENT \
+            and self.peek(1).value in ('on', 'off'):
+        cordon = self._parse_cordon_stmt()
+        if cordon:
+            m.cordons.append(cordon)
+        return (3, None, ent)
+
+    # cordon { ... } — block form (existing)
+    if t.type == TokenType.IDENT and t.value == 'cordon':
+        m.cordons.append(self.parse_cordon())
+        return (3, None, ent)
+
+    # grids { ... }
+    if t.type == TokenType.IDENT and t.value == 'grids':
+        m.grids = self.parse_grids()
+        return (3, None, ent)
+
+    # visgroup "name" { color = ...; visgroup "child" { ... } }
+    # §4.12 top-level visgroup declaration
+    if t.type == TokenType.IDENT and t.value == 'visgroup' \
+            and self.peek(1).type == TokenType.STRING:
+        vg = self._parse_visgroup_decl()
+        if vg:
+            m.visgroups.append(vg)
+        return (3, None, ent)
+
+    # reach_point "name" at (x y z) — mark a point the player
+    # should be able to reach from any info_player_start.
+    # The reachability validator runs at emit time and warns
+    # if no plausible path exists.
+    if t.type == TokenType.IDENT and t.value == 'reach_point' \
+            and self.peek(1).type == TokenType.STRING:
+        rp = self._parse_reach_point()
+        if rp:
+            m.reach_points.append(rp)
+        return (3, None, ent)
+
+    # preview { ... } — §18 compile-time preview config
+    if t.type == TokenType.IDENT and t.value == 'preview' \
+            and self.peek(1).type == TokenType.LBRACE:
+        pv = self._parse_preview_decl()
+        if pv:
+            m.preview_config = pv
+        return (3, None, ent)
+    return (0, None, ent)
+
+
+def _parse_part2(t, self, m):
+    if t.type == TokenType.IDENT and t.value == 'scatter':
+        sc = self.parse_scatter()
+        m.scatters.append(sc)
+        return (3, None)
+
+    # preset "name" { ... } — §16.8 reusable scatter config
+    if t.type == TokenType.IDENT and t.value == 'preset' \
+            and self.peek(1).type == TokenType.STRING:
+        pf = self._parse_preset_decl()
+        if pf is not None:
+            m.presets.append(pf)
+            self._preset_registry[pf.name] = pf
+        return (3, None)
+
+    # displacement "name" { ... }
+    if t.type == TokenType.IDENT and t.value == 'displacement':
+        disp = self.parse_displacement()
+        m.displacements.append(disp)
+        return (3, None)
+
+    # §4.17 Prefab/include system
+    if t.type == TokenType.IDENT and t.value == 'include':
+        self._parse_include(m)
+        return (3, None)
+
+    if t.type == TokenType.IDENT and t.value == 'prefab':
+        pf = self._parse_prefab()
+        m.prefabs.append(pf)
+        self._prefab_registry[pf.name] = pf
+        return (3, None)
+
+    if t.type == TokenType.IDENT and t.value == 'instance':
+        inst = self._parse_instance()
+        if inst is not None:
+            m.instances.append(inst)
+        return (3, None)
+
+    # cubemap at (...) [sides = [...]]
+    if t.type == TokenType.IDENT and t.value == 'cubemap':
+        ent = self.parse_cubemap_shortcut()
+        m.entities.append(ent)
+        return (3, None)
+
+    # §7.3 entity shortcuts
+    if t.type == TokenType.IDENT and t.value in (
+        'light', 'light_spot', 'light_environment',
+        'player_spawn', 'prop', 'ladder',
+        'trigger_multiple', 'trigger_once', 'trigger_teleport', 'trigger_push',
+    ):
+        ent = self.parse_entity_shortcut(t.value)
+        if ent is not None:
+            m.entities.append(ent)
+        return (3, None)
+
+    # `skybox "name"` — header shortcut (only if followed by a string)
+    # `skybox = auto` or `skybox = sky_day01_01` is handled as a
+    # regular header key=value below.
+    if (t.type == TokenType.IDENT and t.value == 'skybox'
+            and self.peek(1).type == TokenType.STRING):
+        self.advance()
+        sky_name = self.expect(TokenType.STRING).value
+        m.header['skyname'] = sky_name
+        return (3, None)
+
+    # group "name" { brush/entity ... } / hidden { ... } (§11)
+    if t.type == TokenType.IDENT and t.value == 'group':
+        self.advance()
+        gname = None
+        if self.peek().type in (TokenType.STRING, TokenType.IDENT):
+            gname = self.advance().value
+        self._parse_container(group=gname)
+        return (3, None)
+    return (0, None)
+
+
+def _parse_brush_part3(t, self, brush):
+    if t.type == TokenType.IDENT and t.value == 'brush':
+        # Nested brush (rare, but valid)
+        sub = self.parse_brush()
+        brush.sides.extend(sub.sides)
+        return (3, None)
+
+    # Brush attributes (func, grid, mat, align, scale, lock,
+    # lightmapscale, smoothing, comment)
+    if t.type == TokenType.IDENT and t.value in ('func', 'grid', 'comment', 'hidden', 'mat', 'align', 'scale', 'lock', 'lightmapscale', 'rotate_texture', 'smooth', 'smoothing') and self.peek(1).type == TokenType.EQUALS:
+        attr = self.advance().value
+        self.expect(TokenType.EQUALS)
+        val = self.parse_value()
+        if attr == 'func':
+            brush.func = val
+        elif attr == 'grid':
+            brush.grid = val
+        elif attr == 'comment':
+            brush.comment = val
+        elif attr == 'hidden':
+            brush.hidden = _truthy(val)
+        elif attr == 'mat':
+            # Set material on all sides that don't have an explicit material
+            for s in brush.sides:
+                if not hasattr(s, '_explicit_mat') or not s._explicit_mat:
+                    s.material = val
+            brush.helper_params['mat'] = val
+        elif attr == 'align':
+            mode = _normalize_align(val)
+            if mode is None:
+                self.record_error(
+                    class_name="invalid_align_mode",
+                    severity="warning",
+                    message=(f"align = {val!r} is not one of "
+                             "world | face | fit | L | R | T | B | C "
+                             "— using world"),
+                    block_kind="brush", block_name=brush.name or '',
+                )
+                mode = 'world'
+            brush.helper_params['align'] = mode
+        elif attr == 'rotate_texture':
+            try:
+                brush.helper_params['rotate_texture'] = float(val)
+            except (TypeError, ValueError):
+                self.record_error(
+                    class_name="invalid_texture_rotation",
+                    message=f"rotate_texture = {val!r} is not a number",
+                    block_kind="brush", block_name=brush.name or '',
+                )
+        elif attr == 'scale':
+            # `scale = 0.25` — texture scale (spec §4.3). It is the VMF
+            # `uaxis` scale field, NOT a geometry scale, so it must not
+            # be confused with the top-level `scale(ref("b"), ...)`.
+            try:
+                brush.helper_params['tex_scale'] = float(val)
+            except (TypeError, ValueError):
+                self.record_error(
+                    class_name="invalid_texture_scale",
+                    message=f"scale = {val!r} is not a number",
+                    block_kind="brush", block_name=brush.name or '',
+                )
+        elif attr == 'lock':
+            brush.helper_params['lock'] = val not in (False, 'false', 0)
+        elif attr == 'lightmapscale':
+            for s in brush.sides:
+                s.lightmapscale = int(float(val))
+        elif attr in ('smooth', 'smoothing'):
+            for s in brush.sides:
+                s.smoothing_groups = int(float(val))
+        return (3, None)
+    return (0, None)
+
+
+def _parse_multi_brush_helper_part4(helper_name, self, brush_helpers, fn, result):
+    if helper_name == 'hollow':
+        args, kwargs = self._parse_box_args()
+        if helper_name not in brush_helpers.HELPERS:
+            self.error(f"unknown helper: {helper_name}")
+        resolved_args = [self._resolve_ref(a) for a in args]
+        fn = brush_helpers.HELPERS[helper_name]
+        result = fn(*resolved_args, **kwargs)
+        if isinstance(result, list) and result and isinstance(result[0], Brush):
+            return (1, result)
+        elif isinstance(result, list) and result and isinstance(result[0], Side):
+            return (1, [Brush(sides=result)])
+        elif isinstance(result, Brush):
+            return (1, [result])
+        elif isinstance(result, list) and not result:
+            return (1, [])
+        else:
+            return (1, [result] if result is not None else [])
+
+    args = self._parse_helper_args()
+
+    if helper_name not in brush_helpers.HELPERS:
+        self.error(f"unknown helper: {helper_name}")
+
+    # Track which brush names are consumed as inputs.
+    # CSG ops AND transforms (mirror/translate/rotate/scale/array) consume
+    # their input brushes — the original is replaced by the result.
+    csg_input_names = set()
+    # Check for a `consume` argument (3rd arg to subtract).
+    # Default: consume=True (cutters are removed from output).
+    # If consume=False, cutters are kept visible in the map.
+    # For subtract: the FIRST argument (the brush being carved) is ALWAYS
+    # consumed. The CUTTERS (second arg) are consumed only if consume=true.
+    # consume=false means "keep the cutter brushes visible" (e.g. for
+    # window frames, door frames that should remain in the map).
+    keep_cutters = False
+    if helper_name == 'subtract' and len(args) >= 3:
+        third = args[2]
+        if isinstance(third, bool):
+            keep_cutters = not third
+        elif isinstance(third, (int, float)):
+            keep_cutters = not bool(third)
+        elif isinstance(third, str):
+            keep_cutters = third.lower() in ('false', '0', 'no', 'keep')
+
+    if helper_name in ('subtract', 'intersect', 'hull', 'union',
+                        'mirror', 'translate', 'rotate', 'scale', 'shear', 'clip', 'bevel_brush'):
+        for i, arg in enumerate(args):
+            if isinstance(arg, _BrushRef):
+                # First arg to subtract is always consumed (it's the brush being carved)
+                # For other transforms (clip, bevel_brush, etc.), the input is always consumed
+                if helper_name == 'subtract' and i == 0:
+                    csg_input_names.add(arg.name)
+                elif helper_name == 'subtract' and i == 1 and not keep_cutters:
+                    csg_input_names.add(arg.name)
+                elif helper_name == 'subtract' and i == 1 and keep_cutters:
+                    pass  # keep the cutter visible
+                else:
+                    csg_input_names.add(arg.name)
+            elif isinstance(arg, list):
+                # Multi-target subtract: [ref("B1"), ref("B2"), ...]
+                for sub_arg in arg:
+                    if isinstance(sub_arg, _BrushRef):
+                        if not keep_cutters:
+                            csg_input_names.add(sub_arg.name)
+    # array() also consumes its input but produces multiple copies
+    if helper_name == 'array':
+        for arg in args:
+            if isinstance(arg, _BrushRef):
+                csg_input_names.add(arg.name)
+
+    # Resolve any ref("name") brush references in args.
+    resolved_args = [self._resolve_ref(a) for a in args]
+    return (0, None, resolved_args, fn, result, csg_input_names)
+
+
+def _parse_multi_brush_helper_part5(self, brush_helpers):
+    csg_input_names = _EXTRACT_UNBOUND
+    resolved_args = _EXTRACT_UNBOUND
+    fn = _EXTRACT_UNBOUND
+    result = _EXTRACT_UNBOUND
+    name = _EXTRACT_UNBOUND
+    b = _EXTRACT_UNBOUND
+    brush = _EXTRACT_UNBOUND
+    self._current_brushes = self._map.brushes if hasattr(self, '_map') and self._map else []
+
+    helper_name = self.expect(TokenType.IDENT).value
+    self.expect(TokenType.LPAREN)
+
+    # Phase B: chamfer() needs dedicated kwarg parsing (angle=, keep=, material=)
+    if helper_name == 'chamfer':
+        args, kwargs = self._parse_chamfer_args()
+        if helper_name not in brush_helpers.HELPERS:
+            self.error(f"unknown helper: {helper_name}")
+        # Handle ref consumption (same as clip/bevel_brush)
+        csg_input_names = set()
+        for arg in args:
+            if isinstance(arg, _BrushRef):
+                csg_input_names.add(arg.name)
+        resolved_args = [self._resolve_ref(a) for a in args]
+        fn = brush_helpers.HELPERS[helper_name]
+        result = fn(*resolved_args, **kwargs)
+        # Mark consumed brushes
+        if csg_input_names:
+            for name in csg_input_names:
+                if hasattr(self, '_map') and self._map:
+                    for b in self._map.brushes:
+                        if b.name == name:
+                            b.helper_params['_csg_consumed'] = True
+                # Entity brushes are not in m.brushes, so always mark the
+                # registry entry as well (it points at the same object).
+                brush = self._brush_registry.get(name)
+                if brush is not None:
+                    brush.helper_params['_csg_consumed'] = True
+        # Return as list[Brush]
+        if isinstance(result, list) and result and isinstance(result[0], Brush):
+            return (1, result)
+        elif isinstance(result, list) and result and isinstance(result[0], Side):
+            return (1, [Brush(sides=result)])
+        elif isinstance(result, Brush):
+            return (1, [result])
+        elif isinstance(result, list) and not result:
+            return (1, [])
+        else:
+            return (1, [result] if result is not None else [])
+
+    # stairs() with optional step_depth=/angle= kwarg
+    if helper_name == 'stairs':
+        args, kwargs = self._parse_stairs_args()
+        if helper_name not in brush_helpers.HELPERS:
+            self.error(f"unknown helper: {helper_name}")
+        resolved_args = [self._resolve_ref(a) for a in args]
+        fn = brush_helpers.HELPERS[helper_name]
+        result = fn(*resolved_args, **kwargs)
+        if isinstance(result, list) and result and isinstance(result[0], Brush):
+            return (1, result)
+        elif isinstance(result, list) and result and isinstance(result[0], Side):
+            return (1, [Brush(sides=result)])
+        elif isinstance(result, Brush):
+            return (1, [result])
+        elif isinstance(result, list) and not result:
+            return (1, [])
+        else:
+            return (1, [result] if result is not None else [])
+
+    # arch() with optional origin= kwarg (rings need a vertical placement;
+    # the helper's own z is centred on 0).
+    if helper_name == 'arch':
+        args, kwargs = self._parse_box_args()
+        if helper_name not in brush_helpers.HELPERS:
+            self.error(f"unknown helper: {helper_name}")
+        resolved_args = [self._resolve_ref(a) for a in args]
+        fn = brush_helpers.HELPERS[helper_name]
+        result = fn(*resolved_args, **kwargs)
+        return (1, result if isinstance(result, list) else [result])
+    return (0, None, helper_name, csg_input_names, resolved_args, fn, result, name, b, brush)
+
+
+def _parse_entity_part6(self, ent):
+    key = _EXTRACT_UNBOUND
+    self.expect(TokenType.LBRACE)
+
+    while self.peek().type != TokenType.RBRACE:
+        t = self.peek()
+
+        # brush { ... } inside entity (brush entity)
+        if t.type == TokenType.IDENT and t.value == 'brush':
+            brush = self.parse_brush()
+            ent.brushes.append(brush)
+            # Register the name so `ref("name")` in a following helper
+            # statement inside this entity can resolve it.
+            if brush.name:
+                self._brush_registry[brush.name] = brush
+            continue
+
+        # Helper statement inside an entity.  The reverse converter emits
+        # these for brush-entity solids it recognised (e.g. a chamfered
+        # func_areaportal brush): `brush "x_src" { box(...) }` followed by
+        # `chamfer(ref("x_src"), ...)`.  The helper's output becomes the
+        # entity's brush and the consumed source is dropped, matching the
+        # top-level semantics.
+        if (t.type == TokenType.IDENT
+                and t.value in MULTI_HELPER_STATEMENTS
+                and self.peek(1).type == TokenType.LPAREN):
+            ent.brushes.extend(self._parse_multi_helper_statement())
+            ent.brushes = [b for b in ent.brushes
+                           if not b.helper_params.get('_csg_consumed')]
+            continue
+
+        # output OnOpen -> door1 Close() after 0.1 fire 1
+        if t.type == TokenType.IDENT and t.value == 'output':
+            conn = self.parse_connection()
+            ent.connections.append(conn)
+            continue
+
+        # §15: place on <face_ref> at <placement> [align to normal [tilt N]] [offset N]
+        if t.type == TokenType.IDENT and t.value == 'place':
+            stmt = self.parse_place_on()
+            ent.place_on = stmt
+            continue
+
+        # spawnflags = [StartOpen, Toggle] or spawnflags = 65
+        if t.type == TokenType.IDENT and t.value == 'spawnflags':
+            self.advance()
+            self.expect(TokenType.EQUALS)
+            ent.spawnflags = self.parse_spawnflags_expr()
+            continue
+
+        # key = value (also handles `sides = [...]` for env_cubemap —
+        # the value is a string like "wall1.top, wall2.top" which the
+        # emitter resolves to integer side_id list)
+        if t.type == TokenType.IDENT:
+            key = self.advance().value
+            self.expect(TokenType.EQUALS)
+            # Special case: `sides = [a, b, c]` parses as a bracketed list.
+            if key == 'sides' and self.peek().type == TokenType.LBRACKET:
+                val = self.parse_face_ref_list()
+            else:
+                val = self.parse_value()
+            if key == 'hidden':
+                # Editor flag, not a VMF keyvalue.
+                ent.hidden = _truthy(val)
+                continue
+            ent.keyvalues.append(KeyValue(key, val))
+            continue
+
+        self.error("expected key=value, 'brush', 'output', 'place', or '}'", t)
+
+    self.expect(TokenType.RBRACE)
+    return key
+
+
+def _parse_displacement_part7(self, disp):
+    t = _EXTRACT_UNBOUND
+    t = self.peek()
+
+    # paint at (x y z) radius R height H [falloff F]
+    # paint_alpha at (x y z) radius R alpha N [falloff F]
+    if t.type == TokenType.IDENT and t.value in ('paint', 'paint_alpha'):
+        paint = self.parse_paint(t.value == 'paint_alpha')
+        disp.paints.append(paint)
+        return (3, None, t)
+
+    # Sub-blocks: normals { ... }, distances { ... }, alphas { ... },
+    # triangle_tags { ... }, offsets { ... }, offset_normals { ... }
+    if t.type == TokenType.IDENT and t.value in (
+            'normals', 'distances', 'alphas', 'triangle_tags',
+            'offsets', 'offset_normals'):
+        block_name = self.advance().value
+        rows = self._parse_row_block()
+        if block_name == 'normals':
+            disp.normals_rows = rows
+        elif block_name == 'distances':
+            disp.distances_rows = rows
+        elif block_name == 'alphas':
+            disp.alphas_rows = rows
+        elif block_name == 'triangle_tags':
+            disp.triangle_tags_rows = rows
+        elif block_name == 'offsets':
+            disp.offsets_rows = rows
+        elif block_name == 'offset_normals':
+            disp.offset_normals_rows = rows
+        return (3, None, t)
+
+    # allowed_verts { "10" "-1 -1 -1 ..." } — count followed by flags.
+    # Kept verbatim: Source's encoding is a per-surface list of up to
+    # 10 allowed vertices, not a per-vertex grid.
+    if t.type == TokenType.IDENT and t.value == 'allowed_verts':
+        self.advance()
+        disp.allowed_verts_rows = self._parse_allowed_verts_block()
+        return (3, None, t)
+    return (0, None, t)
+
+
+def _parse_displacement_part8(self, key):
+    self.record_error(
+        class_name="unknown_displacement_attr",
+        severity="warning",
+        message=f"unknown displacement attribute {key!r} — skipping value",
+    )
+    # Skip the value: consume tokens until we see either
+    # `IDENT EQUALS` (next key) at depth 0, or RBRACE
+    # (end of displacement block).
+    depth = 0
+    while self.peek().type != TokenType.EOF:
+        cur = self.peek()
+        nxt = self.peek(1)
+        if depth == 0 and cur.type == TokenType.IDENT and nxt.type == TokenType.EQUALS:
+            break
+        if depth == 0 and cur.type == TokenType.RBRACE:
+            break
+        if cur.type == TokenType.LPAREN or cur.type == TokenType.LBRACE or cur.type == TokenType.LBRACKET:
+            depth += 1
+        elif cur.type == TokenType.RPAREN or cur.type == TokenType.RBRACE or cur.type == TokenType.RBRACKET:
+            if depth == 0:
+                break   # unbalanced — bail
+            depth -= 1
+        self.advance()
+
+
+def _parse_include_part9(_expand_env, path, self, os, namespace, m):
+    path, env_ok = _expand_env(path, 'include')
+    if not env_ok:
+        # The path cannot resolve without the variable — a second
+        # "file not found" for the mangled path helps nobody.
+        return (1, None)
+
+    if path.startswith('/'):
+        base = self._root_dir or os.getcwd()
+        path = os.path.join(base, path.lstrip('/'))
+    elif not os.path.isabs(path):
+        base = self._current_dir or os.getcwd()
+        path = os.path.join(base, path)
+
+    if not os.path.exists(path):
+        self.record_error(
+            class_name="include_not_found",
+            message=f'include: file not found: {path!r}',
+        )
+        return (1, None)
+
+    abs_path = os.path.abspath(path)
+
+    # Circular include detection.
+    if abs_path in self._include_stack:
+        chain = " → ".join(self._include_stack + [abs_path])
+        self.record_error(
+            class_name="circular_include",
+            message=f'circular include: {chain}',
+        )
+        return (1, None)
+
+    # Read and parse the included file.
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            included_source = f.read()
+    except Exception as e:
+        self.record_error(
+            class_name="include_read_error",
+            message=f'include: could not read {path!r}: {e}',
+        )
+        return (1, None)
+
+    # Parse the included source into a sub-AST.
+    self._include_stack.append(abs_path)
+    sub_tokens = lex(included_source)
+    sub_parser = Parser(sub_tokens)
+    # Share the brush and prefab registries.
+    sub_parser._brush_registry = self._brush_registry
+    sub_parser._prefab_registry = self._prefab_registry
+    sub_parser._include_stack = self._include_stack
+    # Nested includes resolve against THIS file's directory; a leading
+    # `/` keeps resolving against the top-level project root.
+    sub_parser._root_dir = self._root_dir
+    sub_parser._current_dir = os.path.dirname(abs_path)
+    sub_parser.fgd = self.fgd
+    sub_ast = sub_parser.parse()
+    self._include_stack.pop()
+
+    # §9.4.2: `as <ns>` prefixes every declaration with `<ns>.`.
+    if namespace:
+        self._apply_namespace(sub_ast, namespace)
+    else:
+        # Un-namespaced merges share one namespace: two prefabs with the
+        # same name would silently shadow each other.
+        existing = {pf.name for pf in m.prefabs}
+        for pf in sub_ast.prefabs:
+            if pf.name in existing:
+                self.record_error(
+                    class_name="name_collision",
+                    message=f"include: prefab {pf.name!r} is already "
+                            "defined — use `as <namespace>` to keep both",
+                )
+    return (0, None, path, sub_parser, sub_ast)
 
 
 class Parser:
@@ -146,12 +752,12 @@ class Parser:
 
         Does NOT raise — the parser continues and collects more errors.
         """
-        from mapdsl.frontend.ast_nodes import CompileError
+        from mapdsl.frontend.diagnostics import diagnostic
         if line == 0:
             t = self.peek()
             line = t.line
             col = t.col
-        err = CompileError(
+        err = diagnostic(
             severity=severity, class_name=class_name, message=message,
             line=line, col=col, block_kind=block_kind, block_name=block_name,
         )
@@ -245,151 +851,13 @@ class Parser:
                     continue
 
                 # Multi-brush helpers
-                if (t.type == TokenType.IDENT
-                        and t.value in MULTI_HELPER_STATEMENTS
-                        and self.peek(1).type == TokenType.LPAREN):
-                    m.brushes.extend(self._parse_multi_helper_statement())
-                    continue
-
-                # entity classname "name" { ... }
-                if t.type == TokenType.IDENT and t.value == 'entity':
-                    ent = self.parse_entity()
-                    m.entities.append(ent)
-                    continue
-
-                # cameras { ... } — block form (existing)
-                if t.type == TokenType.IDENT and t.value == 'cameras':
-                    m.cameras = self.parse_cameras()
-                    continue
-
-                # camera at (...) look (...) — spec §4.2 top-level camera statement
-                if t.type == TokenType.IDENT and t.value == 'camera' \
-                        and self.peek(1).type == TokenType.IDENT and self.peek(1).value == 'at':
-                    cam = self._parse_camera_stmt()
-                    if cam:
-                        m.cameras.append(cam)
-                    continue
-
-                # cordon on/off — spec §4.2 top-level cordon statement
-                # (check BEFORE the block form `cordon { ... }`)
-                if t.type == TokenType.IDENT and t.value == 'cordon' \
-                        and self.peek(1).type == TokenType.IDENT \
-                        and self.peek(1).value in ('on', 'off'):
-                    cordon = self._parse_cordon_stmt()
-                    if cordon:
-                        m.cordons.append(cordon)
-                    continue
-
-                # cordon { ... } — block form (existing)
-                if t.type == TokenType.IDENT and t.value == 'cordon':
-                    m.cordons.append(self.parse_cordon())
-                    continue
-
-                # grids { ... }
-                if t.type == TokenType.IDENT and t.value == 'grids':
-                    m.grids = self.parse_grids()
-                    continue
-
-                # visgroup "name" { color = ...; visgroup "child" { ... } }
-                # §4.12 top-level visgroup declaration
-                if t.type == TokenType.IDENT and t.value == 'visgroup' \
-                        and self.peek(1).type == TokenType.STRING:
-                    vg = self._parse_visgroup_decl()
-                    if vg:
-                        m.visgroups.append(vg)
-                    continue
-
-                # reach_point "name" at (x y z) — mark a point the player
-                # should be able to reach from any info_player_start.
-                # The reachability validator runs at emit time and warns
-                # if no plausible path exists.
-                if t.type == TokenType.IDENT and t.value == 'reach_point' \
-                        and self.peek(1).type == TokenType.STRING:
-                    rp = self._parse_reach_point()
-                    if rp:
-                        m.reach_points.append(rp)
-                    continue
-
-                # preview { ... } — §18 compile-time preview config
-                if t.type == TokenType.IDENT and t.value == 'preview' \
-                        and self.peek(1).type == TokenType.LBRACE:
-                    pv = self._parse_preview_decl()
-                    if pv:
-                        m.preview_config = pv
+                _extract_result = _parse_part1(t, self, m)
+                if _extract_result[0] == 3:
                     continue
 
                 # scatter "name" { ... }
-                if t.type == TokenType.IDENT and t.value == 'scatter':
-                    sc = self.parse_scatter()
-                    m.scatters.append(sc)
-                    continue
-
-                # preset "name" { ... } — §16.8 reusable scatter config
-                if t.type == TokenType.IDENT and t.value == 'preset' \
-                        and self.peek(1).type == TokenType.STRING:
-                    pf = self._parse_preset_decl()
-                    if pf is not None:
-                        m.presets.append(pf)
-                        self._preset_registry[pf.name] = pf
-                    continue
-
-                # displacement "name" { ... }
-                if t.type == TokenType.IDENT and t.value == 'displacement':
-                    disp = self.parse_displacement()
-                    m.displacements.append(disp)
-                    continue
-
-                # §4.17 Prefab/include system
-                if t.type == TokenType.IDENT and t.value == 'include':
-                    self._parse_include(m)
-                    continue
-
-                if t.type == TokenType.IDENT and t.value == 'prefab':
-                    pf = self._parse_prefab()
-                    m.prefabs.append(pf)
-                    self._prefab_registry[pf.name] = pf
-                    continue
-
-                if t.type == TokenType.IDENT and t.value == 'instance':
-                    inst = self._parse_instance()
-                    if inst is not None:
-                        m.instances.append(inst)
-                    continue
-
-                # cubemap at (...) [sides = [...]]
-                if t.type == TokenType.IDENT and t.value == 'cubemap':
-                    ent = self.parse_cubemap_shortcut()
-                    m.entities.append(ent)
-                    continue
-
-                # §7.3 entity shortcuts
-                if t.type == TokenType.IDENT and t.value in (
-                    'light', 'light_spot', 'light_environment',
-                    'player_spawn', 'prop', 'ladder',
-                    'trigger_multiple', 'trigger_once', 'trigger_teleport', 'trigger_push',
-                ):
-                    ent = self.parse_entity_shortcut(t.value)
-                    if ent is not None:
-                        m.entities.append(ent)
-                    continue
-
-                # `skybox "name"` — header shortcut (only if followed by a string)
-                # `skybox = auto` or `skybox = sky_day01_01` is handled as a
-                # regular header key=value below.
-                if (t.type == TokenType.IDENT and t.value == 'skybox'
-                        and self.peek(1).type == TokenType.STRING):
-                    self.advance()
-                    sky_name = self.expect(TokenType.STRING).value
-                    m.header['skyname'] = sky_name
-                    continue
-
-                # group "name" { brush/entity ... } / hidden { ... } (§11)
-                if t.type == TokenType.IDENT and t.value == 'group':
-                    self.advance()
-                    gname = None
-                    if self.peek().type in (TokenType.STRING, TokenType.IDENT):
-                        gname = self.advance().value
-                    self._parse_container(group=gname)
+                _extract_result2 = _parse_part2(t, self, m)
+                if _extract_result2[0] == 3:
                     continue
                 if (t.type == TokenType.IDENT and t.value == 'hidden'
                         and self.peek(1).type == TokenType.LBRACE):
@@ -830,74 +1298,8 @@ class Parser:
                 brush.sides.append(side)
                 continue
 
-            if t.type == TokenType.IDENT and t.value == 'brush':
-                # Nested brush (rare, but valid)
-                sub = self.parse_brush()
-                brush.sides.extend(sub.sides)
-                continue
-
-            # Brush attributes (func, grid, mat, align, scale, lock,
-            # lightmapscale, smoothing, comment)
-            if t.type == TokenType.IDENT and t.value in ('func', 'grid', 'comment', 'hidden', 'mat', 'align', 'scale', 'lock', 'lightmapscale', 'rotate_texture', 'smooth', 'smoothing') and self.peek(1).type == TokenType.EQUALS:
-                attr = self.advance().value
-                self.expect(TokenType.EQUALS)
-                val = self.parse_value()
-                if attr == 'func':
-                    brush.func = val
-                elif attr == 'grid':
-                    brush.grid = val
-                elif attr == 'comment':
-                    brush.comment = val
-                elif attr == 'hidden':
-                    brush.hidden = _truthy(val)
-                elif attr == 'mat':
-                    # Set material on all sides that don't have an explicit material
-                    for s in brush.sides:
-                        if not hasattr(s, '_explicit_mat') or not s._explicit_mat:
-                            s.material = val
-                    brush.helper_params['mat'] = val
-                elif attr == 'align':
-                    mode = _normalize_align(val)
-                    if mode is None:
-                        self.record_error(
-                            class_name="invalid_align_mode",
-                            severity="warning",
-                            message=(f"align = {val!r} is not one of "
-                                     "world | face | fit | L | R | T | B | C "
-                                     "— using world"),
-                            block_kind="brush", block_name=brush.name or '',
-                        )
-                        mode = 'world'
-                    brush.helper_params['align'] = mode
-                elif attr == 'rotate_texture':
-                    try:
-                        brush.helper_params['rotate_texture'] = float(val)
-                    except (TypeError, ValueError):
-                        self.record_error(
-                            class_name="invalid_texture_rotation",
-                            message=f"rotate_texture = {val!r} is not a number",
-                            block_kind="brush", block_name=brush.name or '',
-                        )
-                elif attr == 'scale':
-                    # `scale = 0.25` — texture scale (spec §4.3). It is the VMF
-                    # `uaxis` scale field, NOT a geometry scale, so it must not
-                    # be confused with the top-level `scale(ref("b"), ...)`.
-                    try:
-                        brush.helper_params['tex_scale'] = float(val)
-                    except (TypeError, ValueError):
-                        self.record_error(
-                            class_name="invalid_texture_scale",
-                            message=f"scale = {val!r} is not a number",
-                            block_kind="brush", block_name=brush.name or '',
-                        )
-                elif attr == 'lock':
-                    brush.helper_params['lock'] = val not in (False, 'false', 0)
-                elif attr == 'lightmapscale':
-                    for s in brush.sides:
-                        s.lightmapscale = int(float(val))
-                elif attr in ('smooth', 'smoothing'):
-                    for s in brush.sides:
-                        s.smoothing_groups = int(float(val))
+            _extract_result3 = _parse_brush_part3(t, self, brush)
+            if _extract_result3[0] == 3:
                 continue
 
             # Per-face override: face +x { mat = "..." } etc.
@@ -1585,151 +1987,26 @@ class Parser:
         import mapdsl.midend.brush_helpers as brush_helpers
 
         # Track current brushes for multi-brush ref resolution (nested CSG)
-        self._current_brushes = self._map.brushes if hasattr(self, '_map') and self._map else []
-
-        helper_name = self.expect(TokenType.IDENT).value
-        self.expect(TokenType.LPAREN)
-
-        # Phase B: chamfer() needs dedicated kwarg parsing (angle=, keep=, material=)
-        if helper_name == 'chamfer':
-            args, kwargs = self._parse_chamfer_args()
-            if helper_name not in brush_helpers.HELPERS:
-                self.error(f"unknown helper: {helper_name}")
-            # Handle ref consumption (same as clip/bevel_brush)
-            csg_input_names = set()
-            for arg in args:
-                if isinstance(arg, _BrushRef):
-                    csg_input_names.add(arg.name)
-            resolved_args = [self._resolve_ref(a) for a in args]
-            fn = brush_helpers.HELPERS[helper_name]
-            result = fn(*resolved_args, **kwargs)
-            # Mark consumed brushes
-            if csg_input_names:
-                for name in csg_input_names:
-                    if hasattr(self, '_map') and self._map:
-                        for b in self._map.brushes:
-                            if b.name == name:
-                                b.helper_params['_csg_consumed'] = True
-                    # Entity brushes are not in m.brushes, so always mark the
-                    # registry entry as well (it points at the same object).
-                    brush = self._brush_registry.get(name)
-                    if brush is not None:
-                        brush.helper_params['_csg_consumed'] = True
-            # Return as list[Brush]
-            if isinstance(result, list) and result and isinstance(result[0], Brush):
-                return result
-            elif isinstance(result, list) and result and isinstance(result[0], Side):
-                return [Brush(sides=result)]
-            elif isinstance(result, Brush):
-                return [result]
-            elif isinstance(result, list) and not result:
-                return []
-            else:
-                return [result] if result is not None else []
-
-        # stairs() with optional step_depth=/angle= kwarg
-        if helper_name == 'stairs':
-            args, kwargs = self._parse_stairs_args()
-            if helper_name not in brush_helpers.HELPERS:
-                self.error(f"unknown helper: {helper_name}")
-            resolved_args = [self._resolve_ref(a) for a in args]
-            fn = brush_helpers.HELPERS[helper_name]
-            result = fn(*resolved_args, **kwargs)
-            if isinstance(result, list) and result and isinstance(result[0], Brush):
-                return result
-            elif isinstance(result, list) and result and isinstance(result[0], Side):
-                return [Brush(sides=result)]
-            elif isinstance(result, Brush):
-                return [result]
-            elif isinstance(result, list) and not result:
-                return []
-            else:
-                return [result] if result is not None else []
-
-        # arch() with optional origin= kwarg (rings need a vertical placement;
-        # the helper's own z is centred on 0).
-        if helper_name == 'arch':
-            args, kwargs = self._parse_box_args()
-            if helper_name not in brush_helpers.HELPERS:
-                self.error(f"unknown helper: {helper_name}")
-            resolved_args = [self._resolve_ref(a) for a in args]
-            fn = brush_helpers.HELPERS[helper_name]
-            result = fn(*resolved_args, **kwargs)
-            return result if isinstance(result, list) else [result]
+        _extract_result5 = _parse_multi_brush_helper_part5(self, brush_helpers)
+        if _extract_result5[0] == 1:
+            return _extract_result5[1]
+        helper_name = _extract_result5[2]
+        csg_input_names = _extract_result5[3]
+        resolved_args = _extract_result5[4]
+        fn = _extract_result5[5]
+        result = _extract_result5[6]
+        name = _extract_result5[7]
+        b = _extract_result5[8]
+        brush = _extract_result5[9]
 
         # hollow() with optional angle= kwarg (uses _parse_box_args for coord support)
-        if helper_name == 'hollow':
-            args, kwargs = self._parse_box_args()
-            if helper_name not in brush_helpers.HELPERS:
-                self.error(f"unknown helper: {helper_name}")
-            resolved_args = [self._resolve_ref(a) for a in args]
-            fn = brush_helpers.HELPERS[helper_name]
-            result = fn(*resolved_args, **kwargs)
-            if isinstance(result, list) and result and isinstance(result[0], Brush):
-                return result
-            elif isinstance(result, list) and result and isinstance(result[0], Side):
-                return [Brush(sides=result)]
-            elif isinstance(result, Brush):
-                return [result]
-            elif isinstance(result, list) and not result:
-                return []
-            else:
-                return [result] if result is not None else []
-
-        args = self._parse_helper_args()
-
-        if helper_name not in brush_helpers.HELPERS:
-            self.error(f"unknown helper: {helper_name}")
-
-        # Track which brush names are consumed as inputs.
-        # CSG ops AND transforms (mirror/translate/rotate/scale/array) consume
-        # their input brushes — the original is replaced by the result.
-        csg_input_names = set()
-        # Check for a `consume` argument (3rd arg to subtract).
-        # Default: consume=True (cutters are removed from output).
-        # If consume=False, cutters are kept visible in the map.
-        # For subtract: the FIRST argument (the brush being carved) is ALWAYS
-        # consumed. The CUTTERS (second arg) are consumed only if consume=true.
-        # consume=false means "keep the cutter brushes visible" (e.g. for
-        # window frames, door frames that should remain in the map).
-        keep_cutters = False
-        if helper_name == 'subtract' and len(args) >= 3:
-            third = args[2]
-            if isinstance(third, bool):
-                keep_cutters = not third
-            elif isinstance(third, (int, float)):
-                keep_cutters = not bool(third)
-            elif isinstance(third, str):
-                keep_cutters = third.lower() in ('false', '0', 'no', 'keep')
-
-        if helper_name in ('subtract', 'intersect', 'hull', 'union',
-                            'mirror', 'translate', 'rotate', 'scale', 'shear', 'clip', 'bevel_brush'):
-            for i, arg in enumerate(args):
-                if isinstance(arg, _BrushRef):
-                    # First arg to subtract is always consumed (it's the brush being carved)
-                    # For other transforms (clip, bevel_brush, etc.), the input is always consumed
-                    if helper_name == 'subtract' and i == 0:
-                        csg_input_names.add(arg.name)
-                    elif helper_name == 'subtract' and i == 1 and not keep_cutters:
-                        csg_input_names.add(arg.name)
-                    elif helper_name == 'subtract' and i == 1 and keep_cutters:
-                        pass  # keep the cutter visible
-                    else:
-                        csg_input_names.add(arg.name)
-                elif isinstance(arg, list):
-                    # Multi-target subtract: [ref("B1"), ref("B2"), ...]
-                    for sub_arg in arg:
-                        if isinstance(sub_arg, _BrushRef):
-                            if not keep_cutters:
-                                csg_input_names.add(sub_arg.name)
-        # array() also consumes its input but produces multiple copies
-        if helper_name == 'array':
-            for arg in args:
-                if isinstance(arg, _BrushRef):
-                    csg_input_names.add(arg.name)
-
-        # Resolve any ref("name") brush references in args.
-        resolved_args = [self._resolve_ref(a) for a in args]
+        _extract_result4 = _parse_multi_brush_helper_part4(helper_name, self, brush_helpers, fn, result)
+        if _extract_result4[0] == 1:
+            return _extract_result4[1]
+        resolved_args = _extract_result4[2]
+        fn = _extract_result4[3]
+        result = _extract_result4[4]
+        csg_input_names = _extract_result4[5]
 
         fn = brush_helpers.HELPERS[helper_name]
         result = fn(*resolved_args)
@@ -2071,75 +2348,7 @@ class Parser:
             elif attr == 'hidden':
                 ent.hidden = _truthy(val)
 
-        self.expect(TokenType.LBRACE)
-
-        while self.peek().type != TokenType.RBRACE:
-            t = self.peek()
-
-            # brush { ... } inside entity (brush entity)
-            if t.type == TokenType.IDENT and t.value == 'brush':
-                brush = self.parse_brush()
-                ent.brushes.append(brush)
-                # Register the name so `ref("name")` in a following helper
-                # statement inside this entity can resolve it.
-                if brush.name:
-                    self._brush_registry[brush.name] = brush
-                continue
-
-            # Helper statement inside an entity.  The reverse converter emits
-            # these for brush-entity solids it recognised (e.g. a chamfered
-            # func_areaportal brush): `brush "x_src" { box(...) }` followed by
-            # `chamfer(ref("x_src"), ...)`.  The helper's output becomes the
-            # entity's brush and the consumed source is dropped, matching the
-            # top-level semantics.
-            if (t.type == TokenType.IDENT
-                    and t.value in MULTI_HELPER_STATEMENTS
-                    and self.peek(1).type == TokenType.LPAREN):
-                ent.brushes.extend(self._parse_multi_helper_statement())
-                ent.brushes = [b for b in ent.brushes
-                               if not b.helper_params.get('_csg_consumed')]
-                continue
-
-            # output OnOpen -> door1 Close() after 0.1 fire 1
-            if t.type == TokenType.IDENT and t.value == 'output':
-                conn = self.parse_connection()
-                ent.connections.append(conn)
-                continue
-
-            # §15: place on <face_ref> at <placement> [align to normal [tilt N]] [offset N]
-            if t.type == TokenType.IDENT and t.value == 'place':
-                stmt = self.parse_place_on()
-                ent.place_on = stmt
-                continue
-
-            # spawnflags = [StartOpen, Toggle] or spawnflags = 65
-            if t.type == TokenType.IDENT and t.value == 'spawnflags':
-                self.advance()
-                self.expect(TokenType.EQUALS)
-                ent.spawnflags = self.parse_spawnflags_expr()
-                continue
-
-            # key = value (also handles `sides = [...]` for env_cubemap —
-            # the value is a string like "wall1.top, wall2.top" which the
-            # emitter resolves to integer side_id list)
-            if t.type == TokenType.IDENT:
-                key = self.advance().value
-                self.expect(TokenType.EQUALS)
-                # Special case: `sides = [a, b, c]` parses as a bracketed list.
-                if key == 'sides' and self.peek().type == TokenType.LBRACKET:
-                    val = self.parse_face_ref_list()
-                else:
-                    val = self.parse_value()
-                if key == 'hidden':
-                    # Editor flag, not a VMF keyvalue.
-                    ent.hidden = _truthy(val)
-                    continue
-                ent.keyvalues.append(KeyValue(key, val))
-                continue
-
-            self.error("expected key=value, 'brush', 'output', 'place', or '}'", t)
-
-        self.expect(TokenType.RBRACE)
+        key = _parse_entity_part6(self, ent)
 
         # Phase 4.1: validate keyvalues against the FGD (warnings only).
         if self.fgd is not None and self.fgd.is_known(classname):
@@ -3328,42 +3537,9 @@ class Parser:
         disp = Displacement(name=name)
 
         while self.peek().type != TokenType.RBRACE:
-            t = self.peek()
-
-            # paint at (x y z) radius R height H [falloff F]
-            # paint_alpha at (x y z) radius R alpha N [falloff F]
-            if t.type == TokenType.IDENT and t.value in ('paint', 'paint_alpha'):
-                paint = self.parse_paint(t.value == 'paint_alpha')
-                disp.paints.append(paint)
-                continue
-
-            # Sub-blocks: normals { ... }, distances { ... }, alphas { ... },
-            # triangle_tags { ... }, offsets { ... }, offset_normals { ... }
-            if t.type == TokenType.IDENT and t.value in (
-                    'normals', 'distances', 'alphas', 'triangle_tags',
-                    'offsets', 'offset_normals'):
-                block_name = self.advance().value
-                rows = self._parse_row_block()
-                if block_name == 'normals':
-                    disp.normals_rows = rows
-                elif block_name == 'distances':
-                    disp.distances_rows = rows
-                elif block_name == 'alphas':
-                    disp.alphas_rows = rows
-                elif block_name == 'triangle_tags':
-                    disp.triangle_tags_rows = rows
-                elif block_name == 'offsets':
-                    disp.offsets_rows = rows
-                elif block_name == 'offset_normals':
-                    disp.offset_normals_rows = rows
-                continue
-
-            # allowed_verts { "10" "-1 -1 -1 ..." } — count followed by flags.
-            # Kept verbatim: Source's encoding is a per-surface list of up to
-            # 10 allowed vertices, not a per-vertex grid.
-            if t.type == TokenType.IDENT and t.value == 'allowed_verts':
-                self.advance()
-                disp.allowed_verts_rows = self._parse_allowed_verts_block()
+            _extract_result6 = _parse_displacement_part7(self, disp)
+            t = _extract_result6[2]
+            if _extract_result6[0] == 3:
                 continue
 
             # All other attributes are key = value
@@ -3439,29 +3615,7 @@ class Parser:
                     # parse errors. Now we use a brace/paren-depth-aware
                     # skip that consumes everything until the next
                     # key=value pair or the closing `}` of the displacement.
-                    self.record_error(
-                        class_name="unknown_displacement_attr",
-                        severity="warning",
-                        message=f"unknown displacement attribute {key!r} — skipping value",
-                    )
-                    # Skip the value: consume tokens until we see either
-                    # `IDENT EQUALS` (next key) at depth 0, or RBRACE
-                    # (end of displacement block).
-                    depth = 0
-                    while self.peek().type != TokenType.EOF:
-                        cur = self.peek()
-                        nxt = self.peek(1)
-                        if depth == 0 and cur.type == TokenType.IDENT and nxt.type == TokenType.EQUALS:
-                            break
-                        if depth == 0 and cur.type == TokenType.RBRACE:
-                            break
-                        if cur.type == TokenType.LPAREN or cur.type == TokenType.LBRACE or cur.type == TokenType.LBRACKET:
-                            depth += 1
-                        elif cur.type == TokenType.RPAREN or cur.type == TokenType.RBRACE or cur.type == TokenType.RBRACKET:
-                            if depth == 0:
-                                break   # unbalanced — bail
-                            depth -= 1
-                        self.advance()
+                    _parse_displacement_part8(self, key)
                 continue
 
             self.error(f"expected displacement attribute or '}}' in '{name}' block", t)
@@ -3583,10 +3737,8 @@ class Parser:
         #   "prefabs/x.mapdsl"       relative to the including file
         #   "/prefabs/x.mapdsl"      relative to the project root
         #   "${LIB}/x.mapdsl"        environment variable expansion
-        env_ok = True
-
-        def _expand_env(text: str, where: str) -> str:
-            nonlocal env_ok
+        def _expand_env(text: str, where: str) -> tuple[str, bool]:
+            env_ok = True
 
             def repl(mo):
                 nonlocal env_ok
@@ -3600,80 +3752,14 @@ class Parser:
                     )
                     return ""
                 return os.environ[var]
-            return re.sub(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}', repl, text)
+            return re.sub(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}', repl, text), env_ok
 
-        path = _expand_env(path, 'include')
-        if not env_ok:
-            # The path cannot resolve without the variable — a second
-            # "file not found" for the mangled path helps nobody.
-            return
-
-        if path.startswith('/'):
-            base = self._root_dir or os.getcwd()
-            path = os.path.join(base, path.lstrip('/'))
-        elif not os.path.isabs(path):
-            base = self._current_dir or os.getcwd()
-            path = os.path.join(base, path)
-
-        if not os.path.exists(path):
-            self.record_error(
-                class_name="include_not_found",
-                message=f'include: file not found: {path!r}',
-            )
-            return
-
-        abs_path = os.path.abspath(path)
-
-        # Circular include detection.
-        if abs_path in self._include_stack:
-            chain = " → ".join(self._include_stack + [abs_path])
-            self.record_error(
-                class_name="circular_include",
-                message=f'circular include: {chain}',
-            )
-            return
-
-        # Read and parse the included file.
-        try:
-            with open(path, 'r', encoding='utf-8') as f:
-                included_source = f.read()
-        except Exception as e:
-            self.record_error(
-                class_name="include_read_error",
-                message=f'include: could not read {path!r}: {e}',
-            )
-            return
-
-        # Parse the included source into a sub-AST.
-        self._include_stack.append(abs_path)
-        sub_tokens = lex(included_source)
-        sub_parser = Parser(sub_tokens)
-        # Share the brush and prefab registries.
-        sub_parser._brush_registry = self._brush_registry
-        sub_parser._prefab_registry = self._prefab_registry
-        sub_parser._include_stack = self._include_stack
-        # Nested includes resolve against THIS file's directory; a leading
-        # `/` keeps resolving against the top-level project root.
-        sub_parser._root_dir = self._root_dir
-        sub_parser._current_dir = os.path.dirname(abs_path)
-        sub_parser.fgd = self.fgd
-        sub_ast = sub_parser.parse()
-        self._include_stack.pop()
-
-        # §9.4.2: `as <ns>` prefixes every declaration with `<ns>.`.
-        if namespace:
-            self._apply_namespace(sub_ast, namespace)
-        else:
-            # Un-namespaced merges share one namespace: two prefabs with the
-            # same name would silently shadow each other.
-            existing = {pf.name for pf in m.prefabs}
-            for pf in sub_ast.prefabs:
-                if pf.name in existing:
-                    self.record_error(
-                        class_name="name_collision",
-                        message=f"include: prefab {pf.name!r} is already "
-                                "defined — use `as <namespace>` to keep both",
-                    )
+        _extract_result7 = _parse_include_part9(_expand_env, path, self, os, namespace, m)
+        if _extract_result7[0] == 1:
+            return _extract_result7[1]
+        path = _extract_result7[2]
+        sub_parser = _extract_result7[3]
+        sub_ast = _extract_result7[4]
 
         # Merge errors from the sub-parser.
         self.errors.extend(sub_parser.errors)

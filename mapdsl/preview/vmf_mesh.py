@@ -697,69 +697,7 @@ def _chebyshev_center(halfspaces: np.ndarray) -> np.ndarray:
     return None  # caller falls back to centroid
 
 
-def solid_to_mesh(solid: Solid) -> trimesh.Trimesh:
-    """Convert a VMF Solid into a watertight trimesh.Trimesh.
-
-    If any side has displacement info, the displacement surface is
-    tessellated into a height-mapped mesh and replaces that face.
-
-    Pipeline:
-        1. Check for displacement sides — tessellate them.
-        2. For non-displacement sides: half-space intersection → ConvexHull
-        3. If displacement exists, replace the flat face with the tessellated mesh.
-    """
-    # Check if any side has displacement info.
-    disp_sides = [s for s in solid.sides if s.dispinfo is not None]
-
-    if disp_sides:
-        # Build the base brush mesh (flat), then replace displacement faces.
-        halfspaces, centroid = _sides_to_halfspaces(solid.sides)
-        interior = _chebyshev_center(halfspaces)
-        if interior is None:
-            interior = centroid.copy()
-
-        try:
-            hs = HalfspaceIntersection(halfspaces, interior)
-            verts = hs.intersections
-            if len(verts) < 4 or not np.all(np.isfinite(verts)):
-                raise BrushGeometryError("degenerate base brush for displacement")
-            hull = ConvexHull(verts)
-        except Exception as e:
-            raise BrushGeometryError(
-                f"solid id={solid.solid_id} displacement base failed: {e}"
-            ) from e
-
-        # Start with the flat brush mesh.
-        mesh = trimesh.Trimesh(vertices=verts, faces=hull.simplices, process=False)
-        repair.fix_winding(mesh)
-        repair.fix_normals(mesh)
-
-        # For each displacement side, tessellate it and append the triangles.
-        for side in disp_sides:
-            disp_mesh = tessellate_displacement(side)
-            if disp_mesh is not None:
-                # Append the displacement mesh's vertices and faces.
-                # The displacement surface replaces the flat face — we just
-                # add the tessellated geometry. The renderer's Z-buffer will
-                # handle visibility (flat face is behind the displaced surface).
-                mesh = trimesh.util.concatenate([mesh, disp_mesh])
-
-        # Apply entity origin offset.
-        if np.any(solid.entity_origin != 0):
-            mesh.apply_translation(solid.entity_origin)
-
-        mesh.metadata.update({
-            "solid_id": solid.solid_id,
-            "entity_classname": solid.entity_classname,
-            "entity_targetname": solid.entity_targetname,
-            "materials": [s.material for s in solid.sides],
-        })
-        return mesh
-
-    # Standard (non-displacement) brush conversion.
-    halfspaces, centroid = _sides_to_halfspaces(solid.sides)
-
-    # Try the Chebyshev center first; fall back to the centroid if LP fails.
+def _solid_to_mesh_part1(halfspaces, centroid, solid, hs, hull):
     interior = _chebyshev_center(halfspaces)
     if interior is None:
         # The centroid may be ON a plane; nudge it inward by averaging with
@@ -831,7 +769,76 @@ def solid_to_mesh(solid: Solid) -> trimesh.Trimesh:
         "materials": [s.material for s in solid.sides],
     })
 
-    return mesh
+    return (1, mesh)
+    return (0, None)
+
+
+def solid_to_mesh(solid: Solid) -> trimesh.Trimesh:
+    """Convert a VMF Solid into a watertight trimesh.Trimesh.
+
+    If any side has displacement info, the displacement surface is
+    tessellated into a height-mapped mesh and replaces that face.
+
+    Pipeline:
+        1. Check for displacement sides — tessellate them.
+        2. For non-displacement sides: half-space intersection → ConvexHull
+        3. If displacement exists, replace the flat face with the tessellated mesh.
+    """
+    # Check if any side has displacement info.
+    disp_sides = [s for s in solid.sides if s.dispinfo is not None]
+
+    if disp_sides:
+        # Build the base brush mesh (flat), then replace displacement faces.
+        halfspaces, centroid = _sides_to_halfspaces(solid.sides)
+        interior = _chebyshev_center(halfspaces)
+        if interior is None:
+            interior = centroid.copy()
+
+        try:
+            hs = HalfspaceIntersection(halfspaces, interior)
+            verts = hs.intersections
+            if len(verts) < 4 or not np.all(np.isfinite(verts)):
+                raise BrushGeometryError("degenerate base brush for displacement")
+            hull = ConvexHull(verts)
+        except Exception as e:
+            raise BrushGeometryError(
+                f"solid id={solid.solid_id} displacement base failed: {e}"
+            ) from e
+
+        # Start with the flat brush mesh.
+        mesh = trimesh.Trimesh(vertices=verts, faces=hull.simplices, process=False)
+        repair.fix_winding(mesh)
+        repair.fix_normals(mesh)
+
+        # For each displacement side, tessellate it and append the triangles.
+        for side in disp_sides:
+            disp_mesh = tessellate_displacement(side)
+            if disp_mesh is not None:
+                # Append the displacement mesh's vertices and faces.
+                # The displacement surface replaces the flat face — we just
+                # add the tessellated geometry. The renderer's Z-buffer will
+                # handle visibility (flat face is behind the displaced surface).
+                mesh = trimesh.util.concatenate([mesh, disp_mesh])
+
+        # Apply entity origin offset.
+        if np.any(solid.entity_origin != 0):
+            mesh.apply_translation(solid.entity_origin)
+
+        mesh.metadata.update({
+            "solid_id": solid.solid_id,
+            "entity_classname": solid.entity_classname,
+            "entity_targetname": solid.entity_targetname,
+            "materials": [s.material for s in solid.sides],
+        })
+        return mesh
+
+    # Standard (non-displacement) brush conversion.
+    halfspaces, centroid = _sides_to_halfspaces(solid.sides)
+
+    # Try the Chebyshev center first; fall back to the centroid if LP fails.
+    _extract_result = _solid_to_mesh_part1(halfspaces, centroid, solid, hs, hull)
+    if _extract_result[0] == 1:
+        return _extract_result[1]
 
 
 def parse_vmf_to_meshes(path: str) -> list[trimesh.Trimesh]:
