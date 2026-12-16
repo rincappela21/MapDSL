@@ -109,8 +109,13 @@ are internal consolidation, not layout.
 - [x] Replace the discontinuous AABB bucketing in the oracle and guard with a
       real 1 HU tolerance
 - [ ] Two `wedge_shear` solids are still claimed by `prism_shear` and
-      rejected (the cap pair is not the triangular end); fix the cap
-      selection or let the wedge path win first
+      rejected (the cap pair is not the triangular end).  General cap-pair
+      selection alone regressed (12 rejections: it claimed more wedges it could
+      not reproduce) and was reverted.  The next attempt needs a real 3D shear
+      fit: with the cap normal `N`, the extrusion vector `V` and `H = V . N`,
+      solve a unit-diagonal `S` from `S e = V/H` and `S^T N = (N . V/H) e`,
+      then emit `prism(S^-1 P_proj, H, axis, shear=S)` and reject candidates
+      whose profile area x height does not match the solid volume.
 - [ ] `interact_bevel_near_subtract` (chamfer) and
       `transform_shear_cyl_1` (rotated+sheared cylinder) remain
 - [ ] Small committed real-world fixtures; large-map runs stay opt-in

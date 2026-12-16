@@ -26,7 +26,8 @@ A living index of what is still open. The full feature-gap list is in
   guard and fall back to `raw` (**85.4%** helper coverage with the guard on,
   measured after the sheared-prism fix). Remaining: two `wedge_shear` solids
   mis-claimed by `prism_shear`, one chamfer near a subtract cutter, and one
-  rotated+sheared cylinder.
+  rotated+sheared cylinder. The wedge fix needs a general 3D shear fit (see
+  `PLAN.md`); cap-selection heuristics alone regressed and were reverted.
 - Per-face `uaxis`/`vaxis` are not carried through recognized helper forms, so
   they are re-derived on emission.
 - Large real-map fixtures live in the ignored `tests/out/`; a clean clone cannot
