@@ -156,7 +156,10 @@ are internal consolidation, not layout.
    - [x] Reverse path: explicit `uaxis`/`vaxis`/rotation are written back as
          `face <sel> { ... }` overrides on recognized solids (axis-aligned
          faces; non-axis faces keep derived axes)
-5. Asset/preview gaps and the missing `vmfdsl` subcommands
+5. Displacements
+   - [x] Multi-face displacements: the reverse converter returns every
+         displaced side and emits the base once with one block per face
+6. Asset/preview gaps and the missing `vmfdsl` subcommands
 
 ---
 

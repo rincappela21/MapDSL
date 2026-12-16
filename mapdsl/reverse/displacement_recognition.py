@@ -59,6 +59,18 @@ class DispRec:
     flags: int = 0
 
 
+@dataclass
+class DispSet:
+    """All displacement faces carried by one solid.
+
+    A VMF brush can put dispinfo on several of its sides.  Each entry in
+    `drops` is a DispRec describing one face; `base_box` belongs to the shared
+    base brush.
+    """
+    drops: list = field(default_factory=list)
+    base_box: object = None
+
+
 # ============================================================================
 # Lazy imports from vmf_to_mapdsl (to avoid circular imports)
 # ============================================================================
@@ -131,61 +143,55 @@ def _selector_for_normal(normal) -> Optional[str]:
     return "normal({:.6g} {:.6g} {:.6g})".format(nx, ny, nz)
 
 
-def recognize_displacement(solid) -> Optional[DispRec]:
-    """Recognize a brush with a displacement on exactly one face.
+def recognize_displacement(solid) -> Optional[DispSet]:
+    """Recognize every displacement face on a brush.
 
-    The base may be any convex brush (box, prism, wedge, sheared thing) — the
-    old version required `recognize_box`, which silently dropped every terrain
-    brush built on an extruded prism.  When the base is not a box the caller
-    emits it as a named brush and references it, so the shape is preserved by
-    whatever recognizer does fit it.
+    The base may be any convex brush (box, prism, wedge, sheared thing).  A
+    brush can carry dispinfo on more than one side; all of them are returned
+    in one DispSet so the caller emits the base once and references it from
+    each `displacement` block.
 
-    Returns DispRec on success, None on miss.
+    Returns DispSet on success, None when the solid has no displacement.
     """
     deps = _get_deps()
     _side_normal_robust = deps['_side_normal_robust']
     recognize_box = deps['recognize_box']
 
-    disp_idx = None
-    for i, side in enumerate(solid.sides):
-        if getattr(side, 'dispinfo', None) is not None:
-            if disp_idx is not None:
-                return None      # several disp faces: not expressible yet
-            disp_idx = i
-    if disp_idx is None:
+    disp_sides = [(i, s) for i, s in enumerate(solid.sides)
+                  if getattr(s, 'dispinfo', None) is not None]
+    if not disp_sides:
         return None
 
-    disp_side = solid.sides[disp_idx]
-    disp_normal = _side_normal_robust(disp_side)
-    if disp_normal is None:
-        return None
-    selector = _selector_for_normal(disp_normal)
-    if selector is None:
-        return None
+    drops = []
+    for disp_idx, disp_side in disp_sides:
+        disp_normal = _side_normal_robust(disp_side)
+        if disp_normal is None:
+            return None
+        selector = _selector_for_normal(disp_normal)
+        if selector is None:
+            return None
+        info = disp_side.dispinfo or {}
+        startpos = info.get("startposition")
+        if startpos is not None:
+            startpos = tuple(float(c) for c in startpos)
+        drops.append(DispRec(
+            base_box=None,
+            disp_side_index=disp_idx,
+            disp_face_selector=selector,
+            power=int(info.get("power", 3)),
+            lightmapscale=int(getattr(disp_side, 'lightmapscale', 0) or 0),
+            mat=disp_side.material,
+            normals_rows=_extract_disp_rows(info, "normals"),
+            distances_rows=_extract_disp_rows(info, "distances"),
+            alphas_rows=_extract_disp_rows(info, "alphas"),
+            triangle_tags_rows=_extract_disp_rows(info, "triangle_tags"),
+            offsets_rows=_extract_disp_rows(info, "offsets"),
+            offset_normals_rows=_extract_disp_rows(info, "offset_normals"),
+            allowed_verts=list(info.get("allowed_verts") or []),
+            startposition=startpos,
+            elevation=float(info.get("elevation") or 0.0),
+            subdiv=bool(info.get("subdiv")),
+            flags=int(info.get("flags") or 0),
+        ))
 
-    info = disp_side.dispinfo or {}
-    box = recognize_box(solid)
-
-    startpos = info.get("startposition")
-    if startpos is not None:
-        startpos = tuple(float(c) for c in startpos)
-
-    return DispRec(
-        base_box=box,
-        disp_side_index=disp_idx,
-        disp_face_selector=selector,
-        power=int(info.get("power", 3)),
-        lightmapscale=int(getattr(disp_side, 'lightmapscale', 0) or 0),
-        mat=disp_side.material,
-        normals_rows=_extract_disp_rows(info, "normals"),
-        distances_rows=_extract_disp_rows(info, "distances"),
-        alphas_rows=_extract_disp_rows(info, "alphas"),
-        triangle_tags_rows=_extract_disp_rows(info, "triangle_tags"),
-        offsets_rows=_extract_disp_rows(info, "offsets"),
-        offset_normals_rows=_extract_disp_rows(info, "offset_normals"),
-        allowed_verts=list(info.get("allowed_verts") or []),
-        startposition=startpos,
-        elevation=float(info.get("elevation") or 0.0),
-        subdiv=bool(info.get("subdiv")),
-        flags=int(info.get("flags") or 0),
-    )
+    return DispSet(drops=drops, base_box=recognize_box(solid))

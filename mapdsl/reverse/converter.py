@@ -79,7 +79,7 @@ from mapdsl.reverse.box_recognition import (
 )
 # Displacement recognition (extracted to separate module)
 from mapdsl.reverse.displacement_recognition import (
-    DispRec, recognize_displacement,
+    DispRec, DispSet, recognize_displacement,
     _face_selector_for_normal, _extract_disp_rows,
 )
 # Wedge recognition (extracted to separate module)
@@ -3963,37 +3963,44 @@ class MapDSLEmitter:
                     return False
         return True
 
-    def _emit_displacement(self, solid, disp: DispRec,
-                           name: Optional[str], indent: str,
+    def _emit_displacement(self, solid, disp, name: Optional[str], indent: str,
                            is_detail: bool = False) -> str:
-        """Emit a `displacement "name" { base = ...; face = ...; ... }` block.
+        """Emit the base brush once and one `displacement` block per face.
 
-        The per-vertex grids are written back verbatim.  A displacement that
-        keeps only its base geometry (the old behaviour: rows as comments) is
-        a *flat* surface, which silently flattens every hill in the map — this
-        is the single most damaging loss the reverse converter had.
-
-        When the base is not an axis-aligned box, the base brush is emitted
-        as an exact named brush and referenced with `base = ref(...)`; that
-        keeps the base's real sides (materials, UVs) instead of guessing.
+        A brush can carry dispinfo on several sides.  With more than one face
+        the base is emitted once as a named brush and referenced by every
+        block; a single box base stays inline as before.
         """
+        drops = getattr(disp, 'drops', None)
+        if drops is None:
+            drops = [disp]
+        base_box = getattr(disp, 'base_box', None)
+
         lines: list[str] = []
-        if disp.base_box is not None:
-            base_expr = (f"box(({self._fmt_pt(disp.base_box.min)}) "
-                         f"({self._fmt_pt(disp.base_box.max)}))")
-            disp_name = name
-            # Displacements don't support `func = detail` (the displacement
-            # block is its own top-level decl, not a brush).  Preserve the
-            # intent as a comment.
+        multi = len(drops) > 1
+        if base_box is not None and not multi:
+            base_expr = (f"box(({self._fmt_pt(base_box.min)}) "
+                         f"({self._fmt_pt(base_box.max)}))")
+            disp_names = [name]
             if is_detail:
-                lines.append(f"{indent}// (was func_detail — re-apply manually)")
+                lines.append(f"{indent}// (was func_detail - re-apply manually)")
         else:
             base_name = name or f"disp_base_{getattr(solid, 'solid_id', 0)}"
             lines.append(self._emit_raw_brush(solid, base_name, indent,
                                               is_detail=is_detail))
             base_expr = f'ref("{base_name}")'
-            disp_name = f"{base_name}_disp"
+            disp_names = ([f"{base_name}_disp_{i}" for i in range(len(drops))]
+                          if multi else [f"{base_name}_disp"])
 
+        for drop, disp_name in zip(drops, disp_names):
+            lines.append(self._emit_one_displacement(drop, base_expr,
+                                                     disp_name, indent))
+        return "\n".join(lines)
+
+    def _emit_one_displacement(self, disp, base_expr: str,
+                               disp_name: Optional[str], indent: str) -> str:
+        """One `displacement "name" { base = ...; face = ...; grids }` block."""
+        lines: list[str] = []
         lines.append(f"{indent}displacement {self._fmt_name(disp_name, required=True)}{{")
         lines.append(f"{indent}    base = {base_expr}")
         lines.append(f"{indent}    face = {disp.disp_face_selector}")
@@ -4002,9 +4009,9 @@ class MapDSLEmitter:
             lines.append(f"{indent}    lightmapscale = {disp.lightmapscale}")
         if disp.mat:
             lines.append(f'{indent}    mat = "{disp.mat}"')
-        # `startposition` is what addresses row0/col0 on the surface.  Carrying
-        # the source value (instead of re-deriving it) is what makes the grids
-        # below land on the same vertices they came from.
+        # `startposition` addresses row0/col0 on the surface.  Carrying the
+        # source value (instead of re-deriving it) makes the grids land on the
+        # same vertices they came from.
         if disp.startposition is not None:
             lines.append(f"{indent}    startposition = "
                          f"({self._fmt_pt(disp.startposition)})")
@@ -4047,8 +4054,6 @@ class MapDSLEmitter:
             lines.append(f"{indent}    }}")
         lines.append(f"{indent}}}")
         return "\n".join(lines)
-
-    # ---- Entity emission --------------------------------------------------
 
     def _format_spawnflags(self, ent: VmfEntity) -> str:
         """Spawnflags as names when the FGD describes the class, else a number.

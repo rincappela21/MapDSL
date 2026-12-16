@@ -60,6 +60,8 @@ All notable changes to MapDSL. The format follows [Keep a Changelog](https://kee
 - Displacement `lightmapscale` survives the VMF round-trip.
 - `union()` no longer consumes its own result.
 - Displacements survive winding correction.
+- Multi-face displacements round-trip: a brush with dispinfo on several sides is
+  emitted as one base brush plus one `displacement` block per face.
 - Malformed brush-helper arguments (wrong arity, impossible shape) are compile
   errors instead of Python tracebacks.
 - Sheared prisms/cylinders are recovered from the wall planes on the tilted cap

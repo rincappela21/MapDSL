@@ -47,9 +47,9 @@ operation — `A = (0 0 0)-(128 128 128)`, `B = (64 64 0)-(192 192 128)`.*
   faces, and `power` outside 2–4
 - `subdiv = true` emits the flag but does not change the emitted grid —
   Source performs the subdivision at compile time
-- A brush carrying displacements on **more than one face** is not expressible
-  yet: `displacement` blocks attach one face each, and the reverse converter
-  skips such a brush's displacements rather than guessing which is which
+- A brush carrying displacements on **more than one face** is supported: the
+  reverse converter emits the base brush once and one `displacement` block per
+  face, each referencing it (covered by `tests/unit/test_displacement_multi.py`)
 - Slanted faces work through `face = normal(nx ny nz)`; the grid is built in
   the face's own frame, so it is correct for a slope and not just an
   axis-aligned face. Faces that are quads but not rectangles (clipped
