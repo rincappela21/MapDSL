@@ -15,6 +15,9 @@ All notable changes to MapDSL. The format follows [Keep a Changelog](https://kee
   lexer, parser, brush helpers and emitter, plus a wrapper around the legacy
   regression script; coverage configuration.
 - `ruff` configuration (correctness rules first) and a CI lint job.
+- Declarative reverse-recognizer registry (`reverse/registry.py`): the
+  dispatch order is one pinned table instead of an if-chain, with per-variant
+  suppression keys preserved.
 - `requirements-dev.txt`.
 - README, LICENSE (MPL-2.0), CONTRIBUTING, a consolidated `docs/` tree and a cleanup plan.
 - Regression check for destructive grid snapping.

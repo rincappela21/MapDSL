@@ -78,6 +78,9 @@ asset tables remain hand-maintained and are tracked in `KNOWN_ISSUES.md`.
       axis aliases, plane normal, unsigned plane key, 2D projection/AABB
       (now used by scatter, face_ref, displacement, brush_helpers and the
       emitter's duplicate-plane validator)
+- [x] Declarative reverse-recognizer registry (`reverse/registry.py`): one
+      ordered table replaces the dispatch if-chain while keeping each
+      variant's suppression key (order pinned by tests)
 - [ ] Extract the remaining shared modules: VMF key-value writing and error
       helpers
 - [ ] Unify overlapping helper implementations (cylinder -> prism, wedge,

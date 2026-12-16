@@ -19,6 +19,9 @@ A living index of what is still open. The full feature-gap list is in
 
 ## Reverse converter (VMF -> MapDSL)
 
+- Recognizer dispatch is first-match, not fidelity-ranked: when two fits both
+  look valid, the earlier one in `reverse/registry.py` wins. The registry is
+  the place to add a cheap candidate score later.
 - 27 solids on the 91-fixture corpus are rejected by the self-validation guard
   and fall back to `raw` (~75% helper coverage). Highest-value fix: canonical
   R·S factorization for sheared boxes.

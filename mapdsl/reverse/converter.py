@@ -34,6 +34,7 @@ from collections import Counter, defaultdict, deque
 from mapdsl.frontend.ast_nodes import Coord, Brush
 import mapdsl.midend.brush_helpers as brush_helpers
 from mapdsl.midend.brush_helpers import _halfspaces_to_brush
+from mapdsl.reverse.registry import RecognizerSpec
 from scipy.optimize import linprog
 from scipy.spatial import HalfspaceIntersection
 
@@ -2992,6 +2993,12 @@ class MapDSLEmitter:
     # the sheared attempt) but share their family's counter, which is what the
     # fidelity report measures; the guard's rejection path must reverse the
     # same counter it incremented.
+    def _chamfer_kind(self, record) -> str:
+        """Reported kind for a chamfer candidate: legacy mode splits it."""
+        if self.legacy_emit:
+            return 'bevel' if record.is_bevel else 'clip'
+        return 'chamfer'
+
     _STAT_KEY = {
         'prism_shear': 'prism',
         'wedge_rot': 'wedge',
@@ -3177,6 +3184,89 @@ class MapDSLEmitter:
         self._validation_cache[cache_key] = ok
         return ok
 
+    def _recognizer_specs(self) -> tuple:
+        """Single-solid recognizers in priority order.
+
+        The order is load-bearing: a more specific fit must run before a more
+        general one that would also accept the same solid.  Each entry is a
+        registry.RecognizerSpec; see the comments for why neighbouring
+        entries are ordered the way they are.
+        """
+        return (
+            # Displacements are not brushes; nothing else understands dispinfo.
+            RecognizerSpec('displacement', 'displacement', 'use_disp',
+                           recognize_displacement, '_emit_displacement',
+                           family='displacement'),
+            # Plain cylinder first. The sheared/rotated variants have their
+            # own keys, so a wrong plain claim cannot block them on retry.
+            RecognizerSpec('cylinder', 'cylinder', 'use_phase5',
+                           recognize_cylinder, '_emit_cylinder',
+                           family='cylinder',
+                           accept=lambda r: getattr(r, 'shear', None) is None),
+            RecognizerSpec('cylinder_shear', 'cylinder_shear', 'use_phase5',
+                           recognize_cylinder_sheared, '_emit_cylinder',
+                           family='cylinder'),
+            RecognizerSpec('cylinder_rot', 'cylinder_rot', 'use_phase5',
+                           recognize_cylinder_rotated, '_emit_cylinder',
+                           family='cylinder'),
+            RecognizerSpec('wedge', 'wedge', 'use_phase5',
+                           recognize_wedge, '_emit_wedge', family='wedge'),
+            RecognizerSpec('wedge_rot', 'wedge_rot', 'use_phase5',
+                           recognize_wedge_rotated, '_emit_wedge',
+                           family='wedge'),
+            # Rotated/sheared box BEFORE the sheared wedge/prism fits: a
+            # sheared box has six antiparallel faces, which those fits also
+            # accept and model badly.
+            RecognizerSpec('angled_wall', 'angled_wall', 'use_phase6',
+                           recognize_rotated_box, '_emit_box',
+                           family='angled_wall',
+                           accept=lambda r: (getattr(r, 'angle', None) is not None
+                                             or getattr(r, 'shear', None) is not None)),
+            RecognizerSpec('wedge_shear', 'wedge_shear', 'use_phase5',
+                           recognize_wedge_sheared, '_emit_wedge',
+                           family='wedge'),
+            # Legacy single-axis angled wall: kept after the general rotated
+            # box for its specific recovery logic.
+            RecognizerSpec('aw_simple', 'aw_simple', 'use_phase6',
+                           recognize_angled_wall, '_emit_angled_wall',
+                           family='angled_wall'),
+            # Prism BEFORE chamfer: a 5-6 face prism can match a chamfer.
+            RecognizerSpec('prism', 'prism', 'use_phase6',
+                           recognize_prism, '_emit_prism', family='prism'),
+            RecognizerSpec('prism_shear', 'prism_shear', 'use_phase6',
+                           recognize_prism_sheared, '_emit_prism',
+                           family='prism'),
+            # Chamfer reports bevel/clip in legacy mode, so its key and kind
+            # are dynamic and its adapter does the stats accounting.
+            RecognizerSpec(lambda r: self._chamfer_kind(r),
+                           lambda r: self._chamfer_kind(r), 'use_phase6',
+                           recognize_chamfer, '_emit_chamfer_candidate'),
+            # Tapered box: six faces, one cap pair of a different size.
+            RecognizerSpec('frustum', 'frustum', 'use_phase6',
+                           recognize_frustum, '_emit_frustum',
+                           family='frustum'),
+            RecognizerSpec('box', 'box', 'use_box',
+                           recognize_box, '_emit_box', family='box'),
+        )
+
+    def _emit_chamfer_candidate(self, solid, ch, name, indent,
+                                is_detail: bool = False) -> str:
+        """Emit a chamfer record as chamfer(), or bevel()/clip() in legacy mode."""
+        if not self.legacy_emit:
+            self.stats['chamfer'] += 1
+            return self._emit_chamfer(solid, ch, name, indent,
+                                      is_detail=is_detail)
+        if ch.is_bevel:
+            self.stats['bevel'] += 1
+            rec = BevelRec(min=ch.min, max=ch.max, edge=ch.edge,
+                           amount=ch.amount, material=ch.material)
+            return self._emit_bevel(solid, rec, name, indent,
+                                    is_detail=is_detail)
+        self.stats['clip'] += 1
+        rec = ClipRec(min=ch.min, max=ch.max, point=ch.point, normal=ch.normal,
+                      keep=ch.keep, material=ch.material)
+        return self._emit_clip(solid, rec, name, indent, is_detail=is_detail)
+
     def _emit_solid_dispatch(self, solid, name: Optional[str] = None,
                              indent: str = "",
                              is_entity_brush: bool = False) -> tuple:
@@ -3184,213 +3274,37 @@ class MapDSLEmitter:
 
         Returns (text, was_recognized: bool, kind: str).
 
-        Tries (in order — this order is load-bearing, see the comments at the
-        two blocks that were moved for it):
-          1. displacement recognizer (Phase 4)
-          2. cylinder recognizer (Phase 5 — plain, sheared, rotated)
-          3. wedge recognizer (Phase 5 — plain, rotated)
-          4. rotated/sheared box (Phase 6 — the unified box recognizer; runs
-             before the sheared wedge/prism attempts, which also accept a
-             sheared box's six antiparallel faces and fit it badly)
-          5. sheared wedge (Phase 5 — edge-vector approach)
-          6. angled_wall (Phase 6 — single-axis rotated box, legacy fallback)
-          7. prism recognizer (Phase 6 — extruded convex polygon, plain then
-             sheared; BEFORE chamfer, which a 5-6-face prism can match)
-          8. chamfer recognizer (Phase 6/D — emits chamfer(), or bevel()/clip()
-             in legacy_emit mode)
-          9. frustum recognizer (Phase 5.4 — tapered box)
-         10. box recognizer (Phase 2)
-         11. raw `side { ... }` fallback
-
-        Each strategy has its own suppression key (`self._suppress`), so the
-        caller can retire one recognizer and ask again without losing the
-        others; the variants that share a family counter are listed in
-        `_STAT_KEY`.
+        Candidates are tried in the order declared by `_recognizer_specs()`
+        (the order is load-bearing; each entry there explains its position).
+        Every variant keeps its own suppression key, so the guard in
+        `emit_solid()` can reject one candidate and ask again without losing
+        the rest of the family.  The variants that share a family counter are
+        listed in `_STAT_KEY`.  When nothing matches, the exact raw side data
+        is emitted as the fallback.
         """
         # Detect func_detail attribute (per design doc §4.7 — func_detail
         # entities unwrap to top-level world brushes with `func = detail`).
         is_detail = bool(getattr(solid, 'func_detail', False))
 
-        # Phase 4: try displacement first
-        if self.use_disp and 'displacement' not in self._suppress:
-            disp = recognize_displacement(solid)
-            if disp is not None:
-                self.stats['displacement'] += 1
-                return (self._emit_displacement(solid, disp, name, indent,
-                                                is_detail=is_detail),
-                        True, 'displacement')
-
-        # Phase 5: try cylinder (before box — cylinders have axis-aligned caps
-        # but their curved sides are non-axis-aligned, so they'd fail the box
-        # recognizer's axis-aligned-normal check anyway. But we try cylinder
-        # first to be safe.)
-        # Each recognizer VARIANT has its own suppression key, so a wrong plain
-        # claim (e.g. the axis-aligned recognizer on a sheared solid) no longer
-        # blocks the sheared/rotated attempt on the retry pass.  They share the
-        # `stats` counter with their family, which is what the fidelity report
-        # measures.
-        if self.use_phase5 and 'cylinder' not in self._suppress:
-            cyl = recognize_cylinder(solid)
-            if cyl is not None and getattr(cyl, 'shear', None) is None:
-                self.stats['cylinder'] += 1
-                return (self._emit_cylinder(solid, cyl, name, indent,
-                                            is_detail=is_detail),
-                        True, 'cylinder')
-        if self.use_phase5 and 'cylinder_shear' not in self._suppress:
-            # Try sheared cylinder (in-plane shear → sheared circle)
-            cyl_shear = recognize_cylinder_sheared(solid)
-            if cyl_shear is not None:
-                self.stats['cylinder'] = self.stats.get('cylinder', 0) + 1
-                return (self._emit_cylinder(solid, cyl_shear, name, indent,
-                                            is_detail=is_detail),
-                        True, 'cylinder_shear')
-        if self.use_phase5 and 'cylinder_rot' not in self._suppress:
-            # Q2: try rotated cylinder (non-axis-aligned)
-            cyl_rot = recognize_cylinder_rotated(solid)
-            if cyl_rot is not None:
-                self.stats['cylinder'] = self.stats.get('cylinder', 0) + 1
-                return (self._emit_cylinder(solid, cyl_rot, name, indent,
-                                            is_detail=is_detail),
-                        True, 'cylinder_rot')
-        if self.use_phase5 and 'wedge' not in self._suppress:
-            # Phase 5: try wedge (a wedge has 6 sides, 5 of which look
-            # axis-aligned — the box recognizer would fail because one of the
-            # 6 normals isn't axis-aligned, so this is safe to try after
-            # the cylinder and before the box).
-            wg = recognize_wedge(solid)
-            if wg is not None:
-                self.stats['wedge'] += 1
-                return (self._emit_wedge(solid, wg, name, indent,
-                                         is_detail=is_detail),
-                        True, 'wedge')
-        if self.use_phase5 and 'wedge_rot' not in self._suppress:
-            # Try rotated wedge (non-axis-aligned)
-            wg_rot = recognize_wedge_rotated(solid)
-            if wg_rot is not None:
-                self.stats['wedge'] += 1
-                return (self._emit_wedge(solid, wg_rot, name, indent,
-                                         is_detail=is_detail),
-                        True, 'wedge_rot')
-        # Phase 6: rotated box (unified box with angle). Tries
-        # recognize_rotated_box which handles both single-axis rotation
-        # (angled_wall output) and multi-axis rotation. If recognized,
-        # emits as box() with angle parameter.
-        #
-        # BEFORE the sheared wedge/prism attempts: a sheared box has six faces
-        # whose normals pair up antiparallel, which is exactly the input those
-        # recognizers also accept, and their fits are wildly off (~20% of the
-        # volume on byre 780).  The guard rejected them and the retry loop then
-        # recovered the box anyway, so this only saves two recompiles per solid
-        # — but it also keeps the reported claim counts honest, since a rejected
-        # candidate is decremented before the next strategy runs.
-        if self.use_phase6 and 'angled_wall' not in self._suppress:
-            rb = recognize_rotated_box(solid)
-            if rb is not None and (rb.angle is not None or
-                                   getattr(rb, 'shear', None) is not None):
-                self.stats['angled_wall'] = self.stats.get('angled_wall', 0) + 1
-                return (self._emit_box(solid, rb, name, indent,
-                                                is_detail=is_detail),
-                        True, 'angled_wall')
-        if self.use_phase5 and 'wedge_shear' not in self._suppress:
-            # Try sheared wedge (edge-vector approach)
-            wg_shear = recognize_wedge_sheared(solid)
-            if wg_shear is not None:
-                self.stats['wedge'] = self.stats.get('wedge', 0) + 1
-                return (self._emit_wedge(solid, wg_shear, name, indent,
-                                         is_detail=is_detail),
-                        True, 'wedge_shear')
-
-        if self.use_phase6 and 'aw_simple' not in self._suppress:
-            # Phase 6: angled_wall (single-axis rotated box). Kept for
-            # backward compatibility — recognize_rotated_box handles the
-            # general case, but angled_wall has specific recovery logic
-            # that may work when the general recognizer doesn't.
-            aw = recognize_angled_wall(solid)
-            if aw is not None:
-                self.stats['angled_wall'] += 1
-                return (self._emit_angled_wall(solid, aw, name, indent,
-                                                is_detail=is_detail),
-                        True, 'aw_simple')
-
-        # Phase 6: prism (extruded convex polygon) and its sheared variant.
-        # Must come BEFORE chamfer (a prism with axis-aligned sides could
-        # match chamfer if it has 5-6 axis faces + non-axis walls).
-        if self.use_phase6 and 'prism' not in self._suppress:
-            pr = recognize_prism(solid)
-            if pr is not None:
-                self.stats['prism'] += 1
-                return (self._emit_prism(solid, pr, name, indent,
-                                          is_detail=is_detail),
-                        True, 'prism')
-
-        if self.use_phase6 and 'prism_shear' not in self._suppress:
-            # Try sheared prism (Z-shift shear → tilted caps).  Separate key:
-            # a wrong plain-prism claim must not also suppress this one.
-            pr_shear = recognize_prism_sheared(solid)
-            if pr_shear is not None:
-                self.stats['prism'] = self.stats.get('prism', 0) + 1
-                return (self._emit_prism(solid, pr_shear, name, indent,
-                                          is_detail=is_detail),
-                        True, 'prism_shear')
-
-        if self.use_phase6 and 'chamfer' not in self._suppress:
-            # Phase C/D: unified chamfer recognizer.
-            # Emits chamfer() syntax by default (Phase D), or bevel()/clip()
-            # when legacy_emit=True (for backward-compatible round-trips).
-            ch = recognize_chamfer(solid)
-            if ch is not None:
-                # Counted once, under the syntax actually emitted.  The old
-                # code also bumped a bevel/clip ALIAS, which the guard's
-                # rejection path cannot undo (it reverses the primary key
-                # only), leaving a phantom count behind.
-                if self.legacy_emit:
-                    self.stats['bevel' if ch.is_bevel else 'clip'] += 1
-                else:
-                    self.stats['chamfer'] += 1
-
-                if self.legacy_emit:
-                    # Legacy mode: emit old bevel()/clip() syntax
-                    if ch.is_bevel:
-                        bevel_rec = BevelRec(
-                            min=ch.min, max=ch.max, edge=ch.edge,
-                            amount=ch.amount, material=ch.material)
-                        return (self._emit_bevel(solid, bevel_rec, name, indent,
-                                                  is_detail=is_detail),
-                                True, 'bevel')
-                    else:
-                        clip_rec = ClipRec(
-                            min=ch.min, max=ch.max, point=ch.point,
-                            normal=ch.normal, keep=ch.keep, material=ch.material)
-                        return (self._emit_clip(solid, clip_rec, name, indent,
-                                                is_detail=is_detail),
-                                True, 'clip')
-                else:
-                    # Unified mode: emit chamfer() syntax
-                    return (self._emit_chamfer(solid, ch, name, indent,
-                                               is_detail=is_detail),
-                            True, 'chamfer')
-
-        # Phase 5.4: tapered box (`frustum()`).  Six faces, one axis-aligned
-        # cap pair of a different size from the other: not a box (four sloped
-        # walls), not a prism (caps not congruent), not a wedge (five faces,
-        # one slope).  Tried before box, which needs all six normals axis
-        # aligned and so cannot claim it anyway.
-        if self.use_phase6 and 'frustum' not in self._suppress:
-            fr = recognize_frustum(solid)
-            if fr is not None:
-                self.stats['frustum'] = self.stats.get('frustum', 0) + 1
-                return (self._emit_frustum(solid, fr, name, indent,
-                                           is_detail=is_detail),
-                        True, 'frustum')
-
-        # Phase 2: try box
-        if self.use_box and 'box' not in self._suppress:
-            box = recognize_box(solid)
-            if box is not None:
-                self.stats['box'] += 1
-                return (self._emit_box(solid, box, name, indent,
-                                       is_detail=is_detail),
-                        True, 'box')
+        # One table, one loop: the recognizer competition is declared in
+        # _recognizer_specs() instead of an if-chain. Each variant keeps its
+        # own suppression key so the guard can reject one candidate and retry
+        # the next without losing the rest of the family.
+        for spec in self._recognizer_specs():
+            if not getattr(self, spec.gate, True):
+                continue
+            if isinstance(spec.key, str) and spec.key in self._suppress:
+                continue
+            record = spec.recognize(solid)
+            if not spec.accepts(record):
+                continue
+            if spec.resolve_key(record) in self._suppress:
+                continue
+            if spec.family is not None:
+                self.stats[spec.family] += 1
+            text = getattr(self, spec.emit)(solid, record, name, indent,
+                                            is_detail=is_detail)
+            return text, True, spec.resolve_kind(record)
 
         # Phase 1 fallback: raw sides
         self.stats['raw'] += 1
