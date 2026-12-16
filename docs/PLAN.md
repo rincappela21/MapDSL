@@ -81,6 +81,10 @@ asset tables remain hand-maintained and are tracked in `KNOWN_ISSUES.md`.
 - [x] Declarative reverse-recognizer registry (`reverse/registry.py`): one
       ordered table replaces the dispatch if-chain while keeping each
       variant's suppression key (order pinned by tests)
+- [x] Shared reverse cross-section module (`reverse/extrusion.py`): the 2D
+      half-plane clipper and cap-plane profile recovery used by the prism/
+      cylinder/wedge fits, plus cheap candidate self-checks (emitted volume,
+      cap congruence)
 - [ ] Extract the remaining shared modules: VMF key-value writing and error
       helpers
 - [ ] Unify overlapping helper implementations (cylinder -> prism, wedge,
@@ -121,6 +125,9 @@ are internal consolidation, not layout.
       be parallel to it).
 - [ ] `interact_bevel_near_subtract` (chamfer) and
       `transform_shear_cyl_1` (rotated+sheared cylinder) remain
+- [x] Per-shape characterization tests (`tests/unit/test_recognizer_characterization.py`):
+      compile a small shape, reverse it, assert the surviving helper family;
+      known gaps are non-strict xfails
 - [ ] Small committed real-world fixtures; large-map runs stay opt-in
 - [ ] Expand the fuzzer; track volume-delta severity, not just pass/fail
 
