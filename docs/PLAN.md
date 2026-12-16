@@ -140,7 +140,11 @@ are internal consolidation, not layout.
    - [x] Leak check on the AST (`check --leak`, `midend/leak_check.py`): grid
          flood fill from outside, exact convex-brush tests, coarse leak path,
          func_detail does not seal, auto-skybox is noted. Unit-tested.
-   - [ ] Visleaf estimate and func_detail suggestions
+   - [x] Vis/detail analysis (`check --vis`, `midend/vis_estimate.py`):
+         exact ray enclosure test lists world brushes that are safe to mark
+         `func = detail`. Unit-tested.
+   - [ ] True visleaf count (needs a BSP build; the enclosure analysis above
+         is the actionable part)
    - [ ] Optional `--bsp`: shell out to vbsp/vvis/vrad when a game dir exists
 2. Texture justify/rotate, `group`/`hidden` blocks, multi-face displacements
 3. Asset/preview gaps and the missing `vmfdsl` subcommands

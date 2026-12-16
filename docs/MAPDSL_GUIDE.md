@@ -610,6 +610,19 @@ python run.py check mymap.vmdsl --leak
 - The grid is adaptive (16 HU minimum, bounded to a few million cells), so it
   is a fast pre-compile check, not a replacement for VBSP.
 
+### Vis/Detail Analysis
+
+`check --vis` reports the structural/detail split and lists world brushes that
+are fully enclosed by other brushes:
+
+```
+python run.py check mymap.vmdsl --vis
+```
+
+An enclosed brush cannot be sealing the map, so marking it `func = detail` is
+safe and stops it from splitting visleaves. This is the actionable part of vis
+optimisation; an actual visleaf count would require building the BSP.
+
 ---
 
 ## 13. Texture Alignment
@@ -742,7 +755,7 @@ preview {
 
 ```
 python run.py compile input.vmdsl [-o output.vmf] [--fgd base.fgd]
-python run.py check input.vmdsl [--assets asset_db.json] [--fgd base.fgd] [--leak]
+python run.py check input.vmdsl [--assets asset_db.json] [--fgd base.fgd] [--leak] [--vis]
 python run.py preview input.vmf [-o output.png] [--size N] [--views ...] [--cutaway]
 python run.py vmf_to_mapdsl input.vmf -o output.vmdsl [--fgd base.fgd]
 ```

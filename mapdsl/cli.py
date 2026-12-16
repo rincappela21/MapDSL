@@ -138,6 +138,9 @@ def main():
     check_p.add_argument('--leak', action='store_true',
                          help='Also run a VBSP-style leak check (world brushes '
                               'must seal the entities / interior)')
+    check_p.add_argument('--vis', action='store_true',
+                         help='Also report vis/detail analysis (enclosed world '
+                              'brushes that are safe to mark func = detail)')
 
     preview_p = sub.add_parser('preview',
                                 help='Render .vmf to flat-shaded PNG (Phase 5)')
@@ -188,7 +191,8 @@ def main():
         sys.exit(0 if ok else 1)
     elif args.command == 'check':
         ok = validate_file(args.input, getattr(args, 'assets', None), config,
-                           fgd=fgd, leak=getattr(args, 'leak', False))
+                           fgd=fgd, leak=getattr(args, 'leak', False),
+                           vis=getattr(args, 'vis', False))
         sys.exit(0 if ok else 1)
     elif args.command == 'preview':
         _run_preview(args)
@@ -285,7 +289,7 @@ def _run_preview(args) -> None:
 
 
 def validate_file(input_path: str, asset_db_path: str = None, config=None,
-                  fgd=None, leak: bool = False):
+                  fgd=None, leak: bool = False, vis: bool = False):
     """Parse and validate a .vmdsl file against the asset database.
 
     `config` controls which diagnostics are shown / treated as fatal, and
@@ -326,6 +330,11 @@ def validate_file(input_path: str, asset_db_path: str = None, config=None,
             print(format_leak(result, input_path), file=sys.stderr)
             if result.leaked:
                 return False
+
+    if vis:
+        from mapdsl.midend.vis_estimate import analyze_vis, format_vis_report
+        print(format_vis_report(analyze_vis(ast.brushes, ast.entities)),
+              file=sys.stderr)
 
     # Run asset validation if DB is available
     if asset_db_path and Path(asset_db_path).exists():

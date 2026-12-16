@@ -28,6 +28,9 @@ All notable changes to MapDSL. The format follows [Keep a Changelog](https://kee
   the world brushes and reports a coarse path when it reaches an entity (or the
   interior). `func_detail` does not seal, and `skybox = auto` is reported as
   sealing at compile time.
+- Vis/detail analysis: `mapdsl check map.vmdsl --vis` uses exact ray enclosure
+  to list fully enclosed world brushes that are safe to mark `func = detail`
+  (they cannot be sealing the map and do split visleaves).
 - README, LICENSE (MPL-2.0), CONTRIBUTING, a consolidated `docs/` tree and a cleanup plan.
 - Regression check for destructive grid snapping.
 - `arch(..., origin=...)`; `func`/`grid` attributes on multi-brush helpers.
