@@ -4,6 +4,10 @@ All notable changes to MapDSL. The format follows [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-16
+
+First public snapshot of the compiler, reverse converter and preview renderer.
+
 ### Added
 - `pyproject.toml` with `mapdsl` and `vmf-to-mapdsl` console scripts.
 - Restructured `src/` into the `mapdsl` package: `frontend/` (lexer, parser,
@@ -119,6 +123,4 @@ All notable changes to MapDSL. The format follows [Keep a Changelog](https://kee
 - The root `vmf_to_mapdsl.py` shim and the stale `src/run_tests.py` smoke runner;
   `python -m mapdsl` / `python -m mapdsl.reverse.converter` replace them.
 
-## [0.1.0] - unreleased
 
-First public snapshot of the compiler, reverse converter and preview renderer.
