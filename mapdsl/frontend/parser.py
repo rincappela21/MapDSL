@@ -50,6 +50,26 @@ class _BrushRef:
         self.name = name
 
 
+# Texture alignment modes (spec §6.3): world/face/fit plus Hammer's justify
+# buttons (L/R/T/B/C, with `center` as an alias for C).
+ALIGN_MODES = frozenset({'world', 'face', 'fit'})
+JUSTIFY_MODES = frozenset({'L', 'R', 'T', 'B', 'C'})
+_ALIGN_ALIASES = {'center': 'C', 'left': 'L', 'right': 'R',
+                  'top': 'T', 'bottom': 'B'}
+ALL_ALIGN_MODES = ALIGN_MODES | JUSTIFY_MODES
+
+
+def _normalize_align(value) -> str | None:
+    """Return a canonical align mode, or None if it is not one."""
+    text = str(value).strip()
+    text = _ALIGN_ALIASES.get(text.lower(), text)
+    if text.lower() in ALIGN_MODES:
+        return text.lower()
+    if text.upper() in JUSTIFY_MODES:
+        return text.upper()
+    return None
+
+
 def _truthy(value) -> bool:
     """Interpret a MapDSL boolean-ish value (`hidden = true`)."""
     if isinstance(value, bool):
@@ -818,7 +838,7 @@ class Parser:
 
             # Brush attributes (func, grid, mat, align, scale, lock,
             # lightmapscale, smoothing, comment)
-            if t.type == TokenType.IDENT and t.value in ('func', 'grid', 'comment', 'hidden', 'mat', 'align', 'scale', 'lock', 'lightmapscale', 'smooth', 'smoothing') and self.peek(1).type == TokenType.EQUALS:
+            if t.type == TokenType.IDENT and t.value in ('func', 'grid', 'comment', 'hidden', 'mat', 'align', 'scale', 'lock', 'lightmapscale', 'rotate_texture', 'smooth', 'smoothing') and self.peek(1).type == TokenType.EQUALS:
                 attr = self.advance().value
                 self.expect(TokenType.EQUALS)
                 val = self.parse_value()
@@ -837,16 +857,27 @@ class Parser:
                             s.material = val
                     brush.helper_params['mat'] = val
                 elif attr == 'align':
-                    if val not in ('world', 'face', 'fit'):
+                    mode = _normalize_align(val)
+                    if mode is None:
                         self.record_error(
                             class_name="invalid_align_mode",
                             severity="warning",
                             message=(f"align = {val!r} is not one of "
-                                     "world | face | fit — using world"),
+                                     "world | face | fit | L | R | T | B | C "
+                                     "— using world"),
                             block_kind="brush", block_name=brush.name or '',
                         )
-                        val = 'world'
-                    brush.helper_params['align'] = val
+                        mode = 'world'
+                    brush.helper_params['align'] = mode
+                elif attr == 'rotate_texture':
+                    try:
+                        brush.helper_params['rotate_texture'] = float(val)
+                    except (TypeError, ValueError):
+                        self.record_error(
+                            class_name="invalid_texture_rotation",
+                            message=f"rotate_texture = {val!r} is not a number",
+                            block_kind="brush", block_name=brush.name or '',
+                        )
                 elif attr == 'scale':
                     # `scale = 0.25` — texture scale (spec §4.3). It is the VMF
                     # `uaxis` scale field, NOT a geometry scale, so it must not
@@ -1769,6 +1800,7 @@ class Parser:
         override_scale = None
         override_uaxis = None
         override_vaxis = None
+        override_rotation = None
 
         while self.peek().type != TokenType.RBRACE:
             t = self.peek()
@@ -1788,16 +1820,27 @@ class Parser:
                 if key == 'mat':
                     override_mat = val
                 elif key == 'align':
-                    if val not in ('world', 'face', 'fit'):
+                    mode = _normalize_align(val)
+                    if mode is None:
                         self.record_error(
                             class_name="invalid_align_mode",
                             severity="warning",
                             message=(f"align = {val!r} is not one of "
-                                     "world | face | fit — using world"),
+                                     "world | face | fit | L | R | T | B | C "
+                                     "— using world"),
                             block_kind="brush", block_name=brush.name or '',
                         )
-                        val = 'world'
-                    override_align = val
+                        mode = 'world'
+                    override_align = mode
+                elif key == 'rotate_texture':
+                    try:
+                        override_rotation = float(val)
+                    except (TypeError, ValueError):
+                        self.record_error(
+                            class_name="invalid_texture_rotation",
+                            message=f"rotate_texture = {val!r} is not a number",
+                            block_kind="brush", block_name=brush.name or '',
+                        )
                 elif key == 'scale':
                     try:
                         override_scale = float(val)
@@ -1826,6 +1869,7 @@ class Parser:
             'scale': override_scale,
             'uaxis': override_uaxis,
             'vaxis': override_vaxis,
+            'rotation': override_rotation,
         })
 
     def _apply_pending_face_overrides(self, brush: Brush):
@@ -1891,6 +1935,10 @@ class Parser:
                             side.uaxis = ov['uaxis']
                         if ov['vaxis'] is not None:
                             side.vaxis = ov['vaxis']
+                        if ov['rotation'] is not None:
+                            # Marker, not side.rotation: emit_side rotates the
+                            # projection basis for it and writes the key.
+                            side._rotate_texture = ov['rotation']
             if not matched_any:
                 # Override didn't match any side — record a warning so the
                 # user knows their override was a no-op.

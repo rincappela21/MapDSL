@@ -150,7 +150,13 @@ are internal consolidation, not layout.
 3. Editor organization
    - [x] `group { }` and `hidden { }` blocks, plus `hidden = true` attributes,
          emitted as group metadata/`groupid` and the editor hidden flag
-4. Asset/preview gaps and the missing `vmfdsl` subcommands
+4. Texture controls
+   - [x] `align = L|R|T|B|C|center` (Hammer justify) and `rotate_texture = θ`
+         at brush and per-face level
+   - [x] Reverse path: explicit `uaxis`/`vaxis`/rotation are written back as
+         `face <sel> { ... }` overrides on recognized solids (axis-aligned
+         faces; non-axis faces keep derived axes)
+5. Asset/preview gaps and the missing `vmfdsl` subcommands
 
 ---
 

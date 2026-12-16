@@ -3072,7 +3072,10 @@ class MapDSLEmitter:
         into a safe loss of helper fidelity.
         """
         if not self.validate_recognitions:
-            return self._emit_solid_dispatch(solid, name, indent, is_entity_brush)
+            text, recognized, kind = self._emit_solid_dispatch(
+                solid, name, indent, is_entity_brush)
+            return (self._maybe_texture_overrides(text, recognized, kind, solid),
+                    recognized, kind)
 
         # Verify the candidate; if it does not reproduce the solid, suppress
         # that strategy and ask for the next one.  Only when every strategy has
@@ -3083,6 +3086,7 @@ class MapDSLEmitter:
                 self._suppress = frozenset(suppressed)
                 text, recognized, kind = self._emit_solid_dispatch(
                     solid, name, indent, is_entity_brush)
+                text = self._maybe_texture_overrides(text, recognized, kind, solid)
                 if kind == 'raw' or not recognized:
                     # The dispatch already counted this as a raw fallback and
                     # its text is the exact side data.
@@ -3798,6 +3802,109 @@ class MapDSLEmitter:
         lines.append(f"{indent}    box(({self._fmt_pt(box_min)}) ({self._fmt_pt(box_max)}))")
         lines.append(f"{indent}}}")
         return "\n".join(lines), f'ref("{name}")'
+
+    # Kinds whose output is a single brush block that can take per-face
+    # texture overrides.  clip/bevel in legacy mode emit more than one
+    # statement, so they are excluded.
+    _TEXTURE_OVERRIDE_KINDS = frozenset({
+        'box', 'prism', 'prism_shear', 'wedge', 'wedge_rot', 'wedge_shear',
+        'cylinder', 'cylinder_shear', 'cylinder_rot', 'angled_wall',
+        'aw_simple', 'chamfer', 'frustum',
+    })
+
+    @staticmethod
+    def _axis_alias(normal) -> Optional[str]:
+        """Map an exact axis normal to its face selector, else None."""
+        for i in range(3):
+            if abs(abs(normal[i]) - 1.0) < 1e-3:
+                if all(abs(normal[j]) < 1e-3 for j in range(3) if j != i):
+                    return ('+x', '-x', '+y', '-y', '+z', '-z')[2 * i
+                            + (0 if normal[i] > 0 else 1)]
+        return None
+
+    @staticmethod
+    def _parse_axis_raw(raw: Optional[str]):
+        """Parse a VMF uaxis/vaxis string into (x, y, z, offset, scale)."""
+        if not raw:
+            return None
+        m = re.match(r'\s*\[\s*([^\]]+)\]\s*([-\d.eE]+)', raw)
+        if not m:
+            return None
+        nums = [float(v) for v in m.group(1).split()]
+        if len(nums) != 4:
+            return None
+        return tuple(nums + [float(m.group(2))])
+
+    @staticmethod
+    def _axis_differs(axis, default) -> bool:
+        """True if an explicit axis differs from the world-aligned default."""
+        if axis is None:
+            return False
+        ax = axis[:3]
+        dx = default[:3]
+        la = math.sqrt(sum(v * v for v in ax))
+        ld = math.sqrt(sum(v * v for v in dx))
+        if la < 1e-9 or ld < 1e-9:
+            return True
+        dot = sum(a * b for a, b in zip(ax, dx)) / (la * ld)
+        if dot < 0.999:
+            return True
+        if abs(axis[3] - default[3]) > 1e-3:
+            return True
+        return abs(axis[4] - default[4]) > 1e-4
+
+    def _texture_overrides(self, solid) -> list:
+        """`face <sel> { uaxis/vaxis/rotate_texture }` blocks to preserve UVs.
+
+        A recognized helper re-derives texture axes, which loses explicit
+        uaxis/vaxis/rotation from the source VMF.  For axis-aligned faces we
+        can write them back as face overrides; non-axis faces have no selector
+        and keep the derived axes.
+        """
+        from mapdsl.backend.emitter import VMFEmitter
+        default_emitter = VMFEmitter()
+
+        seen = set()
+        blocks = []
+        for side in _iter_sides_with_raw(solid):
+            raw_u = getattr(side, 'uaxis_raw', None)
+            raw_v = getattr(side, 'vaxis_raw', None)
+            rotation = getattr(side, 'rotation', None)
+            if raw_u is None and raw_v is None and not rotation:
+                continue
+            normal = _side_normal_robust(side)
+            if normal is None:
+                continue
+            alias = self._axis_alias(normal)
+            if alias is None or alias in seen:
+                continue
+            seen.add(alias)
+
+            default_u = default_emitter.default_uaxis_for_normal(normal)
+            default_v = default_emitter.default_vaxis_for_normal(normal)
+            body = []
+            if self._axis_differs(self._parse_axis_raw(raw_u), default_u):
+                body.append(f"        uaxis = {self._fmt_axis_str(raw_u)}")
+            if self._axis_differs(self._parse_axis_raw(raw_v), default_v):
+                body.append(f"        vaxis = {self._fmt_axis_str(raw_v)}")
+            if rotation:
+                body.append(f"        rotate_texture = {_fmt_float(rotation)}")
+            if body:
+                blocks.append("\\n".join([f"    face {alias} {{"] + body + ["    }"]))
+        return blocks
+
+    def _maybe_texture_overrides(self, text, recognized, kind, solid) -> str:
+        """Append per-face texture overrides to a recognized single brush."""
+        if not recognized or kind not in self._TEXTURE_OVERRIDE_KINDS:
+            return text
+        blocks = self._texture_overrides(solid)
+        if not blocks:
+            return text
+        lines = text.rstrip("\\n").splitlines()
+        if not lines or lines[-1].strip() != "}":
+            return text
+        lines[-1:-1] = blocks
+        return "\\n".join(lines) + "\\n"
 
     def _emit_raw_brush(self, solid, name: Optional[str], indent: str,
                           is_detail: bool = False) -> str:

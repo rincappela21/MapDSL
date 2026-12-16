@@ -9,6 +9,9 @@ import math
 from mapdsl.frontend.ast_nodes import *
 from mapdsl.midend.brush_helpers import collapse_duplicate_planes
 
+# Hammer's justify buttons (spec §6.3).
+_JUSTIFY_MODES = frozenset({'L', 'R', 'T', 'B', 'C'})
+
 
 class VMFEmitter:
     """VMF text emitter.
@@ -341,11 +344,55 @@ class VMFEmitter:
 
         return tuple(uaxis), tuple(vaxis)
 
+    def compute_justify_axes(self, side: Side, normal: tuple, justify: str,
+                             tex_scale: float | None = None) -> tuple:
+        """UV axes for Hammer's Justify buttons (spec §6.3).
+
+        ``justify`` is one of ``L R T B C``: L/R shift the texture origin to the
+        face's left/right edge, T/B to the top/bottom, C centres both.  The axis
+        directions follow the world-aligned defaults; only the offsets change,
+        so a justified face keeps a continuous grid with its neighbours.
+        """
+        uaxis = self.default_uaxis_for_normal(normal)
+        vaxis = self.default_vaxis_for_normal(normal)
+        scale = tex_scale if tex_scale and tex_scale > 0 else 0.25
+
+        pts = []
+        if side.plane:
+            for p in (side.plane.p1, side.plane.p2, side.plane.p3):
+                pts.append((p.x, p.y, p.z))
+        if not pts:
+            return uaxis, vaxis
+
+        u = uaxis[:3]
+        v = vaxis[:3]
+        u_vals = [p[0] * u[0] + p[1] * u[1] + p[2] * u[2] for p in pts]
+        v_vals = [p[0] * v[0] + p[1] * v[1] + p[2] * v[2] for p in pts]
+        u_min, u_max = min(u_vals), max(u_vals)
+        v_min, v_max = min(v_vals), max(v_vals)
+
+        u_off, v_off = 0.0, 0.0
+        if justify == 'L':
+            u_off = -u_min
+        elif justify == 'R':
+            u_off = -u_max
+        elif justify == 'T':
+            v_off = -v_max
+        elif justify == 'B':
+            v_off = -v_min
+        elif justify == 'C':
+            u_off = -(u_min + u_max) / 2.0
+            v_off = -(v_min + v_max) / 2.0
+
+        return (uaxis[:3] + (u_off, scale),
+                vaxis[:3] + (v_off, scale))
+
     def emit_side(self, side: Side, indent: str = "\t\t\t",
                   grid: float | None = None,
                   brush_name: str = None,
                   align_mode: str = None,
-                  tex_scale: float = None) -> str:
+                  tex_scale: float = None,
+                  rotate_texture: float = None) -> str:
         """Emit one side block.
 
         Args:
@@ -390,16 +437,40 @@ class VMFEmitter:
             uaxis, vaxis = self.compute_fit_axes(side, normal)
         elif align_mode == "face" and side.plane:
             uaxis, vaxis = self.compute_face_axes(side, normal)
+        elif align_mode in _JUSTIFY_MODES and side.plane:
+            uaxis, vaxis = self.compute_justify_axes(
+                side, normal, align_mode, tex_scale=tex_scale)
         else:
             uaxis = side.uaxis or self.default_uaxis_for_normal(normal)
             vaxis = side.vaxis or self.default_vaxis_for_normal(normal)
         if tex_scale is not None and tex_scale > 0:
             uaxis = tuple(uaxis[:4]) + (tex_scale,)
             vaxis = tuple(vaxis[:4]) + (tex_scale,)
+
+        # `rotate_texture = theta` rotates the projection basis in the face
+        # plane (spec §11.3 step 4).  The VMF "rotation" key is only the
+        # editor's record of that angle, so a raw side that already carries a
+        # rotation must NOT have its axes rotated again.
+        rotation_value = side.rotation
+        if rotate_texture is not None:
+            rotation_value = float(rotate_texture)
+            theta = math.radians(rotation_value)
+            cos_t, sin_t = math.cos(theta), math.sin(theta)
+            u = uaxis[:3]
+            v = vaxis[:3]
+            u_rot = (u[0] * cos_t + v[0] * sin_t,
+                     u[1] * cos_t + v[1] * sin_t,
+                     u[2] * cos_t + v[2] * sin_t)
+            v_rot = (-u[0] * sin_t + v[0] * cos_t,
+                     -u[1] * sin_t + v[1] * cos_t,
+                     -u[2] * sin_t + v[2] * cos_t)
+            uaxis = u_rot + (uaxis[3], uaxis[4])
+            vaxis = v_rot + (vaxis[3], vaxis[4])
+
         lines.append(f'{indent}\t"uaxis" "{self.format_axis(uaxis)}"')
         lines.append(f'{indent}\t"vaxis" "{self.format_axis(vaxis)}"')
 
-        lines.append(f'{indent}\t"rotation" "{side.rotation:.6g}"')
+        lines.append(f'{indent}\t"rotation" "{rotation_value:.6g}"')
         lines.append(f'{indent}\t"lightmapscale" "{side.lightmapscale}"')
         lines.append(f'{indent}\t"smoothing_groups" "{side.smoothing_groups}"')
 
@@ -499,15 +570,20 @@ class VMFEmitter:
         # by the parser in helper_params.
         align_mode = brush.helper_params.get('align')
         tex_scale = brush.helper_params.get('tex_scale')
+        brush_rotation = brush.helper_params.get('rotate_texture')
 
         for side in sides:
             corrected = self.fix_winding(side, center)
             side_align = getattr(side, 'align_mode', None) or align_mode
             side_scale = getattr(side, 'tex_scale', None) or tex_scale
+            side_rotation = getattr(side, '_rotate_texture', None)
+            if side_rotation is None:
+                side_rotation = brush_rotation
             lines.append(self.emit_side(corrected, indent + "\t", grid=brush_grid,
                                           brush_name=brush.name,
                                           align_mode=side_align,
-                                          tex_scale=side_scale))
+                                          tex_scale=side_scale,
+                                          rotate_texture=side_rotation))
 
         # Editor block for solids
         lines.append(f'{indent}\teditor')

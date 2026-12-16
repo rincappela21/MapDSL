@@ -28,6 +28,13 @@ All notable changes to MapDSL. The format follows [Keep a Changelog](https://kee
   the world brushes and reports a coarse path when it reaches an entity (or the
   interior). `func_detail` does not seal, and `skybox = auto` is reported as
   sealing at compile time.
+- Texture justify modes (`align = L/R/T/B/C/center`) and `rotate_texture = θ`,
+  at brush and per-face level. `rotate_texture` rotates the projection basis
+  and records the VMF `rotation` key; a raw side's existing rotation is not
+  double-applied.
+- Reverse path for texture data: recognized helper solids now write explicit
+  `uaxis`/`vaxis`/`rotate_texture` back as `face <selector> { ... }` overrides
+  (axis-aligned faces), so UVs survive VMF -> MapDSL -> VMF.
 - Editor organization blocks: `group "name" { ... }` and `hidden { ... }`
   (nestable) plus `hidden = true` attributes. Groups are emitted as VMF group
   metadata with `groupid` on members; hidden items set `visgroupshown` to 0.

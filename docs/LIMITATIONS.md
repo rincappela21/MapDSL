@@ -116,7 +116,10 @@ operation — `A = (0 0 0)-(128 128 128)`, `B = (64 64 0)-(192 192 128)`.*
   texture must survive a `rotate` / `mirror` / `scale`.
 - `align = fit` assumes a 512×512 texture; it does not look up real VMT
   dimensions.
-- Justify helpers (`align = L|R|T|B|C`) and `rotate_texture = θ` are not parsed.
+- Justify helpers (`align = L|R|T|B|C`, `center`) and `rotate_texture = θ` are
+  supported at brush and per-face level. The reverse converter writes explicit
+  `uaxis`/`vaxis`/`rotate_texture` back as face overrides for axis-aligned
+  faces; non-axis faces keep re-derived axes.
 - `align = world` does not try to make the grid *continuous* across
   perpendicular faces (it uses the nearest world axes per face, as before).
 

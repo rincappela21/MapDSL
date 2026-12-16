@@ -46,6 +46,19 @@ different -- not that the compiler chose a different brush decomposition.
 - Fuzzer findings: keep the minimized repro written to `tests/fuzz_failures/` and mention
   its seed in the PR.
 
+## Real-map coverage
+
+The fixture corpus is adversarial; real decompiled maps are the honest benchmark.
+If you have a folder of decompiled VMFs:
+
+```bash
+python tests/run_map_coverage.py --dir "<vmf dir>" \
+    --maps de_dust2_d,de_inferno_d --out tests/out/coverage/real --csv tests/out/coverage/real.csv
+```
+
+Reference numbers on decompiled CSS maps: ~63% helper coverage (raw is lossless,
+so geometry is never lost). MapDSL-authored maps measure ~99.7%.
+
 ## Style
 
 - Python 3.10+, 4-space indent, no formatter is enforced yet.
