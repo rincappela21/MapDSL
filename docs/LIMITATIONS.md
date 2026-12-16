@@ -102,7 +102,9 @@ operation — `A = (0 0 0)-(128 128 128)`, `B = (64 64 0)-(192 192 128)`.*
   (`unknown_entity`, `unknown_keyvalue` warnings). It is not an error even under
   `--fgd`, because a partial or mod-specific FGD must not block a compile;
   `--strict` promotes those warnings to errors.
-- `group "name" { ... }` block not parsed
+- `group "name" { ... }` is parsed and emitted as VMF group metadata plus
+  `groupid` on the members; hidden items are emitted with
+  `"visgroupshown" "0"` rather than a physical `hidden { }` wrapper
 
 ### Texture System (§6)
 - `align = world|face|fit`, `scale = N` and `lock = true|false` are implemented
@@ -189,7 +191,8 @@ operation — `A = (0 0 0)-(128 128 128)`, `B = (64 64 0)-(192 192 128)`.*
 
 ### Other
 - Physics simulation (§17) — intentionally deferred
-- `hidden { ... }` block not parsed
+- `hidden { ... }` blocks and `hidden = true` attributes are parsed; the VMF
+  representation is the editor flag, not a `hidden` wrapper
 - `@key = value` annotations not implemented
 - `comment = "..."` on entities is accepted but not emitted in editor block
 - `logicalpos` field not emitted

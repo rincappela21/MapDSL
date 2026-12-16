@@ -147,7 +147,10 @@ are internal consolidation, not layout.
          is the actionable part)
    - [ ] Optional `--bsp`: shell out to vbsp/vvis/vrad when a game dir exists
 2. Texture justify/rotate, `group`/`hidden` blocks, multi-face displacements
-3. Asset/preview gaps and the missing `vmfdsl` subcommands
+3. Editor organization
+   - [x] `group { }` and `hidden { }` blocks, plus `hidden = true` attributes,
+         emitted as group metadata/`groupid` and the editor hidden flag
+4. Asset/preview gaps and the missing `vmfdsl` subcommands
 
 ---
 

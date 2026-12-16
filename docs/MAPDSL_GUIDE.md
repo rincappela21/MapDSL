@@ -251,6 +251,27 @@ entity "door1" func_door {
 
 ---
 
+### Editor Organization: `group` and `hidden`
+
+```
+group "architecture" {
+    brush "wall" { box((0 0 0), (512 16 256)) }
+    entity "door1" func_door { origin = 256 8 0 }
+}
+
+hidden {
+    brush "blockout" { box((0 0 0), (64 64 64)) }
+}
+```
+
+`group` tags every child brush/entity with one Hammer group (the group block is
+emitted once with a numeric id, and members carry `groupid`). `hidden` marks
+children as hidden in the editor (`"visgroupshown" "0"`). Both blocks nest; the
+innermost group name wins and hidden is sticky. The attributes
+`hidden = true` / `hidden = false` also work inside a brush or entity block.
+
+---
+
 ## 5. CSG Operations
 
 CSG operations take brush references via `ref("name")` and are top-level statements:

@@ -30,6 +30,8 @@ class VMFEmitter:
         self.side_id = 1
         self.entity_id = 1
         self.visgroup_id = 1   # 0 = "no visgroup"; first real ID is 1
+        # Editor groups: group name -> numeric groupid (assigned per emit()).
+        self._group_ids: dict[str, int] = {}
         # Grid config for coordinate snapping (per spec §13)
         self.grids = grids or {}
         self.default_grid = float(default_grid)
@@ -518,7 +520,10 @@ class VMFEmitter:
         debug_vg = brush.helper_params.get('_debug_visgroup_id')
         if debug_vg is not None:
             lines.append(f'{indent}\t\t"visgroupid" "{int(debug_vg)}"')
-        lines.append(f'{indent}\t\t"visgroupshown" "1"')
+        group_id = self._group_ids.get(getattr(brush, "group", None))
+        if group_id is not None:
+            lines.append(f'{indent}\t\t"groupid" "{group_id}"')
+        lines.append(f'{indent}\t\t"visgroupshown" "{"0" if getattr(brush, "hidden", False) else "1"}"')
         lines.append(f'{indent}\t\t"visgroupautoshown" "1"')
         lines.append(f'{indent}\t}}')
 
@@ -596,7 +601,10 @@ class VMFEmitter:
         # Hammer round-trips. Solid comments are dropped (Hammer strips them).
         if ent.comment:
             lines.append(f'{indent}\t\t"comments" "{self._vmf_escape(ent.comment)}"')
-        lines.append(f'{indent}\t\t"visgroupshown" "1"')
+        group_id = self._group_ids.get(getattr(ent, "group", None))
+        if group_id is not None:
+            lines.append(f'{indent}\t\t"groupid" "{group_id}"')
+        lines.append(f'{indent}\t\t"visgroupshown" "{"0" if getattr(ent, "hidden", False) else "1"}"')
         lines.append(f'{indent}\t\t"visgroupautoshown" "1"')
         lines.append(f'{indent}\t}}')
 
@@ -1389,6 +1397,21 @@ class VMFEmitter:
 
         lines.append('\t\t"classname" "worldspawn"')
 
+        # Editor group metadata: the solids/entities in the group carry
+        # "groupid" N in their editor blocks; Hammer needs the matching group
+        # block here.
+        for _gname, gid in self._group_ids.items():
+            lines.append("\t\tgroup")
+            lines.append("\t\t{")
+            lines.append(f'\t\t\t"id" "{gid}"')
+            lines.append("\t\t\teditor")
+            lines.append("\t\t\t{")
+            lines.append('\t\t\t\t"color" "0 160 249"')
+            lines.append('\t\t\t\t"visgroupshown" "1"')
+            lines.append('\t\t\t\t"visgroupautoshown" "1"')
+            lines.append("\t\t\t}")
+            lines.append("\t\t}")
+
         for brush in brushes:
             lines.append(self.emit_solid(brush, "\t\t"))
 
@@ -1492,6 +1515,13 @@ class VMFEmitter:
         parts = []
         self._plane_conflicts = []
         self._map = m  # Store for use by _find_displacement_for_face etc.
+        # Assign editor group ids up front: solids/entities are emitted before
+        # the world's group metadata, and both need the same numbers.
+        self._group_ids = {}
+        for _item in list(m.brushes) + list(m.entities):
+            _gname = getattr(_item, "group", None)
+            if _gname and _gname not in self._group_ids:
+                self._group_ids[_gname] = len(self._group_ids) + 1
 
         # Apply the file's grid configuration. Spec §13: the `default` grid
         # is the file's active grid for snapping. Per-brush `grid = name`

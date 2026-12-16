@@ -50,6 +50,15 @@ class _BrushRef:
         self.name = name
 
 
+def _truthy(value) -> bool:
+    """Interpret a MapDSL boolean-ish value (`hidden = true`)."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    return str(value).strip().lower() not in ('false', '0', 'no', 'off', '')
+
+
 class Parser:
     def __init__(self, tokens: list[Token]):
         self.tokens = tokens
@@ -354,6 +363,20 @@ class Parser:
                     m.header['skyname'] = sky_name
                     continue
 
+                # group "name" { brush/entity ... } / hidden { ... } (§11)
+                if t.type == TokenType.IDENT and t.value == 'group':
+                    self.advance()
+                    gname = None
+                    if self.peek().type in (TokenType.STRING, TokenType.IDENT):
+                        gname = self.advance().value
+                    self._parse_container(group=gname)
+                    continue
+                if (t.type == TokenType.IDENT and t.value == 'hidden'
+                        and self.peek(1).type == TokenType.LBRACE):
+                    self.advance()
+                    self._parse_container(hidden=True)
+                    continue
+
                 # Header key = value
                 if t.type == TokenType.IDENT:
                     key = self.advance().value
@@ -396,6 +419,83 @@ class Parser:
         # Copy collected errors to the MapFile.
         m.errors = self.errors
         return m
+
+    def _parse_container(self, group: str | None = None,
+                         hidden: bool = False) -> None:
+        """Parse a ``group "name" { ... }`` or ``hidden { ... }`` body.
+
+        Children are tagged and appended to the map.  Nested blocks are
+        allowed; the innermost ``group`` name wins and ``hidden`` is sticky.
+        """
+        m = self._map
+        self.expect(TokenType.LBRACE)
+        shortcut_kinds = {
+            'light', 'light_spot', 'light_environment', 'player_spawn', 'prop',
+            'ladder', 'trigger_multiple', 'trigger_once', 'trigger_teleport',
+            'trigger_push',
+        }
+        while self.peek().type not in (TokenType.RBRACE, TokenType.EOF):
+            t = self.peek()
+            if t.type == TokenType.COMMENT:
+                self.advance()
+                continue
+            if t.type == TokenType.IDENT and t.value == 'brush':
+                brush = self.parse_brush()
+                brush.group = group
+                brush.hidden = brush.hidden or hidden
+                m.brushes.append(brush)
+                if brush.name:
+                    self._brush_registry[brush.name] = brush
+                continue
+            if (t.type == TokenType.IDENT
+                    and t.value in MULTI_HELPER_STATEMENTS
+                    and self.peek(1).type == TokenType.LPAREN):
+                for brush in self._parse_multi_helper_statement():
+                    brush.group = group
+                    brush.hidden = brush.hidden or hidden
+                    m.brushes.append(brush)
+                continue
+            if t.type == TokenType.IDENT and t.value == 'entity':
+                ent = self.parse_entity()
+                ent.group = group
+                ent.hidden = ent.hidden or hidden
+                m.entities.append(ent)
+                continue
+            if t.type == TokenType.IDENT and t.value in shortcut_kinds:
+                ent = self.parse_entity_shortcut(t.value)
+                if ent is not None:
+                    ent.group = group
+                    ent.hidden = ent.hidden or hidden
+                    m.entities.append(ent)
+                continue
+            if t.type == TokenType.IDENT and t.value == 'cubemap':
+                ent = self.parse_cubemap_shortcut()
+                ent.group = group
+                ent.hidden = ent.hidden or hidden
+                m.entities.append(ent)
+                continue
+            if t.type == TokenType.IDENT and t.value == 'displacement':
+                m.displacements.append(self.parse_displacement())
+                continue
+            if t.type == TokenType.IDENT and t.value == 'group':
+                self.advance()
+                child = group
+                if self.peek().type in (TokenType.STRING, TokenType.IDENT):
+                    child = self.advance().value
+                self._parse_container(group=child, hidden=hidden)
+                continue
+            if t.type == TokenType.IDENT and t.value == 'hidden':
+                self.advance()
+                self._parse_container(group=group, hidden=True)
+                continue
+            self.record_error(
+                class_name="container_unsupported_item",
+                message=(f"{t.value!r} is not supported inside a group/hidden "
+                         "block (expected brush, entity, displacement or a "
+                         "nested block)"),
+            )
+            self.advance()
+        self.expect(TokenType.RBRACE)
 
     def _parse_multi_helper_statement(self) -> list:
         """Parse `stairs(...)`, `chamfer(ref(...), ...) as name`, etc.
@@ -686,7 +786,7 @@ class Parser:
         brush = Brush(name=name)
 
         # Parse pre-brace attributes: func = detail, grid = structure
-        while self.peek().type == TokenType.IDENT and self.peek().value in ('func', 'grid', 'comment'):
+        while self.peek().type == TokenType.IDENT and self.peek().value in ('func', 'grid', 'comment', 'hidden'):
             attr = self.advance().value
             self.expect(TokenType.EQUALS)
             val = self.parse_value()
@@ -696,6 +796,8 @@ class Parser:
                 brush.grid = val
             elif attr == 'comment':
                 brush.comment = val
+            elif attr == 'hidden':
+                brush.hidden = _truthy(val)
 
         self.expect(TokenType.LBRACE)
 
@@ -716,7 +818,7 @@ class Parser:
 
             # Brush attributes (func, grid, mat, align, scale, lock,
             # lightmapscale, smoothing, comment)
-            if t.type == TokenType.IDENT and t.value in ('func', 'grid', 'comment', 'mat', 'align', 'scale', 'lock', 'lightmapscale', 'smooth', 'smoothing') and self.peek(1).type == TokenType.EQUALS:
+            if t.type == TokenType.IDENT and t.value in ('func', 'grid', 'comment', 'hidden', 'mat', 'align', 'scale', 'lock', 'lightmapscale', 'smooth', 'smoothing') and self.peek(1).type == TokenType.EQUALS:
                 attr = self.advance().value
                 self.expect(TokenType.EQUALS)
                 val = self.parse_value()
@@ -726,6 +828,8 @@ class Parser:
                     brush.grid = val
                 elif attr == 'comment':
                     brush.comment = val
+                elif attr == 'hidden':
+                    brush.hidden = _truthy(val)
                 elif attr == 'mat':
                     # Set material on all sides that don't have an explicit material
                     for s in brush.sides:
@@ -1909,7 +2013,7 @@ class Parser:
         self._entity_class = classname
 
         # Pre-brace attributes
-        while self.peek().type == TokenType.IDENT and self.peek().value in ('func', 'comment'):
+        while self.peek().type == TokenType.IDENT and self.peek().value in ('func', 'comment', 'hidden'):
             attr = self.advance().value
             self.expect(TokenType.EQUALS)
             val = self.parse_value()
@@ -1917,6 +2021,8 @@ class Parser:
                 ent.func = val
             elif attr == 'comment':
                 ent.comment = val
+            elif attr == 'hidden':
+                ent.hidden = _truthy(val)
 
         self.expect(TokenType.LBRACE)
 
@@ -1977,6 +2083,10 @@ class Parser:
                     val = self.parse_face_ref_list()
                 else:
                     val = self.parse_value()
+                if key == 'hidden':
+                    # Editor flag, not a VMF keyvalue.
+                    ent.hidden = _truthy(val)
+                    continue
                 ent.keyvalues.append(KeyValue(key, val))
                 continue
 

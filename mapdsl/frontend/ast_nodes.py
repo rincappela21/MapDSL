@@ -46,6 +46,9 @@ class Brush:
     func: Optional[str] = None  # "detail", "wall", etc.
     grid: Optional[str] = None  # grid name for multi-grid
     comment: Optional[str] = None
+    # Editor organization (spec §11): `group "name" { ... }` and `hidden { ... }`
+    group: Optional[str] = None
+    hidden: bool = False
     # For brush helpers (box, cylinder, etc.)
     helper_params: dict = field(default_factory=dict)
 
@@ -79,6 +82,9 @@ class Entity:
     # Editor attributes
     func: Optional[str] = None
     comment: Optional[str] = None
+    # Editor organization (spec §11): `group "name" { ... }` and `hidden { ... }`
+    group: Optional[str] = None
+    hidden: bool = False
     # Phase 5: optional visgroup tagging (set by scatter emitter)
     visgroup_id: Optional[int] = None
     visgroup_color: Optional[str] = None  # "R G B" string
