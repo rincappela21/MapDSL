@@ -28,8 +28,9 @@ A living index of what is still open. The full feature-gap list is in
   longer costs any fidelity. The remaining solids are complex CSG groups and
   shapes outside the current families; new recognizers (not tuning) would be
   needed.
-- Per-face `uaxis`/`vaxis` are not carried through recognized helper forms, so
-  they are re-derived on emission.
+- Per-face `uaxis`/`vaxis`/rotation are written back as face overrides for
+  axis-aligned faces of recognized helper solids; non-axis faces keep
+  re-derived axes (no face selector exists for them yet).
 - Large real-map fixtures live in the ignored `tests/out/`; a clean clone cannot
   reproduce those runs. Small committed fixtures are needed. Measured helper
   coverage: 94.8% on the stress fixtures, 99.7% on MapDSL-authored maps, and
@@ -61,9 +62,9 @@ are implemented.
 
 ## Tooling and tests
 
-- The pytest layer covers ~10% of `mapdsl/`; the round-trip and fuzz suites run in
-  subprocesses and are not counted. The 162 legacy checks are wrapped, not yet
-  ported to individual pytest tests.
+- The pytest layer covers ~38% of `mapdsl/`; the round-trip and fuzz suites run
+  in subprocesses and are not counted. The 162 legacy checks are wrapped, not
+  yet ported to individual pytest tests.
 - `ruff` runs correctness rules only; the default rule set still reports
   hundreds of issues in the legacy code.
 - The 3 OS x 4 Python CI matrix has not been verified against a remote yet.

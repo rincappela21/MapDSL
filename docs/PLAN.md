@@ -224,6 +224,28 @@ Return to these after the high-value work; none block other phases.
 
 ---
 
+## Post-1.0
+
+Everything deferred from Phase 6 and Phase 4, in one place.  On GitHub these
+should become Issues under a `post-1.0` milestone (see ROADMAP.md); this file
+is the maintainer's summary.
+
+- `--bsp` shell-out to vbsp/vvis/vrad when a Source SDK install is available
+- VMT parsing: real texture dimensions for `align = fit` / justify
+- VPK parsing, `--game`, sound/particle validation, `rebuild-asset-db`,
+  `fetch-fgd`, `list-assets`
+- Preview extras: smooth shading, shadows, contact sheet, transparent
+  background, displacement tessellation, MDL props
+- Placement snapping (grid applies to object position/transform, not geometry)
+- Face-local grids for `place on`
+- General 3D shear fit for the remaining sheared-wedge residue
+- CSG group re-merging (recover `subtract(parent, cutter)` from decompiled
+  fragments instead of emitting each fragment raw)
+- Parser: unknown `key = value` in side blocks should warn instead of being
+  silently discarded
+
+---
+
 ## Open design questions
 
 - Grid semantics (clarified by the author): the grid is meant to snap an

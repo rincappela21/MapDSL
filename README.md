@@ -80,8 +80,8 @@ See [docs/MAPDSL_GUIDE.md](docs/MAPDSL_GUIDE.md) for the full language reference
 | Multi-brush | `stairs`, `hollow`, `arch`, `revolve`, `array`, `mirror`, `translate`, `rotate`, `scale` |
 | CSG | `subtract`, `intersect`, `union`, `hull` |
 | Entities | Full VMF entities, keyvalues, outputs, brush entities, `func_detail`, spawnflags, FGD-driven validation |
-| Surfaces | Per-face materials, `align = world/face/fit`, texture scale/lock, face references, place-on |
-| Extras | Displacements with real vertex grids, scatter, prefabs/includes, presets, visgroups, camera, cordon |
+| Surfaces | Per-face materials, `align = world/face/fit/L/R/T/B/C`, `rotate_texture`, texture scale/lock, face references, place-on |
+| Extras | Displacements with real vertex grids, scatter, prefabs/includes, presets, visgroups, groups/hidden, camera, cordon |
 | Validation | Auto-skybox, spawn-inside-brush checks, reachability, VBSP-style leak check (`check --leak`), vis/detail analysis (`check --vis`), duplicate-plane and degenerate-face checks, asset DB |
 | Tooling | Preview renderer, reverse converter (VMF -> MapDSL), seeded round-trip fuzzer, round-trip oracle |
 
@@ -98,6 +98,8 @@ geometry even when it is not pretty MapDSL.
 - Round-trip harness: **91/91 fixtures** compile -> reverse -> recompile with matching geometry.
 - Seeded fuzzer: **200/200** iterations clean in CI (1000+ locally).
 - Regression checks: **162** in `tests/verify_fixes.py`.
+- Reverse conversion on real maps: **94.8%** helper coverage on decompiled
+  Counter-Strike Source maps and **96.9%** on TF2 maps (raw fallback is lossless).
 
 Known gaps are tracked in [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 
@@ -126,8 +128,8 @@ python tests/run_tests.py --filter cylinder
 ```
 
 The pytest layer holds the unit tests plus a wrapper around the legacy
-regression script (`tests/verify_fixes.py`, 162 checks). Coverage is measured but
-still low while the script is ported:
+regression script (`tests/verify_fixes.py`, 162 checks). Coverage is 38% and
+climbing as the script is ported:
 
 ```bash
 pip install -e ".[dev]"
@@ -146,7 +148,7 @@ lint job.
 - [Limitations](docs/LIMITATIONS.md) -- what does not work yet
 - [Known issues](docs/KNOWN_ISSUES.md) -- living index of open problems
 - [Roadmap](docs/ROADMAP.md) -- remediation phases
-- [Cleanup plan](docs/PLAN.md) -- presentability/maintenance plan
+- [Maintenance plan](docs/PLAN.md) -- cleanup phases and the post-1.0 list
 - [Reverse converter design](docs/vmf_to_mapdsl_design.md)
 - Historical audits: [docs/history/](docs/history/)
 
