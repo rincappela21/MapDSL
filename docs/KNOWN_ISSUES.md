@@ -45,14 +45,15 @@ A living index of what is still open. The full feature-gap list is in
 
 ## Language gaps
 
-See [LIMITATIONS.md](LIMITATIONS.md): texture justify/rotate, `group`/`hidden`
-blocks, multi-face displacements, prefab outputs, full asset validation,
-preview features, and the remaining error-recovery classes.
+See [LIMITATIONS.md](LIMITATIONS.md): prefab output connections, full asset
+validation, preview features, and the remaining error-recovery classes.
+Texture justify/rotate, `group`/`hidden` blocks and multi-face displacements
+are implemented.
 
 ## Tooling and tests
 
 - The pytest layer covers ~10% of `mapdsl/`; the round-trip and fuzz suites run in
-  subprocesses and are not counted. The 160+ legacy checks are wrapped, not yet
+  subprocesses and are not counted. The 162 legacy checks are wrapped, not yet
   ported to individual pytest tests.
 - `ruff` runs correctness rules only; the default rule set still reports
   hundreds of issues in the legacy code.

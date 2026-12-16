@@ -18,7 +18,7 @@ python run.py test --quick   # fast gate: compileall, pytest, examples
 python run.py test          # full gate: adds the round-trip matrix and fuzzer
 python -m pytest -q         # just the pytest layer
 python -m pytest -q --cov   # with coverage
-ruff check src tests
+ruff check mapdsl tests
 ```
 
 The full suite takes several minutes; the quick gate is under a minute.

@@ -709,7 +709,7 @@ Where "recognized" means a helper matched (not raw fallback). Target metrics:
 
 ### 7.4 Differential preview test
 
-Use the existing `mapdsl.py preview` tool to render both the original VMF and the round-tripped VMF, then compare the PNGs (per-pixel diff). A >95% pixel match indicates successful round-trip.
+Use the existing `run.py preview` tool to render both the original VMF and the round-tripped VMF, then compare the PNGs (per-pixel diff). A >95% pixel match indicates successful round-trip.
 
 ### 7.5 Property tests
 

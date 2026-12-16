@@ -1240,7 +1240,7 @@ def _forms_closed_volume(oriented_walls, parent_min, parent_max):
 
 def _simulate_and_verify(parent_min, parent_max,
                          oriented_walls, cutter_min, cutter_max,
-                         fragment_indices, frag_aabbs):
+                         fragment_indices, frag_aabbs, frag_volumes=None):
     """A1 core: simulate subtract_brushes(parent, cutter) and verify fragment
     AABBs match observed. Returns 'match' or mismatch reason."""
     from mapdsl.frontend.ast_nodes import Coord, Brush
@@ -1342,14 +1342,15 @@ def _simulate_and_verify(parent_min, parent_max,
         # forward compiler's helper functions).
         from mapdsl.reverse.roundtrip_check import _solid_volume as _compute_vol
         sim_total_vol = sum(_compute_vol(f.sides) for f in simulated_fragments)
-        obs_total_vol = sum(a[3]*a[4]*a[5] - a[3]*a[1]*a[5] - a[0]*a[4]*a[5] +
-                            a[0]*a[1]*a[5] - a[3]*a[4]*a[2] + a[3]*a[1]*a[2] +
-                            a[0]*a[4]*a[2] - a[0]*a[1]*a[2]
-                            for a in frag_aabbs) if frag_aabbs else 0
-        # Actually, just use AABB-based volume for observed fragments
-        obs_total_vol = 0
-        for a in frag_aabbs:
-            obs_total_vol += (a[3]-a[0]) * (a[4]-a[1]) * (a[5]-a[2])
+        if frag_volumes is not None:
+            # True volumes of the observed fragments.  The AABB volume
+            # overstates wedge/prism fragments by up to ~2x, which made every
+            # correct non-axis simulation fail this comparison.
+            obs_total_vol = sum(float(v) for v in frag_volumes)
+        else:
+            obs_total_vol = 0
+            for a in frag_aabbs:
+                obs_total_vol += (a[3]-a[0]) * (a[4]-a[1]) * (a[5]-a[2])
 
         vol_diff = abs(sim_total_vol - obs_total_vol)
         vol_tol = max(1.0, 0.02 * max(sim_total_vol, obs_total_vol))  # 2% tolerance
@@ -1508,10 +1509,15 @@ def validate_subtract_group(cluster, db, solids):
     # 4j. A1 SIMULATION — the core validation.
     # First try single-cutter A1 (handles simple subtracts).
     # If that fails, try multi-cutter A1 (handles subtract(parent, [c1, c2, ...])
+    try:
+        from mapdsl.reverse.roundtrip_check import _solid_volume as _vol_of
+        frag_volumes = [_vol_of(solids[i].sides) for i in fragment_indices]
+    except Exception:
+        frag_volumes = None
     sim_result = _simulate_and_verify(
         parent_min, parent_max,
         oriented_walls, cutter_min, cutter_max,
-        fragment_indices, frag_aabbs,
+        fragment_indices, frag_aabbs, frag_volumes,
     )
     multi_cutter_boxes = None
     if sim_result != 'match':

@@ -1,6 +1,6 @@
 # MapDSL — Complete Reference & Usage Guide
 
-**Version:** Phase 5 (all features implemented except physics simulation)
+**Version:** 0.1 alpha (every documented feature is implemented except physics simulation)
 **Target:** Source engine (HL2:DM, Source SDK 2013)
 
 ---
@@ -51,8 +51,8 @@ light_environment "sun" at (0 0 512) angles (0 135 0) pitch -45 color #FFE0C0 br
 camera at (-384 -384 200) look (0 0 64)
 ```
 
-Compile: `python3 mapdsl.py compile map.vmdsl -o map.vmf`
-Preview: `python3 mapdsl.py preview map.vmf -o map.png`
+Compile: `python run.py compile map.vmdsl -o map.vmf`
+Preview: `python run.py preview map.vmf -o map.png`
 
 ---
 
@@ -734,8 +734,8 @@ Exit codes: 0 = success, 1 = errors, 2 = usage error
 ### CLI
 
 ```
-python3 mapdsl.py preview map.vmf -o map.png --views top,perspective --size 1280
-python3 mapdsl.py preview map.vmf --cutaway          # Hide ceiling brushes
+python run.py preview map.vmf -o map.png --views top,perspective --size 1280
+python run.py preview map.vmf --cutaway          # Hide ceiling brushes
 ```
 
 ### Views
@@ -816,7 +816,7 @@ helpers such as `iconsprite`, `studio` and `choices` are skipped.
 - **Prefabs**: `instance` re-parses the prefab body with its params bound, so overrides reshape the geometry wherever the body uses `$param` (arithmetic included). Bodies support `brush`/`entity`; `output` connections inside a body and `param_type_mismatch` checks are not implemented.
 - **Poisson disk sampling**: Not implemented (use `uniform` or `stratified`)
 - **FGD parsing**: Implemented for entity metadata (`--fgd`): classnames, keyvalues, spawnflag bit values and I/O signatures. Rendering helpers (`iconsprite`, `studio`, `choices`) are skipped; FGD-driven *asset* validation is not wired up.
-- **`align`/`scale`**: `align = world|face|fit`, `scale = N` and `lock = true|false` work at brush level; `align` and `scale` also work per-face. `align = fit` assumes 512×512 textures, justify (`L/R/T/B/C`) and `rotate_texture` are not parsed.
+- **`align`/`scale`**: `align = world|face|fit`, `scale = N` and `lock = true|false` work at brush level; `align`, `scale`, justify (`L/R/T/B/C`/`center`) and `rotate_texture` also work per-face. `align = fit` assumes 512×512 textures.
 - **Texture lock scope**: only faces with an explicit `uaxis`/`vaxis` have their UV axes carried through `rotate`/`mirror`/`scale`; default-axis faces keep their projection.
 - **`@key = value` annotations**: Not parsed
 - **Comment preservation**: `//` comments are stripped by lexer

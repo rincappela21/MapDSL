@@ -1,5 +1,11 @@
 # MapDSL — Roadmap & Remediation Plan
 
+> **Status: historical working log.** This file records the plan and the
+> measurements as each phase landed, including the old `src/` paths. It is kept
+> for the reasoning and the before/after numbers. For the current state see
+> [PLAN.md](PLAN.md), [CHANGELOG.md](../CHANGELOG.md) and
+> [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+
 Concrete, ordered plan for (a) fixing round-trip fidelity and (b) closing the
 capability gaps that keep this from being a fully-fledged map-authoring tool.
 

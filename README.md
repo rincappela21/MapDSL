@@ -126,14 +126,14 @@ python tests/run_tests.py --filter cylinder
 ```
 
 The pytest layer holds the unit tests plus a wrapper around the legacy
-regression script (`tests/verify_fixes.py`, 160+ checks). Coverage is measured but
+regression script (`tests/verify_fixes.py`, 162 checks). Coverage is measured but
 still low while the script is ported:
 
 ```bash
 pip install -e ".[dev]"
 python -m pytest -q
 python -m pytest -q --cov
-ruff check src tests
+ruff check mapdsl tests
 ```
 
 CI runs the suite on Linux, Windows and macOS across Python 3.10-3.13, plus a

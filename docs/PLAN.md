@@ -3,7 +3,8 @@
 Living plan for turning the project into a presentable, maintainable repo.
 Ordered by leverage: stabilize, then make it usable, then make it clean.
 
-Status: **Phase 0 and Phase 1 done**, Phase 2 next.
+Status: **Phases 0-5 done**, Phase 6 partly done (leak check, vis analysis,
+texture controls, groups, multi-face displacements). Phase 7 (release) is next.
 
 ---
 
@@ -121,11 +122,12 @@ are internal consolidation, not layout.
       now equal to coverage with the guard off (validation costs no fidelity).
 - [x] Chamfer edge form is verified by construction (build the edge form and
       compare half-spaces) instead of demoting large amounts to a clip.
-- [ ] 5 solids still fall back to `raw`, but none because the guard rejected a
+- [x] 5 solids still fall back to `raw`, but none because the guard rejected a
       good fit: they have no recognizer candidate at all (complex CSG groups
       and shapes outside the current families). The one remaining rejected
       candidate (`cylinder_rot` on a rotated+sheared cylinder) is recovered by
-      the prism fallback, so it costs no fidelity.
+      the prism fallback, so it costs no fidelity. Documented in
+      `KNOWN_ISSUES.md`.
 - [x] Per-shape characterization tests (`tests/unit/test_recognizer_characterization.py`):
       compile a small shape, reverse it, assert the surviving helper family;
       known gaps are non-strict xfails
@@ -146,7 +148,7 @@ are internal consolidation, not layout.
    - [ ] True visleaf count (needs a BSP build; the enclosure analysis above
          is the actionable part)
    - [ ] Optional `--bsp`: shell out to vbsp/vvis/vrad when a game dir exists
-2. Texture justify/rotate, `group`/`hidden` blocks, multi-face displacements
+- [x] Texture justify/rotate, `group`/`hidden` blocks, multi-face displacements
 3. Editor organization
    - [x] `group { }` and `hidden { }` blocks, plus `hidden = true` attributes,
          emitted as group metadata/`groupid` and the editor hidden flag

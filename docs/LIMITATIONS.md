@@ -126,14 +126,15 @@ operation — `A = (0 0 0)-(128 128 128)`, `B = (64 64 0)-(192 192 128)`.*
 ### Reverse Conversion (VMF → MapDSL)
 - Helper recognition is self-validating: a candidate that does not reproduce the
   original solid falls back to exact `raw` side data, so coverage is lost rather
-  than geometry. On the 91-fixture stress corpus that is **75.0% helper coverage**
-  (95.8% without the guard); the remaining rejected solids are the sheared
-  cylinders/prisms/wedges (a `prism_shear` guess is reached first and does not
-  model a sheared circular cross-section). Sheared boxes now recover their
-  original pure shear instead of a valid-looking rotation near -180°.
-- Per-face texture axes (`uaxis`/`vaxis`) are not carried by the helper forms, so
-  they are re-derived on emission; `vmf_roundtrip_check` reports this as a
-  side-attribute difference on real maps even when the geometry is identical.
+  than geometry. On the 91-fixture stress corpus that is **94.8% helper coverage**
+  with the guard on, the same as with it off; the remaining 5 solids have no
+  recognizer candidate (complex CSG groups and shapes outside the current
+  families). Sheared boxes recover their original pure shear instead of a
+  valid-looking rotation near -180°.
+- Per-face texture data (`uaxis`/`vaxis`/rotation) is written back as `face`
+  overrides for axis-aligned faces on recognised solids; non-axis faces still
+  get re-derived axes, so `vmf_roundtrip_check` reports side-attribute
+  differences on real maps even when the geometry is identical.
 
 #### Decompiler quirks (found on real TF2 maps)
 - Outputs written with `0x1B` field separators (VMEX-era decompilers) are
